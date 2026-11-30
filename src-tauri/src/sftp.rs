@@ -37,7 +37,8 @@ pub struct SftpSession {
     pub username: String,
     pub sftp: Arc<russh_sftp::client::SftpSession>,
     pub ssh_handle: Option<russh::client::Handle<crate::ssh::SshHandler>>,
-    pub bastion_handle: Option<russh::client::Handle<crate::ssh::SshHandler>>,
+    /// Jump hosts' sessions, kept open while the pane is.
+    pub jump_handles: Vec<russh::client::Handle<crate::ssh::SshHandler>>,
     pub created_ourselves: bool,
 }
 
@@ -230,7 +231,7 @@ pub async fn sftp_connect(
         username: config.username.clone(),
         sftp: Arc::new(sftp),
         ssh_handle: Some(ssh),
-        bastion_handle: None,
+        jump_handles: Vec::new(),
         created_ourselves: true,
     };
 
@@ -299,12 +300,11 @@ pub async fn connect_saved_session(
         Arc::clone(&ssh_sessions.pending_keys),
         false,
     ).with_prompts(&ssh_sessions.pending_prompts);
-    let bastion_config = route.jumps.first().map(|j| &j.config).unwrap_or(config);
-    let bastion_handler = crate::ssh::SshHandler::new(
-        bastion_config.host.clone(), bastion_config.port, session_id.clone(), app_handle.clone(),
+    let jump_handler = |hop: &crate::ssh::SshConfig| crate::ssh::SshHandler::new(
+        hop.host.clone(), hop.port, session_id.clone(), app_handle.clone(),
         Arc::clone(&ssh_sessions.known_hosts), Arc::clone(&ssh_sessions.pending_keys), false,
     ).with_prompts(&ssh_sessions.pending_prompts);
-    let connection = crate::ssh_route::connect_saved_route(&route, handler, bastion_handler, Some((&app_handle, &session_id))).await?;
+    let connection = crate::ssh_route::connect_saved_route(&route, handler, jump_handler, Some((&app_handle, &session_id))).await?;
 
     crate::ssh::emit_progress(&app_handle, &session_id, "sftp_channel");
     let sftp = open_sftp_from_handle(&connection.target).await?;
@@ -325,7 +325,7 @@ pub async fn connect_saved_session(
         username: config.username.clone(),
         sftp: Arc::new(sftp),
         ssh_handle: Some(connection.target),
-        bastion_handle: connection.bastion,
+        jump_handles: connection.jumps,
         created_ourselves: true,
     };
 

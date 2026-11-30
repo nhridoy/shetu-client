@@ -7,15 +7,35 @@ use crate::{
 
 pub struct RouteConnection {
     pub target: russh::client::Handle<SshHandler>,
-    pub bastion: Option<russh::client::Handle<SshHandler>>,
+    /// Every jump host's session, first hop first; kept open as long as the target is used.
+    pub jumps: Vec<russh::client::Handle<SshHandler>>,
 }
 
 /// Which hop of a route failed, so callers need not parse the message; also which hop a login prompt is for.
-#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize)]
-#[serde(rename_all = "lowercase")]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum RouteHop {
-    Bastion,
+    /// 1-based position among `count` jump hosts.
+    Jump { index: u8, count: u8 },
     Target,
+}
+
+impl RouteHop {
+    /// "Jump 2 of 3" for a jump host; `None` for the destination.
+    pub fn label(&self) -> Option<String> {
+        match self {
+            RouteHop::Jump { index, count } => Some(format!("Jump {index} of {count}")),
+            RouteHop::Target => None,
+        }
+    }
+}
+
+impl serde::Serialize for RouteHop {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(match self {
+            RouteHop::Jump { .. } => "jump",
+            RouteHop::Target => "target",
+        })
+    }
 }
 
 #[derive(Debug)]
@@ -30,10 +50,6 @@ impl From<RouteError> for String {
     }
 }
 
-fn at(hop: RouteHop) -> impl FnOnce(String) -> RouteError {
-    move |message| RouteError { hop, message }
-}
-
 async fn open_target_channel<H: russh::client::Handler>(
     bastion: &russh::client::Handle<H>,
     target_host: &str,
@@ -43,68 +59,132 @@ async fn open_target_channel<H: russh::client::Handler>(
         .channel_open_direct_tcpip(target_host, target_port as u32, "127.0.0.1", 0)
         .await
         .map(|channel| channel.into_stream())
-        .map_err(|error| format!("destination channel through bastion: {error}"))
+        .map_err(|error| format!("channel through the previous hop: {error}"))
 }
 
-pub async fn connect_saved_route(
-    route: &SavedRoute,
-    target_handler: SshHandler,
-    bastion_handler: SshHandler,
-    progress: Option<(&tauri::AppHandle, &str)>,
-) -> Result<RouteConnection, RouteError> {
-    // shortcut: one jump host at most until the route connects through every hop.
-    if route.jumps.len() > 1 {
-        return Err(at(RouteHop::Bastion)("jump chains aren't connected yet".into()));
-    }
-    let Some(bastion_config) = route.jumps.first().map(|j| &j.config) else {
-        let target = ssh::connect_authenticated(target_handler, &route.target, progress)
-            .await
-            .map_err(at(RouteHop::Target))?;
-        return Ok(RouteConnection {
-            target,
-            bastion: None,
-        });
+/// One hop to connect: where it is, which hop it is, and what its errors start with.
+pub(crate) struct Hop {
+    pub host: String,
+    pub port: u16,
+    pub hop: RouteHop,
+    pub prefix: Option<String>,
+}
+
+/// Connects `hops` in order: the first with `connect`, each next one with `over` on a
+/// `direct-tcpip` channel from the previous session. Returns every session, last = destination.
+pub(crate) async fn connect_hops<H, C, CF, O, OF>(
+    hops: &[Hop],
+    connect: C,
+    over: O,
+    channel_timeout: std::time::Duration,
+) -> Result<Vec<russh::client::Handle<H>>, RouteError>
+where
+    H: russh::client::Handler,
+    C: FnOnce(usize) -> CF,
+    CF: std::future::Future<Output = Result<russh::client::Handle<H>, String>>,
+    O: Fn(usize, russh::ChannelStream<russh::client::Msg>) -> OF,
+    OF: std::future::Future<Output = Result<russh::client::Handle<H>, String>>,
+{
+    let fail = |i: usize, message: String| RouteError {
+        hop: hops[i].hop,
+        message: match &hops[i].prefix {
+            Some(prefix) => format!("{prefix}: {message}"),
+            None => message,
+        },
     };
-    let bastion = ssh::connect_authenticated(bastion_handler.at_hop(RouteHop::Bastion), bastion_config, progress)
-        .await
-        .map_err(|error| format!("bastion connection: {error}"))
-        .map_err(at(RouteHop::Bastion))?;
-    let connect_timeout = crate::ssh_options::connect_timeout(&crate::ssh_options::defaults());
-    let channel = tokio::time::timeout(
-        connect_timeout,
-        open_target_channel(&bastion, &route.target.host, route.target.port),
-    )
-    .await
-    .map_err(|_| "destination channel through bastion timed out".to_string())
-    .and_then(|opened| opened)
-    .map_err(at(RouteHop::Bastion))?;
-    let prompt_watch = target_handler.prompt_watch();
-    let mut connection = Box::pin(ssh::authenticate_over_stream(
-        target_handler,
-        &route.target,
-        channel,
-        progress,
-    ));
+    let mut handles: Vec<russh::client::Handle<H>> = Vec::with_capacity(hops.len());
+    let mut connect = Some(connect);
+    for (i, next) in hops.iter().enumerate() {
+        let handle = match handles.last() {
+            None => (connect.take().expect("only the first hop connects directly"))(i)
+                .await
+                .map_err(|e| fail(i, e))?,
+            Some(previous) => {
+                let stream = tokio::time::timeout(channel_timeout, open_target_channel(previous, &next.host, next.port))
+                    .await
+                    .map_err(|_| "the previous hop didn't open a channel in time".to_string())
+                    .and_then(|opened| opened)
+                    .map_err(|e| fail(i, e))?;
+                over(i, stream).await.map_err(|e| fail(i, e))?
+            }
+        };
+        handles.push(handle);
+    }
+    Ok(handles)
+}
+
+/// The SSH handshake and login over a hop's channel, timed out unless a login prompt is open.
+async fn over_with_timeout(
+    handler: SshHandler,
+    config: &SshConfig,
+    stream: russh::ChannelStream<russh::client::Msg>,
+    progress: Option<(&tauri::AppHandle, &str)>,
+    timeout: std::time::Duration,
+) -> Result<russh::client::Handle<SshHandler>, String> {
+    let prompt_watch = handler.prompt_watch();
+    let mut connection = Box::pin(ssh::authenticate_over_stream(handler, config, stream, progress));
     let mut network_wait = std::time::Duration::ZERO;
-    let target = loop {
+    loop {
         tokio::select! {
-            result = &mut connection => break result
-                .map_err(|error| format!("destination connection: {error}"))
-                .map_err(at(RouteHop::Target))?,
+            result = &mut connection => return result,
             _ = tokio::time::sleep(std::time::Duration::from_millis(100)) => {
                 if !prompt_watch.is_waiting() {
                     network_wait += std::time::Duration::from_millis(100);
-                    if network_wait >= connect_timeout {
-                        return Err(at(RouteHop::Target)("destination SSH handshake through bastion timed out".to_string()));
+                    if network_wait >= timeout {
+                        return Err("SSH handshake through the previous hop timed out".to_string());
                     }
                 }
             }
         }
+    }
+}
+
+/// Connects through every jump host on the route, then to the destination. `jump_handler` builds
+/// the handler for a jump host's own config.
+pub async fn connect_saved_route(
+    route: &SavedRoute,
+    target_handler: SshHandler,
+    jump_handler: impl Fn(&SshConfig) -> SshHandler,
+    progress: Option<(&tauri::AppHandle, &str)>,
+) -> Result<RouteConnection, RouteError> {
+    let count = route.jumps.len() as u8;
+    let mut hops: Vec<Hop> = route
+        .jumps
+        .iter()
+        .enumerate()
+        .map(|(i, jump)| Hop {
+            host: jump.config.host.clone(),
+            port: jump.config.port,
+            hop: RouteHop::Jump { index: i as u8 + 1, count },
+            prefix: Some(format!("Jump {} of {count} ({})", i + 1, jump.name)),
+        })
+        .collect();
+    hops.push(Hop {
+        host: route.target.host.clone(),
+        port: route.target.port,
+        hop: RouteHop::Target,
+        prefix: (count > 0).then(|| "destination connection".to_string()),
+    });
+    let configs: Vec<&SshConfig> = route.jumps.iter().map(|j| &j.config).chain([&route.target]).collect();
+    let last = configs.len() - 1;
+    let target_handler = std::sync::Mutex::new(Some(target_handler));
+    let handler_for = |i: usize| -> SshHandler {
+        if i == last {
+            target_handler.lock().ok().and_then(|mut h| h.take()).expect("the destination connects once")
+        } else {
+            jump_handler(configs[i]).at_hop(hops[i].hop)
+        }
     };
-    Ok(RouteConnection {
-        target,
-        bastion: Some(bastion),
-    })
+    let timeout = crate::ssh_options::connect_timeout(&crate::ssh_options::defaults());
+    let mut handles = connect_hops(
+        &hops,
+        |i| ssh::connect_authenticated(handler_for(i), configs[i], progress),
+        |i, stream| over_with_timeout(handler_for(i), configs[i], stream, progress, timeout),
+        timeout,
+    )
+    .await?;
+    let target = handles.pop().expect("the destination is always the last hop");
+    Ok(RouteConnection { target, jumps: handles })
 }
 
 /// One jump host on a route, in connection order.
@@ -914,5 +994,118 @@ pub(crate) mod tests {
         group_with(&db, &crypto, "g2", &vault, None, serde_json::json!({"username": "grp", "authType": "identity", "identityId": "i1"}), false);
         let out = crate::host_inherit::defaults(&db, &crypto, Some("g2"), &vault);
         assert_eq!(out["groupUsername"], "grp");
+    }
+
+    /// An in-test SSH server (auth none) that forwards `direct-tcpip` to 127.0.0.1.
+    async fn jump_server() -> u16 {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let mut config = russh::server::Config::default();
+        config.keys.push(
+            russh::keys::ssh_key::PrivateKey::random(&mut rand10::rng(), russh::keys::ssh_key::Algorithm::Ed25519).unwrap(),
+        );
+        let config = Arc::new(config);
+        tokio::spawn(async move {
+            loop {
+                let Ok((socket, _)) = listener.accept().await else { return };
+                let config = config.clone();
+                tokio::spawn(async move {
+                    if let Ok(session) = russh::server::run_stream(config, socket, TestBastion).await {
+                        let _ = session.await;
+                    }
+                });
+            }
+        });
+        port
+    }
+
+    fn hop(port: u16, hop: RouteHop, name: &str) -> Hop {
+        Hop { host: "127.0.0.1".into(), port, hop, prefix: Some(name.into()) }
+    }
+
+    async fn test_connect(port: u16) -> Result<russh::client::Handle<TestClient>, String> {
+        let mut handle = russh::client::connect(Arc::new(russh::client::Config::default()), ("127.0.0.1", port), TestClient)
+            .await
+            .map_err(|e| e.to_string())?;
+        handle.authenticate_none("u").await.map_err(|e| e.to_string())?;
+        Ok(handle)
+    }
+
+    async fn test_over(stream: russh::ChannelStream<russh::client::Msg>) -> Result<russh::client::Handle<TestClient>, String> {
+        let mut handle = russh::client::connect_stream(Arc::new(russh::client::Config::default()), stream, TestClient)
+            .await
+            .map_err(|e| e.to_string())?;
+        handle.authenticate_none("u").await.map_err(|e| e.to_string())?;
+        Ok(handle)
+    }
+
+    #[tokio::test]
+    async fn connects_through_two_jump_hosts() {
+        let echo = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let echo_port = echo.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let (mut socket, _) = echo.accept().await.unwrap();
+            let mut buffer = [0u8; 4];
+            socket.read_exact(&mut buffer).await.unwrap();
+            socket.write_all(&buffer).await.unwrap();
+        });
+        let (j1, j2, target) = (jump_server().await, jump_server().await, jump_server().await);
+        let hops = [
+            hop(j1, RouteHop::Jump { index: 1, count: 2 }, "Jump 1 of 2 (j1)"),
+            hop(j2, RouteHop::Jump { index: 2, count: 2 }, "Jump 2 of 2 (j2)"),
+            hop(target, RouteHop::Target, "destination"),
+        ];
+        let handles = connect_hops(&hops, |_| test_connect(j1), |_, stream| test_over(stream), std::time::Duration::from_secs(5))
+            .await
+            .unwrap();
+        assert_eq!(handles.len(), 3);
+        // The target itself reaches the echo server: bytes cross all three SSH sessions.
+        let mut stream = open_target_channel(&handles[2], "127.0.0.1", echo_port).await.unwrap();
+        stream.write_all(b"ping").await.unwrap();
+        let mut back = [0u8; 4];
+        stream.read_exact(&mut back).await.unwrap();
+        assert_eq!(&back, b"ping");
+    }
+
+    #[tokio::test]
+    async fn a_failing_middle_hop_is_named() {
+        let j1 = jump_server().await;
+        let closed = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let dead = closed.local_addr().unwrap().port();
+        drop(closed);
+        let hops = [
+            hop(j1, RouteHop::Jump { index: 1, count: 2 }, "Jump 1 of 2 (j1)"),
+            hop(dead, RouteHop::Jump { index: 2, count: 2 }, "Jump 2 of 2 (j2)"),
+            hop(j1, RouteHop::Target, "destination"),
+        ];
+        let err = connect_hops(&hops, |_| test_connect(j1), |_, stream| test_over(stream), std::time::Duration::from_secs(5))
+            .await
+            .err()
+            .unwrap();
+        assert_eq!(err.hop, RouteHop::Jump { index: 2, count: 2 });
+        assert!(err.message.starts_with("Jump 2 of 2 (j2)"), "{}", err.message);
+    }
+
+    #[tokio::test]
+    async fn the_route_keeps_every_hop_open() {
+        let (j1, j2, target) = (jump_server().await, jump_server().await, jump_server().await);
+        let hops = [
+            hop(j1, RouteHop::Jump { index: 1, count: 2 }, "Jump 1 of 2"),
+            hop(j2, RouteHop::Jump { index: 2, count: 2 }, "Jump 2 of 2"),
+            hop(target, RouteHop::Target, "destination"),
+        ];
+        let handles = connect_hops(&hops, |_| test_connect(j1), |_, stream| test_over(stream), std::time::Duration::from_secs(5))
+            .await
+            .unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        assert!(handles.iter().all(|h| !h.is_closed()));
+    }
+
+    #[test]
+    fn hop_labels() {
+        assert_eq!(RouteHop::Jump { index: 2, count: 3 }.label().as_deref(), Some("Jump 2 of 3"));
+        assert_eq!(RouteHop::Target.label(), None);
+        assert_eq!(serde_json::to_value(RouteHop::Jump { index: 1, count: 1 }).unwrap(), "jump");
+        assert_eq!(serde_json::to_value(RouteHop::Target).unwrap(), "target");
     }
 }
