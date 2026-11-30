@@ -21,8 +21,8 @@ through any number of saved hosts, in order.
   the hop's own credentials and options, login prompts (keyboard-interactive, passwords, agent)
   labelled with the hop.
 - **Errors name the hop** that failed ("Jump 2 of 3 (jump2): authentication failed").
-- **Imports keep chains** (ssh_config `ProxyJump a,b`, iTerm2, Termius CSV) when every hop exists
-  in the import or in Shetu; **export** writes `ProxyJump a,b`.
+- **Imports keep chains** (ssh_config `ProxyJump a,b` and iTerm2) when every hop exists in the
+  import or in Shetu; **export** writes `ProxyJump a,b`.
 
 ## Non-goals
 
@@ -63,15 +63,27 @@ through any number of saved hosts, in order.
   - **Absent / `null`:** inherit (a host from its groups; a group from its parent).
   - **`[]`:** explicitly no jump host (overrides an inherited chain).
   - **Non-empty:** this chain.
-- **Legacy `jumpHostId`** (one id): read as `[id]` when `jumpChain` is absent. Saving a host writes
-  `jumpChain` and removes `jumpHostId`. *(My call: the app isn't published, so no old-client
-  fallback, as agreed for earlier features.)*
+- **Legacy `jumpHostId`** (one id): read as `[id]` when `jumpChain` is absent. A legacy
+  `jumpHostId: null` (what "Direct connection" saved) reads as **inherit**, like an absent
+  `jumpChain`. *(My call: no group has a chain yet, so nothing changes until someone sets one, and
+  "No jump host" is there to opt out.)* Saving a host writes `jumpChain` and removes `jumpHostId`.
+  *(My call: the app isn't published, so no old-client fallback, as agreed for earlier features.)*
 - No server change.
 
 ### 2. Resolving a route
 
 - The effective chain: the host's own `jumpChain` (or legacy `jumpHostId`), else the nearest group's
   (the existing nearest-group-wins inheritance in `host_inherit.rs`).
+- **An inherited chain that contains the host itself** uses only the hops before it. With
+  "Production" set to `[bastion, jump2]`, the bastion connects directly, jump2 goes through the
+  bastion, and every other host in the group goes through both. *(My call: the usual setup puts the
+  jump boxes in the same group as the servers; this makes it work without overriding each jump box,
+  and matches what OpenSSH users expect.)* A host's **own** chain containing itself is an error.
+- **A broken inheritance path fails the route** instead of falling through: if the group walk stops
+  early (a deleted, unreadable or other-vault group) before it finds a chain, or a group's chain
+  names a deleted or unreadable hop, connecting fails with an error naming the group or hop. This
+  applies to the chain only; credential inheritance keeps its current behaviour. *(My call, from the
+  "never connect around the chain" anti-goal.)*
 - **Rules** (a violation is an error naming the problem, never a silently shortened route):
   - at most **8** hops *(my call)*;
   - no host twice in a chain, and the target not in its own chain;
@@ -108,10 +120,17 @@ through any number of saved hosts, in order.
 
 ### 5. Imports and export
 
-- `hostImport.ts` maps a chain (`a,b` in ssh_config/iTerm2; Termius's chain field) to `jumpChain` when
-  every hop resolves to an imported or existing host; otherwise the host imports without a jump host
-  and the summary says which hop was missing. The "Jump chains aren't supported" note goes away.
-- ssh_config export writes `ProxyJump a,b` (aliases as today), refusing unsafe names as today.
+- `hostImport.ts` maps a chain (`a,b` in ssh_config and iTerm2) to `jumpChain` when every hop resolves
+  to an imported or existing host; otherwise the host imports without a jump host and the summary
+  says which hop was missing. The "Jump chains aren't supported" note goes away.
+- **Nested routes on import are flattened** as OpenSSH would follow them: with `Host a` /
+  `ProxyJump x` and `Host web` / `ProxyJump a,b`, web imports as `[x, a, b]` (loops and more than 8
+  hops are refused with a note). *(My call.)*
+- ssh_config export writes each host's **effective** chain (inherited included, as port and user
+  already are) as `ProxyJump a,b`, aliases as today, refusing unsafe names as today. A hop's own
+  block also carries its own effective chain; OpenSSH may stack those differently from Shetu, which
+  ignores a hop's own chain. *(Known limit, my call.)*
+- CSV import/export (Shetu's own layout; Termius has no chain field) stays without jump hosts.
 
 ## Left to the builder
 
