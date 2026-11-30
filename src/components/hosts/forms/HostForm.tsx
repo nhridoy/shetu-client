@@ -140,9 +140,8 @@ export default function HostForm({
           : host.jumpChain.length
             ? "custom"
             : "none"
-        : initialGroupId
-          ? "inherit"
-          : "none",
+        : // Inherit even without a group: [] would opt out of a group chain set later.
+          "inherit",
       jumpChain: host?.jumpChain ?? [],
       color: host?.color || hostFormDefaultValues.color,
       groupId: initialGroupId,
@@ -201,7 +200,6 @@ export default function HostForm({
       const defaults = {
         startupMode: groupId ? "inherit" : "none",
         forwardAgentMode: groupId ? "inherit" : "off",
-        jumpMode: groupId ? "inherit" : "none",
       } as const;
       // resetField moves the baseline too, so these defaults never count as edits.
       for (const [name, value] of Object.entries(defaults))

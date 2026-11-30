@@ -627,6 +627,21 @@ fn settle_prompt(pending: &PendingPrompts, id: &str, responses: Option<Vec<Strin
 }
 
 /// The `ssh-auth-prompt` event body. `hop` tells a jump-host prompt from the destination's.
+fn host_key_prompt_payload(
+    kind: &str,
+    host: &str,
+    port: u16,
+    key_type: &str,
+    fingerprint: &str,
+    old: Option<&str>,
+    hop: crate::ssh_route::RouteHop,
+) -> serde_json::Value {
+    serde_json::json!({
+        "kind": kind, "host": host, "port": port, "keyType": key_type, "fingerprint": fingerprint, "oldFingerprint": old,
+        "hopLabel": hop.label(),
+    })
+}
+
 fn auth_prompt_payload(
     id: &str,
     session_id: &str,
@@ -908,14 +923,7 @@ impl russh::client::Handler for SshHandler {
                 pending.insert(host_port_key.clone(), vec![(fingerprint.clone(), tx)]);
                 let _ = self.app.emit(
                     "ssh-host-key-prompt",
-                    serde_json::json!({
-                        "kind": kind,
-                        "host": host,
-                        "port": port,
-                        "keyType": server_public_key.algorithm().as_str(),
-                        "fingerprint": fingerprint,
-                        "oldFingerprint": old,
-                    }),
+                    host_key_prompt_payload(kind, &host, port, server_public_key.algorithm().as_str(), &fingerprint, old.as_deref(), self.hop),
                 );
             }
         }
@@ -1691,6 +1699,17 @@ mod auth_prompt_payload_tests {
         let bastion = auth_prompt_payload("p2", "s1", RouteHop::Jump { index: 1, count: 2 }, "jump", 2222, "j", &request);
         assert_eq!((bastion["hop"].as_str(), bastion["sessionId"].as_str()), (Some("jump"), Some("s1")));
         assert_eq!(bastion["hopLabel"].as_str(), Some("Jump 1 of 2"));
+    }
+
+    #[test]
+    fn host_key_payload_names_the_hop() {
+        let p = super::host_key_prompt_payload("new", "j2", 22, "ssh-ed25519", "SHA256:x", None, RouteHop::Jump { index: 2, count: 3 });
+        assert_eq!(p, serde_json::json!({
+            "kind": "new", "host": "j2", "port": 22, "keyType": "ssh-ed25519", "fingerprint": "SHA256:x",
+            "oldFingerprint": null, "hopLabel": "Jump 2 of 3",
+        }));
+        let target = super::host_key_prompt_payload("new", "h", 22, "ssh-ed25519", "SHA256:x", None, RouteHop::Target);
+        assert_eq!(target["hopLabel"], serde_json::Value::Null);
     }
 }
 

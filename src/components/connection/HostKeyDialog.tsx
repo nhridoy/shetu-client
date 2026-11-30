@@ -11,6 +11,8 @@ interface HostKeyPrompt {
   keyType: string;
   fingerprint: string;
   oldFingerprint?: string | null;
+  /** "Jump 2 of 3" for a jump host; null for the target. */
+  hopLabel?: string | null;
 }
 
 /** The only listener for host-key prompts; Rust waits until this answers. */
@@ -50,7 +52,7 @@ export default function HostKeyDialog() {
     <Modal
       key={`${prompt.host}:${prompt.port}:${prompt.fingerprint}`}
       onClose={() => answer(false)}
-      title={changed ? "Host key changed" : "Verify host key"}
+      title={`${changed ? "Host key changed" : "Verify host key"}${prompt.hopLabel ? ` (${prompt.hopLabel})` : ""}`}
       hideClose
       zClass="z-[60]"
     >

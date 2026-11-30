@@ -99,7 +99,7 @@ export const hostFormDefaultValues: HostFormSchema = {
   identityId: "",
   password: "",
   keyId: "",
-  jumpMode: "none",
+  jumpMode: "inherit",
   jumpChain: [],
   color: "#64748b",
   groupId: "",

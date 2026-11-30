@@ -1293,6 +1293,12 @@ describe("HostForm inherits from its group", () => {
       expect(createHost.mock.calls[0][0]).not.toHaveProperty("jumpHostId");
     });
 
+    it("a new host outside any group inherits, so a later group chain applies", async () => {
+      const { createHost } = await mount({ hosts: HOSTS });
+      await submit();
+      expect(createHost.mock.calls[0][0]).toMatchObject({ jumpChain: null });
+    });
+
     it("No jump host saves an empty chain", async () => {
       const { updateHost } = await mount({ host: existing({}), hosts: HOSTS });
       pick("jumpMode", "No jump host");

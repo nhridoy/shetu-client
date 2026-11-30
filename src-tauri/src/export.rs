@@ -88,10 +88,18 @@ fn hosts(db: &LocalDb, crypto: &CryptoState, vault_id: &str, group_id: Option<&s
                 .and_then(|k| k.name),
         }
     };
-    // Each host's effective chain (own, legacy or inherited), as the app would connect.
-    let hops_of = |row: &db::SyncRow| {
-        crate::ssh_route::effective_jump_chain(db, crypto, &row.id)
-            .map_err(|e| format!("{}: {e}", row.name.as_deref().unwrap_or(&row.id)))
+    // Each host's effective chain (own, legacy or inherited), as the app would connect. A hop
+    // that's gone fails the export: a shorter ProxyJump would connect around the chain.
+    let hops_of = |row: &db::SyncRow| -> Result<Vec<String>, String> {
+        if !with_jumps {
+            return Ok(Vec::new());
+        }
+        let host = row.name.as_deref().unwrap_or(&row.id);
+        let hops = crate::ssh_route::effective_jump_chain(db, crypto, &row.id).map_err(|e| format!("{host}: {e}"))?;
+        if let Some(i) = hops.iter().position(|id| !names.contains_key(id.as_str())) {
+            return Err(format!("{host}: Jump {} of {}: the jump host is unavailable", i + 1, hops.len()));
+        }
+        Ok(hops)
     };
     let mut out = Vec::new();
     let mut needed: Vec<String> = Vec::new();
@@ -344,5 +352,20 @@ mod tests {
         assert!(out.contains("Host deep\n  HostName d.example.com\n  User me\n  Port 22\n  ProxyJump bastion,j2\n"), "{out}");
         // j2 inherits [bastion] from its group, and its own block says so.
         assert!(out.contains("Host j2\n  HostName j2.example.com\n  User me\n  Port 22\n  ProxyJump bastion\n"), "{out}");
+    }
+
+    #[test]
+    fn a_missing_hop_fails_the_export() {
+        let (db, crypto, vault) = vault();
+        host_in(&db, &crypto, "deep", &vault, "password", None, None, json!({"address": "d.example.com", "username": "me", "jumpChain": ["bastion", "gone"]}));
+        // A shorter ProxyJump would connect around the chain.
+        assert_eq!(export(&db, &crypto, &vault, None, "ssh_config").unwrap_err(), "deep: Jump 2 of 2: the jump host is unavailable");
+    }
+
+    #[test]
+    fn csv_export_ignores_jump_chains() {
+        let (db, crypto, vault) = vault();
+        host_in(&db, &crypto, "deep", &vault, "password", None, None, json!({"address": "d.example.com", "username": "me", "jumpChain": ["gone"]}));
+        assert!(export(&db, &crypto, &vault, None, "csv").unwrap().contains("deep"));
     }
 }
