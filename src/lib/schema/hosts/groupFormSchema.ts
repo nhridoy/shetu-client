@@ -1,6 +1,10 @@
 import { z } from "zod";
 import {
   envRowsSchema,
+  JUMP_CHAIN_ERROR,
+  jumpChainSchema,
+  jumpChainSet,
+  jumpModeSchema,
   KEEPALIVE_ERROR,
   keepaliveOk,
   PORT_ERROR,
@@ -34,6 +38,8 @@ export const groupFormSchema = z
       .nullish()
       .refine(keepaliveOk, { error: KEEPALIVE_ERROR }),
     forwardAgent: z.enum(["unset", "on", "off"]),
+    jumpMode: jumpModeSchema,
+    jumpChain: jumpChainSchema,
     env: envRowsSchema,
     startupMode: z.enum(["none", "snippet", "command"]),
     startupSnippetId: z.string().optional(),
@@ -42,7 +48,8 @@ export const groupFormSchema = z
   .refine((d) => d.startupMode !== "snippet" || !!d.startupSnippetId, {
     error: "Select a snippet",
     path: ["startupSnippetId"],
-  });
+  })
+  .refine(jumpChainSet, JUMP_CHAIN_ERROR);
 
 export type GroupFormSchema = z.infer<typeof groupFormSchema>;
 export type GroupFormValues = z.input<typeof groupFormSchema>;
@@ -57,6 +64,8 @@ export const groupFormDefaultValues: GroupFormValues = {
   port: "",
   keepaliveSecs: "",
   forwardAgent: "unset",
+  jumpMode: "inherit",
+  jumpChain: [],
   env: [],
   startupMode: "none",
   startupSnippetId: "",

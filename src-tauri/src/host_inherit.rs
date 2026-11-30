@@ -21,15 +21,34 @@ pub(crate) fn group_chain(
     host_vault: &str,
     group_id: Option<&str>,
 ) -> Vec<GroupLayer> {
+    group_walk(db, crypto, host_vault, group_id).0
+}
+
+/// Like [`group_chain`], also naming the group where the walk broke off: a deleted, missing,
+/// unreadable or other-vault group, or the first group past `MAX_DEPTH` (`None` when it reached
+/// the top or a loop, where every group in the loop was read).
+pub(crate) fn group_walk(
+    db: &LocalDb,
+    crypto: &CryptoState,
+    host_vault: &str,
+    group_id: Option<&str>,
+) -> (Vec<GroupLayer>, Option<String>) {
     let mut chain: Vec<GroupLayer> = Vec::new();
     let mut next = group_id.map(String::from);
     while let Some(id) = next.take() {
-        if chain.len() >= MAX_DEPTH || chain.iter().any(|g| g.id == id) {
+        if chain.iter().any(|g| g.id == id) {
             break;
         }
-        let Some(row) = db::get_sync_row(db, Table::Groups, &id).ok().flatten() else { break };
+        if chain.len() >= MAX_DEPTH {
+            let name = db::get_sync_row(db, Table::Groups, &id).ok().flatten().and_then(|r| r.name);
+            return (chain, Some(name.unwrap_or(id)));
+        }
+        let Some(row) = db::get_sync_row(db, Table::Groups, &id).ok().flatten() else {
+            return (chain, Some(id));
+        };
+        let name = row.name.clone().unwrap_or_else(|| id.clone());
         if row.deleted_at.is_some() || row.vault_id != host_vault {
-            break;
+            return (chain, Some(name));
         }
         let Some(payload) = crypto
             .session
@@ -38,12 +57,12 @@ pub(crate) fn group_chain(
             .and_then(|s| crate::team_keys::decrypt_row_secret(db, &s, &row.data, "groups", &row.vault_id).ok())
             .and_then(|plain| serde_json::from_str::<Value>(&plain).ok())
         else {
-            break;
+            return (chain, Some(name));
         };
         next = row.parent_id.filter(|p| !p.is_empty());
         chain.push(GroupLayer { id, name: row.name.unwrap_or_default(), vault_id: row.vault_id, payload });
     }
-    chain
+    (chain, None)
 }
 
 /// The resolved values; each `Option<String>` names the group a value came from
@@ -268,6 +287,14 @@ pub(crate) fn defaults(db: &LocalDb, crypto: &CryptoState, group_id: Option<&str
     if let (on, Some(from)) = e.forward_agent {
         out["forwardAgent"] = json!(on);
         out["forwardAgentFrom"] = json!(from);
+    }
+    // The nearest group that sets a jump chain ([] = "no jump host" from that group).
+    if let Some((ids, group)) = chain.iter().find_map(|g| {
+        let ids = g.payload.get("jumpChain")?.as_array()?;
+        Some((ids.iter().filter_map(Value::as_str).collect::<Vec<_>>(), g.name.clone()))
+    }) {
+        out["jumpChain"] = json!(ids);
+        out["jumpChainFrom"] = json!(group);
     }
     out
 }

@@ -21,6 +21,9 @@ export interface InheritedDefaults {
   env: { name: string; value: string; from: string }[];
   forwardAgent?: boolean;
   forwardAgentFrom?: string;
+  /** The nearest group's chain ([] = that group says "no jump host"). */
+  jumpChain?: string[];
+  jumpChainFrom?: string;
 }
 
 export function fetchInheritedDefaults(

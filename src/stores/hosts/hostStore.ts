@@ -35,7 +35,8 @@ export interface Host {
   privateKey?: string;
   passphrase?: string;
   keyId?: string | null;
-  jumpHostId?: string | null;
+  /** null: inherit from the groups; []: no jump host. */
+  jumpChain?: string[] | null;
   keepaliveSecs?: number | null;
   forwardAgent?: boolean | null;
   env?: { name: string; value: string }[];
@@ -62,6 +63,7 @@ export interface Group {
   env?: { name: string; value: string }[];
   startup?: Startup;
   forwardAgent?: boolean | null;
+  jumpChain?: string[] | null;
 }
 
 interface HostState {
@@ -106,7 +108,8 @@ interface HostPayload {
   username: string;
   password?: string;
   identityId?: string | null;
-  jumpHostId?: string | null;
+  /** null: inherit from the groups; []: no jump host. */
+  jumpChain?: string[] | null;
   keepaliveSecs?: number | null;
   forwardAgent?: boolean | null;
   env?: { name: string; value: string }[];
@@ -125,6 +128,7 @@ type GroupFields = Pick<
   | "env"
   | "startup"
   | "forwardAgent"
+  | "jumpChain"
 >;
 const GROUP_KEYS: (keyof GroupFields)[] = [
   "username",
@@ -137,6 +141,7 @@ const GROUP_KEYS: (keyof GroupFields)[] = [
   "env",
   "startup",
   "forwardAgent",
+  "jumpChain",
 ];
 
 function parseTags(tags: string | null | undefined): string[] {
@@ -211,7 +216,7 @@ function hostFieldsFromPayload(
   | "username"
   | "password"
   | "identityId"
-  | "jumpHostId"
+  | "jumpChain"
   | "keepaliveSecs"
   | "forwardAgent"
   | "env"
@@ -224,7 +229,7 @@ function hostFieldsFromPayload(
     username: payload.username ?? "root",
     password: payload.password,
     identityId: typeof p.identityId === "string" ? p.identityId : null,
-    jumpHostId: payload.jumpHostId ?? null,
+    jumpChain: jumpChainOf(p),
     keepaliveSecs: cleanKeepalive(p.keepaliveSecs),
     forwardAgent: cleanForward(p.forwardAgent),
     env: cleanEnv(p.env),
@@ -233,6 +238,22 @@ function hostFieldsFromPayload(
 }
 
 const str = (v: unknown): string | null => (typeof v === "string" ? v : null);
+
+/** A stored chain, or a legacy single jump host as a one-hop chain; null means inherit. */
+function jumpChainOf(p: Record<string, unknown>): string[] | null {
+  // Junk stays (shown as a missing host): dropping it would save a shorter route.
+  if (Array.isArray(p.jumpChain))
+    return p.jumpChain.map((id) => (typeof id === "string" ? id : ""));
+  // Not a list: one entry that matches no host, so it can't save back as a working route.
+  if (p.jumpChain != null) return [""];
+  if (
+    p.jumpChain === undefined &&
+    typeof p.jumpHostId === "string" &&
+    p.jumpHostId
+  )
+    return [p.jumpHostId];
+  return null;
+}
 
 /** Map a decrypted group payload onto Group fields, tolerating junk. */
 function groupFieldsFromPayload(p: Record<string, unknown>): GroupFields {
@@ -255,6 +276,7 @@ function groupFieldsFromPayload(p: Record<string, unknown>): GroupFields {
     env: cleanEnv(p.env),
     startup: cleanStartup(p.startup),
     forwardAgent: cleanForward(p.forwardAgent),
+    jumpChain: p.jumpChain == null ? null : jumpChainOf(p),
   };
 }
 
@@ -394,7 +416,7 @@ export const useHostStore = create<HostState>((set, get) => ({
             username: host.username ?? "root",
             password: host.password,
             identityId: host.identityId ?? null,
-            jumpHostId: host.jumpHostId ?? null,
+            jumpChain: host.jumpChain ?? null,
             keepaliveSecs: host.keepaliveSecs ?? null,
             forwardAgent: host.forwardAgent ?? null,
             env: host.env ?? [],
@@ -420,7 +442,7 @@ export const useHostStore = create<HostState>((set, get) => ({
         authType: host.authType ?? "password",
         password: undefined,
         keyId: host.keyId ?? undefined,
-        jumpHostId: host.jumpHostId ?? null,
+        jumpChain: host.jumpChain ?? null,
         data: row.data,
       };
       set({ hosts: [created, ...get().hosts], isLoading: false });
@@ -452,8 +474,11 @@ export const useHostStore = create<HostState>((set, get) => ({
         if (patch.password !== undefined) sensitive.password = patch.password;
         if (patch.identityId !== undefined)
           sensitive.identityId = patch.identityId;
-        if (patch.jumpHostId !== undefined)
-          sensitive.jumpHostId = patch.jumpHostId;
+        if (patch.jumpChain !== undefined) {
+          sensitive.jumpChain = patch.jumpChain;
+          // The chain replaces the legacy single jump host.
+          delete existing.jumpHostId;
+        }
         if (patch.keepaliveSecs !== undefined)
           sensitive.keepaliveSecs = patch.keepaliveSecs;
         if (patch.forwardAgent !== undefined)

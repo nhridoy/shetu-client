@@ -40,8 +40,8 @@ export type ImportRow = {
   port: number;
   key: ImportKey | null;
   keyNote?: string;
-  /** Another row's id, or an existing Shetu host's name. */
-  jumpAlias: string | null;
+  /** Jump hosts in order, each another row's id or an existing Shetu host's name. */
+  jumpChainAliases: string[] | null;
   jumpNote?: string;
   folder: string[];
   tags: string[];
@@ -79,7 +79,37 @@ export type ImportSummary = {
   problems: { alias: string; message: string }[];
 };
 
-const CHAIN_NOTE = "Jump chains aren't supported; imported without a jump host";
+const MAX_JUMPS = 8;
+const LOOP_NOTE =
+  "Jump hosts loop back on themselves; imported without a jump host";
+const LONG_NOTE = `More than ${MAX_JUMPS} jump hosts; imported without a jump host`;
+
+const hopsOf = (jump: string | null | undefined): string[] =>
+  (jump ?? "")
+    .split(",")
+    .map((hop) => hop.trim())
+    .filter(Boolean);
+
+/**
+ * A ProxyJump list flattened the way OpenSSH runs it: the first hop is reached
+ * through its own jump hosts, later hops through the ones before them.
+ */
+function flattenJumps(
+  hops: string[],
+  byId: Map<string, ImportedHost>,
+  seen: string[],
+): string[] | "loop" | "long" {
+  const first = hops[0];
+  if (first === undefined) return [];
+  if (seen.includes(first)) return "loop";
+  // Deeper than the limit can't be imported anyway; stop before the stack does.
+  if (seen.length > MAX_JUMPS) return "long";
+  const before = flattenJumps(hopsOf(byId.get(first)?.jump), byId, [
+    ...seen,
+    first,
+  ]);
+  return typeof before === "string" ? before : [...before, ...hops];
+}
 
 const KEY_NOTES: Partial<Record<ImportKey["status"], string>> = {
   missing: "Key file not found; imported without a key",
@@ -120,8 +150,6 @@ export function planImport(
   },
 ): ImportRow[] {
   const byId = new Map(preview.hosts.map((h) => [h.id, h]));
-  const anyExisting = (name: string) =>
-    ctx.hosts.some((h) => same(h.name, name));
   const where = preview.source === "ssh_config" ? "your config" : "this import";
 
   return preview.hosts.map((h) => {
@@ -133,7 +161,7 @@ export function planImport(
       user: h.user,
       port: h.port,
       key: h.key,
-      jumpAlias: null,
+      jumpChainAliases: null,
       folder: h.folder,
       tags: h.tags,
       // A folder group that doesn't exist yet can't hold a duplicate.
@@ -146,12 +174,31 @@ export function planImport(
     const keyNote = h.key && KEY_NOTES[h.key.status];
     if (keyNote) row.keyNote = keyNote;
 
-    const jump = h.jump?.trim();
-    if (jump) {
-      const jumpTarget = byId.get(jump);
-      if (jump.includes(",") || jumpTarget?.jump) row.jumpNote = CHAIN_NOTE;
-      else if (jumpTarget || anyExisting(jump)) row.jumpAlias = jump;
-      else row.jumpNote = `Jump host ${jump} isn't in ${where} or Shetu`;
+    const hops = hopsOf(h.jump);
+    // OpenSSH's "ProxyJump none" switches jump hosts off.
+    if (hops.length === 1 && same(hops[0], "none")) row.jumpChainAliases = [];
+    else if (hops.length) {
+      const chain = flattenJumps(hops, byId, [h.id]);
+      const known = (hop: string) =>
+        ctx.hosts.filter((e) => same(e.name, hop)).length;
+      const missing =
+        typeof chain !== "string" &&
+        chain.find((hop) => !byId.has(hop) && !known(hop));
+      const ambiguous =
+        typeof chain !== "string" &&
+        chain.find((hop) => !byId.has(hop) && known(hop) > 1);
+      if (
+        chain === "loop" ||
+        (chain !== "long" && new Set([h.id, ...chain]).size <= chain.length)
+      )
+        row.jumpNote = LOOP_NOTE;
+      else if (missing)
+        row.jumpNote = `Jump host ${missing} isn't in ${where} or Shetu`;
+      else if (ambiguous)
+        row.jumpNote = `Jump host ${ambiguous} matches more than one host in Shetu; imported without a jump host`;
+      else if (chain === "long" || chain.length > MAX_JUMPS)
+        row.jumpNote = LONG_NOTE;
+      else row.jumpChainAliases = chain;
     }
     return row;
   });
@@ -273,11 +320,24 @@ export async function runImport(
     return created.has(ref) ? ids.get(ref) : undefined;
   };
 
-  // Kept links never target a row with its own jump host, so targets are always in pass 1.
-  const ordered = [
-    ...toCreate.filter((r) => !r.jumpAlias),
-    ...toCreate.filter((r) => r.jumpAlias),
-  ];
+  // A host comes after every hop of its chain; planImport refused loops.
+  const ordered: ImportRow[] = [];
+  const placed = new Set<string>();
+  const pending = new Set(toCreate);
+  const waiting = (r: ImportRow) =>
+    (r.jumpChainAliases ?? []).some(
+      (hop) =>
+        hop !== r.id && toCreate.some((x) => x.id === hop && !placed.has(hop)),
+    );
+  while (pending.size) {
+    const ready = [...pending].filter((r) => !waiting(r));
+    // Never stall: a cycle that slipped through is created anyway, its links then dropped.
+    for (const r of ready.length ? ready : [...pending]) {
+      ordered.push(r);
+      placed.add(r.id);
+      pending.delete(r);
+    }
+  }
   for (const r of ordered) {
     for (const message of [r.keyNote, r.jumpNote])
       if (message) summary.problems.push({ alias: r.alias, message });
@@ -285,9 +345,10 @@ export async function runImport(
     if (outcome?.problem)
       summary.problems.push({ alias: r.alias, message: outcome.problem });
     const keyId = outcome?.keyId;
-    const jumpHostId = r.jumpAlias ? jumpId(r.jumpAlias) : undefined;
-    if (r.jumpAlias && !jumpHostId) {
-      const name = rows.find((x) => x.id === r.jumpAlias)?.alias ?? r.jumpAlias;
+    const hopIds = r.jumpChainAliases?.map(jumpId);
+    const lost = r.jumpChainAliases?.find((_, i) => !hopIds?.[i]);
+    if (lost) {
+      const name = rows.find((x) => x.id === lost)?.alias ?? lost;
       summary.problems.push({
         alias: r.alias,
         message: `Jump host ${name} couldn't be imported; imported without a jump host`,
@@ -304,7 +365,8 @@ export async function runImport(
         username: r.user ?? (deps.source === "ssh_config" ? "root" : ""),
         authType: keyId ? "key" : "password",
         keyId,
-        jumpHostId,
+        // A refused chain saves "no jump host", as its note says; a group's chain mustn't apply.
+        jumpChain: lost || r.jumpNote ? [] : (hopIds as string[] | undefined),
         groupId: targets.get(r.id) ?? deps.groupId,
         ...(r.tags.length ? { tags: r.tags } : {}),
       });

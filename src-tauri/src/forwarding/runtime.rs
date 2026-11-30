@@ -246,23 +246,24 @@ impl ForwardingState {
                 definition.remote_port.ok_or("Remote port missing")? as u32,
             );
         }
-        let bastion_config = route.bastion.as_ref().unwrap_or(config);
-        let bastion_handler = SshHandler::new(
-            bastion_config.host.clone(),
-            bastion_config.port,
-            format!("forward:{}", definition.id),
-            app.clone(),
-            Arc::clone(&ssh.known_hosts),
-            Arc::clone(&ssh.pending_keys),
-            true,
-        )
-        .require_known_host();
+        let jump_handler = |hop: &crate::ssh::SshConfig| {
+            SshHandler::new(
+                hop.host.clone(),
+                hop.port,
+                format!("forward:{}", definition.id),
+                app.clone(),
+                Arc::clone(&ssh.known_hosts),
+                Arc::clone(&ssh.pending_keys),
+                true,
+            )
+            .require_known_host()
+        };
         let connection = tokio::select! {
             _ = stop.cancelled() => return Err("Forward stopped".into()),
-            result = crate::ssh_route::connect_saved_route(&route, handler, bastion_handler, None) => result?,
+            result = crate::ssh_route::connect_saved_route(&route, handler, jump_handler, None) => result?,
         };
         let mut session = connection.target;
-        let mut bastion = connection.bastion;
+        let mut jumps = connection.jumps;
         let remote_bind = if definition.mode == ForwardMode::Remote {
             let address = definition
                 .remote_bind_address
@@ -285,7 +286,7 @@ impl ForwardingState {
                 loop {
                     tokio::select! {
                         _ = stop.cancelled() => break,
-                        _ = async { match &mut bastion { Some(handle) => Some(handle.await), None => std::future::pending().await } } => return Err("Jump host connection closed".to_string()),
+                        _ = any_jump_closed(&mut jumps) => return Err("Jump host connection closed".to_string()),
                         _ = &mut session => return Err("SSH connection closed".to_string()),
                         accepted = listener.accept() => {
                             let (mut stream, peer) = accepted.map_err(|e| format!("accept: {e}"))?;
@@ -341,7 +342,7 @@ impl ForwardingState {
                 loop {
                     let received = tokio::select! {
                         _ = stop.cancelled() => break,
-                        _ = async { match &mut bastion { Some(handle) => Some(handle.await), None => std::future::pending().await } } => return Err("Jump host connection closed".to_string()),
+                        _ = any_jump_closed(&mut jumps) => return Err("Jump host connection closed".to_string()),
                         _ = &mut session => return Err("SSH connection closed".to_string()),
                         received = rx.recv() => received,
                     };
@@ -664,4 +665,12 @@ mod tests {
         let state = ForwardingState::new();
         assert_eq!(state.status("unknown"), ForwardStatus::Stopped);
     }
+}
+
+/// Resolves when any jump host's session ends; never when the route has none.
+async fn any_jump_closed(jumps: &mut [russh::client::Handle<SshHandler>]) {
+    if jumps.is_empty() {
+        std::future::pending::<()>().await;
+    }
+    futures::future::select_all(jumps.iter_mut()).await;
 }

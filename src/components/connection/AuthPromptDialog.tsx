@@ -18,7 +18,9 @@ interface AuthPrompt {
   prompts: { text: string; echo: boolean }[];
   kind?: "password" | "keyboard-interactive";
   sessionId?: string;
-  hop?: "target" | "bastion";
+  hop?: "target" | "jump";
+  /** "Jump 2 of 3" for a jump host; null for the target. */
+  hopLabel?: string | null;
 }
 
 /** The only listener for server login prompts; Rust waits until this answers. */
@@ -56,7 +58,7 @@ export default function AuthPromptDialog() {
     <Modal
       key={prompt.id}
       onClose={() => answer(null)}
-      title={`Login required — ${prompt.username}@${prompt.host}:${prompt.port}`}
+      title={`Login required${prompt.hopLabel ? ` (${prompt.hopLabel})` : ""} — ${prompt.username}@${prompt.host}:${prompt.port}`}
       zClass="z-[60]"
     >
       {/* Keyed so typed answers never render into the next prompt. */}

@@ -29,6 +29,24 @@ export const keepaliveOk = (v: unknown) =>
 export const KEEPALIVE_ERROR = "Keepalive must be 0 (off) or 5-600 seconds";
 
 /** Only the address is required. */
+export const jumpModeSchema = z.enum(["inherit", "custom", "none"]);
+export const jumpChainSchema = z.array(z.string()).max(8);
+/** Custom needs at least one hop; an empty custom list would silently mean "none". */
+export const jumpChainSet = (d: {
+  jumpMode: string;
+  jumpChain: string[];
+}): boolean => d.jumpMode !== "custom" || d.jumpChain.length > 0;
+/** null inherits, [] is "no jump host". */
+export const jumpChainFromForm = (d: {
+  jumpMode: "inherit" | "custom" | "none";
+  jumpChain: string[];
+}): string[] | null =>
+  d.jumpMode === "custom" ? d.jumpChain : d.jumpMode === "none" ? [] : null;
+export const JUMP_CHAIN_ERROR = {
+  error: "Add a jump host or choose another option",
+  path: ["jumpChain"],
+};
+
 export const hostFormSchema = z
   .object({
     name: z
@@ -50,7 +68,8 @@ export const hostFormSchema = z
     identityId: z.string().optional(),
     password: z.string().max(4096).optional(),
     keyId: z.string().optional(),
-    jumpHostId: z.string().nullable().optional(),
+    jumpMode: jumpModeSchema,
+    jumpChain: jumpChainSchema,
     color: z.string().optional(),
     groupId: z.string().optional(),
     tags: z.string().optional(),
@@ -66,7 +85,8 @@ export const hostFormSchema = z
   .refine((d) => d.startupMode !== "snippet" || !!d.startupSnippetId, {
     error: "Select a snippet",
     path: ["startupSnippetId"],
-  });
+  })
+  .refine(jumpChainSet, JUMP_CHAIN_ERROR);
 
 export type HostFormSchema = z.infer<typeof hostFormSchema>;
 export type HostFormValues = z.input<typeof hostFormSchema>;
@@ -79,7 +99,8 @@ export const hostFormDefaultValues: HostFormSchema = {
   identityId: "",
   password: "",
   keyId: "",
-  jumpHostId: null,
+  jumpMode: "inherit",
+  jumpChain: [],
   color: "#64748b",
   groupId: "",
   tags: "",

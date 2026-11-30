@@ -504,6 +504,7 @@ describe("HostForm inherits from its group", () => {
     host?: Record<string, unknown>;
     defaultGroupId?: string;
     inherited?: InheritedDefaults;
+    hosts?: Record<string, unknown>[];
   }) {
     const createHost = vi.fn(async (_h: Record<string, unknown>) => ({
       id: "new1",
@@ -515,7 +516,7 @@ describe("HostForm inherits from its group", () => {
     useHostStore.setState({
       createHost,
       updateHost,
-      hosts: [],
+      hosts: opts.hosts ?? [],
       groups: GROUPS,
     } as never);
     useVaultStore.setState({ currentVaultId: "v1" });
@@ -746,7 +747,7 @@ describe("HostForm inherits from its group", () => {
 
   it("puts the jump host in the Connection card", async () => {
     await mount({});
-    expect(card("Connection")?.querySelector("#jumpHostId")).toBeTruthy();
+    expect(card("Connection")?.querySelector("#jumpMode")).toBeTruthy();
   });
 
   it("summaries appear only when inherited", async () => {
@@ -1259,5 +1260,87 @@ describe("HostForm inherits from its group", () => {
     expect(document.querySelector("[data-env-header]")).toBeNull();
     click(byText("button", "Add variable"));
     expect(document.querySelector("[data-env-header]")).not.toBeNull();
+  });
+  describe("jump hosts", () => {
+    const HOSTS = [
+      { id: "h1", name: "n", vaultId: "v1" },
+      { id: "b", name: "bastion", vaultId: "v1" },
+      { id: "j", name: "jump2", vaultId: "v1", jumpChain: ["b"] },
+      { id: "o", name: "other-vault", vaultId: "v2" },
+    ];
+    const CHAINED: InheritedDefaults = {
+      ...EMPTY,
+      jumpChain: ["b", "j"],
+      jumpChainFrom: "Production",
+    };
+    const addHop = (label: string) => {
+      click(document.querySelector("[data-jump-add] button") ?? undefined);
+      choose(label);
+    };
+
+    it("shows the group's chain by default and saves inherit", async () => {
+      const { createHost } = await mount({
+        defaultGroupId: "g1",
+        inherited: CHAINED,
+        hosts: HOSTS,
+      });
+      await act(async () => {});
+      expect(card("Connection")?.textContent).toContain(
+        'From group "Production": bastion → jump2',
+      );
+      await submit();
+      expect(createHost.mock.calls[0][0]).toMatchObject({ jumpChain: null });
+      expect(createHost.mock.calls[0][0]).not.toHaveProperty("jumpHostId");
+    });
+
+    it("a new host outside any group inherits, so a later group chain applies", async () => {
+      const { createHost } = await mount({ hosts: HOSTS });
+      await submit();
+      expect(createHost.mock.calls[0][0]).toMatchObject({ jumpChain: null });
+    });
+
+    it("No jump host saves an empty chain", async () => {
+      const { updateHost } = await mount({ host: existing({}), hosts: HOSTS });
+      pick("jumpMode", "No jump host");
+      await submit();
+      expect(updateHost.mock.calls[0][1]).toMatchObject({ jumpChain: [] });
+      expect(updateHost.mock.calls[0][1]).not.toHaveProperty("jumpHostId");
+    });
+
+    it("Custom saves the list in order", async () => {
+      const { updateHost } = await mount({ host: existing({}), hosts: HOSTS });
+      pick("jumpMode", "Custom");
+      addHop("jump2");
+      addHop("bastion");
+      await submit();
+      expect(updateHost.mock.calls[0][1]).toMatchObject({
+        jumpChain: ["j", "b"],
+      });
+    });
+
+    it("Custom with no hops asks for one", async () => {
+      const { updateHost } = await mount({ host: existing({}), hosts: HOSTS });
+      pick("jumpMode", "Custom");
+      await submit();
+      expect(updateHost).not.toHaveBeenCalled();
+      expect(card("Connection")?.textContent).toContain("Add a jump host");
+    });
+
+    it("a host with its own chain opens as Custom", async () => {
+      await mount({ host: existing({ jumpChain: ["b"] }), hosts: HOSTS });
+      expect(document.getElementById("jumpMode")?.textContent).toContain(
+        "Custom",
+      );
+      expect(document.querySelector("[data-route-preview]")?.textContent).toBe(
+        "You → bastion → this host",
+      );
+    });
+
+    it("offers same-vault hosts except itself, chained ones included", async () => {
+      await mount({ host: existing({}), hosts: HOSTS });
+      pick("jumpMode", "Custom");
+      click(document.querySelector("[data-jump-add] button") ?? undefined);
+      expect(options()).toEqual(["bastion", "jump2"]);
+    });
   });
 });

@@ -85,29 +85,107 @@ describe("planSshImport", () => {
       ]),
       ["Fixed"],
     );
-    expect(rows[0].jumpAlias).toBe("b");
-    expect(rows[2].jumpAlias).toBe("fixed");
+    expect(rows[0].jumpChainAliases).toEqual(["b"]);
+    expect(rows[2].jumpChainAliases).toEqual(["fixed"]);
   });
 
-  it("jump_chain_drops_outer_link", () => {
+  it("proxy_jump_chain_imports_in_order", () => {
     const rows = planSshImport(
-      preview([host("A", { jump: "B" }), host("B", { jump: "C" }), host("C")]),
+      preview([host("web", { jump: "a, b" }), host("a"), host("b")]),
       [],
     );
-    expect(rows[0].jumpAlias).toBeNull();
+    expect(rows[0].jumpChainAliases).toEqual(["a", "b"]);
+    expect(rows[0].jumpNote).toBeUndefined();
+  });
+
+  it("nested_proxy_jumps_flatten", () => {
+    const rows = planSshImport(
+      preview([
+        host("a", { jump: "x" }),
+        host("web", { jump: "a,b" }),
+        host("b"),
+        host("x"),
+      ]),
+      [],
+    );
+    expect(rows[1].jumpChainAliases).toEqual(["x", "a", "b"]);
+  });
+
+  it("a_jump_loop_is_noted", () => {
+    const rows = planSshImport(
+      preview([host("a", { jump: "b" }), host("b", { jump: "a" })]),
+      [],
+    );
+    expect(rows[0].jumpChainAliases).toBeNull();
     expect(rows[0].jumpNote).toBe(
-      "Jump chains aren't supported; imported without a jump host",
+      "Jump hosts loop back on themselves; imported without a jump host",
     );
-    expect(rows[1].jumpAlias).toBe("C");
-    const multi = planSshImport(preview([host("A", { jump: "B,C" })]), []);
-    expect(multi[0].jumpNote).toBe(
-      "Jump chains aren't supported; imported without a jump host",
+  });
+
+  it("more_than_eight_hops_is_noted", () => {
+    const hops = Array.from({ length: 9 }, (_, i) => host(`j${i}`));
+    const rows = planSshImport(
+      preview([
+        host("web", { jump: hops.map((h) => h.name).join(",") }),
+        ...hops,
+      ]),
+      [],
     );
+    expect(rows[0].jumpChainAliases).toBeNull();
+    expect(rows[0].jumpNote).toBe(
+      "More than 8 jump hosts; imported without a jump host",
+    );
+  });
+
+  it("a_missing_hop_is_noted", () => {
+    const rows = planSshImport(
+      preview([host("web", { jump: "a,zz" }), host("a")]),
+      [],
+    );
+    expect(rows[0].jumpChainAliases).toBeNull();
+    expect(rows[0].jumpNote).toBe("Jump host zz isn't in your config or Shetu");
+  });
+
+  it("an_ambiguous_shetu_hop_is_noted", () => {
+    const rows = planSshImport(preview([host("web", { jump: "fixed" })]), [
+      "fixed",
+      "Fixed",
+    ]);
+    expect(rows[0].jumpChainAliases).toBeNull();
+    expect(rows[0].jumpNote).toBe(
+      "Jump host fixed matches more than one host in Shetu; imported without a jump host",
+    );
+  });
+
+  it("proxy_jump_none_means_no_jump_host", () => {
+    const rows = planSshImport(preview([host("web", { jump: "none" })]), []);
+    expect(rows[0].jumpChainAliases).toEqual([]);
+    expect(rows[0].jumpNote).toBeUndefined();
+  });
+
+  it("deeply_nested_first_hops_stop_at_the_limit", () => {
+    const n = 2000;
+    const hosts = Array.from({ length: n }, (_, i) =>
+      host(`h${i}`, { jump: i + 1 < n ? `h${i + 1}` : null }),
+    );
+    const rows = planSshImport(preview(hosts), []);
+    expect(rows[0].jumpNote).toBe(
+      "More than 8 jump hosts; imported without a jump host",
+    );
+    expect(rows[n - 9].jumpChainAliases).toHaveLength(8);
+  });
+
+  it("hops_already_in_shetu_are_used", () => {
+    const rows = planSshImport(
+      preview([host("web", { jump: "fixed,a" }), host("a")]),
+      ["Fixed"],
+    );
+    expect(rows[0].jumpChainAliases).toEqual(["fixed", "a"]);
   });
 
   it("unknown_jump_target_noted", () => {
     const rows = planSshImport(preview([host("A", { jump: "zzz" })]), []);
-    expect(rows[0].jumpAlias).toBeNull();
+    expect(rows[0].jumpChainAliases).toBeNull();
     expect(rows[0].jumpNote).toBe(
       "Jump host zzz isn't in your config or Shetu",
     );
@@ -205,8 +283,8 @@ describe("runSshImport", () => {
     const calls = createHost.mock.calls.map((c) => c[0]);
     expect(calls).toHaveLength(3);
     const by = (n: string) => calls.find((c) => c.name === n);
-    expect(by("a")?.jumpHostId).toBe(by("b")?.id);
-    expect(by("c")?.jumpHostId).toBe("h7");
+    expect(by("a")?.jumpChain).toEqual([by("b")?.id]);
+    expect(by("c")?.jumpChain).toEqual(["h7"]);
   });
 
   it("defaults_user_to_root", async () => {
@@ -256,7 +334,8 @@ describe("runSshImport", () => {
     const a = createHost.mock.calls
       .map((c) => c[0])
       .find((h) => h.name === "a");
-    expect(a?.jumpHostId ?? null).toBeNull();
+    // The note promises no jump host, so a group's chain mustn't take over.
+    expect(a?.jumpChain).toEqual([]);
     expect(s.problems).toContainEqual({
       alias: "a",
       message: "Jump host b couldn't be imported; imported without a jump host",
@@ -285,7 +364,7 @@ describe("runSshImport", () => {
         },
         {
           alias: "chain",
-          message: "Jump chains aren't supported; imported without a jump host",
+          message: "Jump host x isn't in your config or Shetu",
         },
         { alias: "old", message: "Already in Shetu; skipped" },
       ]),
@@ -302,7 +381,46 @@ describe("runSshImport", () => {
     await runSshImport(rows, {}, deps);
     const calls = createHost.mock.calls.map((c) => c[0]);
     expect(calls[0].name).toBe("b");
-    expect(calls[1].jumpHostId).toBe(calls[0].id);
+    expect(calls[1].jumpChain).toEqual([calls[0].id]);
+  });
+
+  it("a_refused_chain_saves_no_jump_host_and_none_is_kept", async () => {
+    const { deps, createHost } = makeDeps();
+    const rows = planSshImport(
+      preview([
+        host("web", { jump: "zz" }),
+        host("db", { jump: "none" }),
+        host("plain"),
+      ]),
+      [],
+    );
+    await runSshImport(rows, {}, deps);
+    const by = (n: string) =>
+      createHost.mock.calls.map((c) => c[0]).find((c) => c.name === n);
+    expect(by("web")?.jumpChain).toEqual([]);
+    expect(by("db")?.jumpChain).toEqual([]);
+    expect(by("plain")?.jumpChain).toBeUndefined();
+  });
+
+  it("chains_are_created_after_every_hop", async () => {
+    const { deps, createHost } = makeDeps();
+    const rows = planSshImport(
+      preview([
+        host("web", { jump: "a,b" }),
+        host("a", { jump: "x" }),
+        host("b"),
+        host("x"),
+      ]),
+      [],
+    );
+    await runSshImport(rows, {}, deps);
+    const calls = createHost.mock.calls.map((c) => c[0]);
+    const at = (n: string) => calls.findIndex((c) => c.name === n);
+    expect(at("web")).toBeGreaterThan(Math.max(at("a"), at("b"), at("x")));
+    expect(at("a")).toBeGreaterThan(at("x"));
+    const id = (n: string) => calls[at(n)].id;
+    expect(calls[at("web")].jumpChain).toEqual([id("x"), id("a"), id("b")]);
+    expect(calls[at("a")].jumpChain).toEqual([id("x")]);
   });
 });
 
@@ -443,13 +561,13 @@ describe("folders, groups and other sources", () => {
       ),
       ctx([]),
     );
-    expect(rows[0].jumpAlias).toBe("p/bastion");
+    expect(rows[0].jumpChainAliases).toEqual(["p/bastion"]);
     const { deps, createHost } = makeDeps({ groupId: null });
     await runImport(rows, {}, { ...deps, source: "tabby" });
     const calls = createHost.mock.calls.map((c) => c[0]);
-    expect(calls.find((c) => c.name === "inner")?.jumpHostId).toBe(
+    expect(calls.find((c) => c.name === "inner")?.jumpChain).toEqual([
       calls.find((c) => c.name === "bastion")?.id,
-    );
+    ]);
   });
 
   it("failed_group_creation_lands_in_nearest_parent", async () => {

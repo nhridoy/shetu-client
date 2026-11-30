@@ -430,6 +430,11 @@ mod tests {
             connect_failure_events(&rejected),
             vec![("error", "Connection cancelled: host key not trusted.".to_string())]
         );
+        let jump = format!("Jump 2 of 3 (jump2): ssh handshake j2:22: {}", russh::Error::UnknownKey);
+        assert_eq!(
+            connect_failure_events(&jump),
+            vec![("error", "Connection cancelled: host key for Jump 2 of 3 (jump2) not trusted.".to_string())]
+        );
         assert_eq!(
             connect_failure_events("connect web:22: refused"),
             vec![("error", "connect web:22: refused".to_string()), ("disconnected", String::new())]
@@ -444,8 +449,8 @@ mod tests {
             .expect("the destination answered");
         assert!(target.reachable);
         assert_eq!(target.latency_ms, None);
-        let bastion = ping_failure(RouteError { hop: RouteHop::Bastion, message: refused });
-        assert_eq!(bastion.err(), Some("Jump host key not trusted".to_string()));
+        let bastion = ping_failure(RouteError { hop: RouteHop::Jump { index: 2, count: 3 }, message: refused });
+        assert_eq!(bastion.err(), Some("Jump 2 of 3: host key not trusted".to_string()));
         let other = ping_failure(RouteError { hop: RouteHop::Target, message: "authentication rejected".into() });
         assert_eq!(other.err(), Some("authentication rejected".to_string()));
     }
@@ -627,6 +632,21 @@ fn settle_prompt(pending: &PendingPrompts, id: &str, responses: Option<Vec<Strin
 }
 
 /// The `ssh-auth-prompt` event body. `hop` tells a jump-host prompt from the destination's.
+fn host_key_prompt_payload(
+    kind: &str,
+    host: &str,
+    port: u16,
+    key_type: &str,
+    fingerprint: &str,
+    old: Option<&str>,
+    hop: crate::ssh_route::RouteHop,
+) -> serde_json::Value {
+    serde_json::json!({
+        "kind": kind, "host": host, "port": port, "keyType": key_type, "fingerprint": fingerprint, "oldFingerprint": old,
+        "hopLabel": hop.label(),
+    })
+}
+
 fn auth_prompt_payload(
     id: &str,
     session_id: &str,
@@ -638,7 +658,7 @@ fn auth_prompt_payload(
 ) -> serde_json::Value {
     let prompts: Vec<_> = request.prompts.iter().map(|(text, echo)| serde_json::json!({ "text": text, "echo": echo })).collect();
     serde_json::json!({
-        "id": id, "sessionId": session_id, "hop": hop, "kind": request.kind, "host": host, "port": port, "username": username,
+        "id": id, "sessionId": session_id, "hop": hop, "hopLabel": hop.label(), "kind": request.kind, "host": host, "port": port, "username": username,
         "name": request.name, "instructions": request.instructions, "prompts": prompts,
     })
 }
@@ -686,7 +706,12 @@ pub(crate) fn is_host_key_rejection(error: &str) -> bool {
 /// No `disconnected` for a refused key, so the terminal does not reconnect and prompt again.
 fn connect_failure_events(error: &str) -> Vec<(&'static str, String)> {
     if is_host_key_rejection(error) {
-        vec![("error", "Connection cancelled: host key not trusted.".to_string())]
+        // A jump host's error starts with its label, e.g. "Jump 2 of 3 (jump2): …".
+        let message = match error.split_once(": ").filter(|(hop, _)| hop.starts_with("Jump ")) {
+            Some((hop, _)) => format!("Connection cancelled: host key for {hop} not trusted."),
+            None => "Connection cancelled: host key not trusted.".to_string(),
+        };
+        vec![("error", message)]
     } else {
         vec![("error", error.to_string()), ("disconnected", String::new())]
     }
@@ -697,7 +722,7 @@ fn ping_failure(error: crate::ssh_route::RouteError) -> Result<PingResult, Strin
     match error.hop {
         _ if !is_host_key_rejection(&error.message) => Err(error.message),
         crate::ssh_route::RouteHop::Target => Ok(PingResult { reachable: true, latency_ms: None, os: None }),
-        crate::ssh_route::RouteHop::Bastion => Err("Jump host key not trusted".to_string()),
+        hop @ crate::ssh_route::RouteHop::Jump { .. } => Err(format!("{}: host key not trusted", hop.label().unwrap_or_default())),
     }
 }
 
@@ -908,14 +933,7 @@ impl russh::client::Handler for SshHandler {
                 pending.insert(host_port_key.clone(), vec![(fingerprint.clone(), tx)]);
                 let _ = self.app.emit(
                     "ssh-host-key-prompt",
-                    serde_json::json!({
-                        "kind": kind,
-                        "host": host,
-                        "port": port,
-                        "keyType": server_public_key.algorithm().as_str(),
-                        "fingerprint": fingerprint,
-                        "oldFingerprint": old,
-                    }),
+                    host_key_prompt_payload(kind, &host, port, server_public_key.algorithm().as_str(), &fingerprint, old.as_deref(), self.hop),
                 );
             }
         }
@@ -1056,14 +1074,13 @@ async fn probe_os_saved(
     known_hosts: Arc<Mutex<KnownHosts>>,
     pending_keys: PendingKeys,
 ) -> Option<String> {
-    if route.bastion.is_none() {
+    if route.jumps.is_empty() {
         return probe_os(app, session_id, &route.target, known_hosts, pending_keys).await;
     }
     let target_handler = SshHandler::new(route.target.host.clone(), route.target.port, session_id.clone(), app.clone(), Arc::clone(&known_hosts), Arc::clone(&pending_keys), true);
-    let bastion = route.bastion.as_ref()?;
-    let bastion_handler = SshHandler::new(bastion.host.clone(), bastion.port, session_id, app, known_hosts, pending_keys, true);
+    let jump_handler = |hop: &SshConfig| SshHandler::new(hop.host.clone(), hop.port, session_id.clone(), app.clone(), Arc::clone(&known_hosts), Arc::clone(&pending_keys), true);
     tokio::time::timeout(std::time::Duration::from_secs(12), async {
-        let connection = crate::ssh_route::connect_saved_route(route, target_handler, bastion_handler, None).await.ok()?;
+        let connection = crate::ssh_route::connect_saved_route(route, target_handler, jump_handler, None).await.ok()?;
         let mut channel = connection.target.channel_open_session().await.ok()?;
         channel.exec(true, "uname -s; echo __SHETU_OS_RELEASE__; cat /etc/os-release 2>/dev/null; cat /usr/lib/os-release 2>/dev/null").await.ok()?;
         let mut out = String::new();
@@ -1241,12 +1258,11 @@ async fn run_connect_session(
         ).with_prompts(&pending_prompts).with_forward_agent(config.forward_agent);
 
         let routed = if let Some(ref route) = route {
-            let bastion_config = route.bastion.as_ref().unwrap_or(&route.target);
-            let bastion_handler = SshHandler::new(bastion_config.host.clone(), bastion_config.port, session_id.clone(), app_handle.clone(), Arc::clone(&known_hosts), Arc::clone(&pending_keys), false).with_prompts(&pending_prompts);
-            crate::ssh_route::connect_saved_route(route, handler, bastion_handler, Some((&app_handle, &session_id))).await.map_err(String::from)
+            let jump_handler = |hop: &SshConfig| SshHandler::new(hop.host.clone(), hop.port, session_id.clone(), app_handle.clone(), Arc::clone(&known_hosts), Arc::clone(&pending_keys), false).with_prompts(&pending_prompts);
+            crate::ssh_route::connect_saved_route(route, handler, jump_handler, Some((&app_handle, &session_id))).await.map_err(String::from)
         } else {
             connect_authenticated(handler, &config, Some((&app_handle, &session_id))).await
-                .map(|target| crate::ssh_route::RouteConnection { target, bastion: None })
+                .map(|target| crate::ssh_route::RouteConnection { target, jumps: Vec::new() })
         };
         let connection = match routed {
             Ok(connection) => connection,
@@ -1258,7 +1274,7 @@ async fn run_connect_session(
             }
         };
         let session = connection.target;
-        let _bastion = connection.bastion;
+        let _jumps = connection.jumps;
 
         emit_progress(&app_handle, &session_id, "starting_shell");
         let channel = match session.channel_open_session().await {
@@ -1518,11 +1534,10 @@ pub async fn ping_host_saved(
     route.target.detect_os = detect_os;
     let timeout = std::time::Duration::from_millis(2000);
     let start = std::time::Instant::now();
-    if route.bastion.is_some() {
+    if !route.jumps.is_empty() {
         let target_handler = SshHandler::new(config.host.clone(), config.port, "ping".into(), app_handle.clone(), Arc::clone(&state.known_hosts), Arc::clone(&state.pending_keys), true);
-        let bastion_config = route.bastion.as_ref().expect("checked above");
-        let bastion_handler = SshHandler::new(bastion_config.host.clone(), bastion_config.port, "ping".into(), app_handle.clone(), Arc::clone(&state.known_hosts), Arc::clone(&state.pending_keys), true);
-        let connected = tokio::time::timeout(std::time::Duration::from_secs(20), crate::ssh_route::connect_saved_route(&route, target_handler, bastion_handler, None)).await;
+        let jump_handler = |hop: &SshConfig| SshHandler::new(hop.host.clone(), hop.port, "ping".into(), app_handle.clone(), Arc::clone(&state.known_hosts), Arc::clone(&state.pending_keys), true);
+        let connected = tokio::time::timeout(std::time::Duration::from_secs(20), crate::ssh_route::connect_saved_route(&route, target_handler, jump_handler, None)).await;
         match connected {
             Ok(Ok(connection)) => drop(connection),
             Ok(Err(error)) => return ping_failure(error),
@@ -1688,11 +1703,23 @@ mod auth_prompt_payload_tests {
         let request = AuthPromptRequest { kind: PromptKind::Password, name: String::new(), instructions: String::new(), prompts: vec![("Password".into(), false)] };
         let target = auth_prompt_payload("p1", "s1", RouteHop::Target, "h", 22, "u", &request);
         assert_eq!(target, serde_json::json!({
-            "id": "p1", "sessionId": "s1", "hop": "target", "kind": "password", "host": "h", "port": 22, "username": "u",
+            "id": "p1", "sessionId": "s1", "hop": "target", "hopLabel": null, "kind": "password", "host": "h", "port": 22, "username": "u",
             "name": "", "instructions": "", "prompts": [{"text": "Password", "echo": false}],
         }));
-        let bastion = auth_prompt_payload("p2", "s1", RouteHop::Bastion, "jump", 2222, "j", &request);
-        assert_eq!((bastion["hop"].as_str(), bastion["sessionId"].as_str()), (Some("bastion"), Some("s1")));
+        let bastion = auth_prompt_payload("p2", "s1", RouteHop::Jump { index: 1, count: 2 }, "jump", 2222, "j", &request);
+        assert_eq!((bastion["hop"].as_str(), bastion["sessionId"].as_str()), (Some("jump"), Some("s1")));
+        assert_eq!(bastion["hopLabel"].as_str(), Some("Jump 1 of 2"));
+    }
+
+    #[test]
+    fn host_key_payload_names_the_hop() {
+        let p = super::host_key_prompt_payload("new", "j2", 22, "ssh-ed25519", "SHA256:x", None, RouteHop::Jump { index: 2, count: 3 });
+        assert_eq!(p, serde_json::json!({
+            "kind": "new", "host": "j2", "port": 22, "keyType": "ssh-ed25519", "fingerprint": "SHA256:x",
+            "oldFingerprint": null, "hopLabel": "Jump 2 of 3",
+        }));
+        let target = super::host_key_prompt_payload("new", "h", 22, "ssh-ed25519", "SHA256:x", None, RouteHop::Target);
+        assert_eq!(target["hopLabel"], serde_json::Value::Null);
     }
 }
 

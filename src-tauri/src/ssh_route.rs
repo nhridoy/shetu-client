@@ -7,15 +7,35 @@ use crate::{
 
 pub struct RouteConnection {
     pub target: russh::client::Handle<SshHandler>,
-    pub bastion: Option<russh::client::Handle<SshHandler>>,
+    /// Every jump host's session, first hop first; kept open as long as the target is used.
+    pub jumps: Vec<russh::client::Handle<SshHandler>>,
 }
 
 /// Which hop of a route failed, so callers need not parse the message; also which hop a login prompt is for.
-#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize)]
-#[serde(rename_all = "lowercase")]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum RouteHop {
-    Bastion,
+    /// 1-based position among `count` jump hosts.
+    Jump { index: u8, count: u8 },
     Target,
+}
+
+impl RouteHop {
+    /// "Jump 2 of 3" for a jump host; `None` for the destination.
+    pub fn label(&self) -> Option<String> {
+        match self {
+            RouteHop::Jump { index, count } => Some(format!("Jump {index} of {count}")),
+            RouteHop::Target => None,
+        }
+    }
+}
+
+impl serde::Serialize for RouteHop {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(match self {
+            RouteHop::Jump { .. } => "jump",
+            RouteHop::Target => "target",
+        })
+    }
 }
 
 #[derive(Debug)]
@@ -30,10 +50,6 @@ impl From<RouteError> for String {
     }
 }
 
-fn at(hop: RouteHop) -> impl FnOnce(String) -> RouteError {
-    move |message| RouteError { hop, message }
-}
-
 async fn open_target_channel<H: russh::client::Handler>(
     bastion: &russh::client::Handle<H>,
     target_host: &str,
@@ -43,89 +59,233 @@ async fn open_target_channel<H: russh::client::Handler>(
         .channel_open_direct_tcpip(target_host, target_port as u32, "127.0.0.1", 0)
         .await
         .map(|channel| channel.into_stream())
-        .map_err(|error| format!("destination channel through bastion: {error}"))
+        .map_err(|error| format!("channel through the previous hop: {error}"))
 }
 
-pub async fn connect_saved_route(
-    route: &SavedRoute,
-    target_handler: SshHandler,
-    bastion_handler: SshHandler,
-    progress: Option<(&tauri::AppHandle, &str)>,
-) -> Result<RouteConnection, RouteError> {
-    let Some(bastion_config) = route.bastion.as_ref() else {
-        let target = ssh::connect_authenticated(target_handler, &route.target, progress)
-            .await
-            .map_err(at(RouteHop::Target))?;
-        return Ok(RouteConnection {
-            target,
-            bastion: None,
-        });
+/// One hop to connect: where it is, which hop it is, and what its errors start with.
+pub(crate) struct Hop {
+    pub host: String,
+    pub port: u16,
+    pub hop: RouteHop,
+    pub prefix: Option<String>,
+}
+
+/// Connects `hops` in order: the first with `connect`, each next one with `over` on a
+/// `direct-tcpip` channel from the previous session. Returns every session, last = destination.
+pub(crate) async fn connect_hops<H, C, CF, O, OF>(
+    hops: &[Hop],
+    connect: C,
+    over: O,
+    channel_timeout: std::time::Duration,
+) -> Result<Vec<russh::client::Handle<H>>, RouteError>
+where
+    H: russh::client::Handler,
+    C: FnOnce(usize) -> CF,
+    CF: std::future::Future<Output = Result<russh::client::Handle<H>, String>>,
+    O: Fn(usize, russh::ChannelStream<russh::client::Msg>) -> OF,
+    OF: std::future::Future<Output = Result<russh::client::Handle<H>, String>>,
+{
+    let fail = |i: usize, message: String| RouteError {
+        hop: hops[i].hop,
+        message: match &hops[i].prefix {
+            Some(prefix) => format!("{prefix}: {message}"),
+            None => message,
+        },
     };
-    let bastion = ssh::connect_authenticated(bastion_handler.at_hop(RouteHop::Bastion), bastion_config, progress)
-        .await
-        .map_err(|error| format!("bastion connection: {error}"))
-        .map_err(at(RouteHop::Bastion))?;
-    let connect_timeout = crate::ssh_options::connect_timeout(&crate::ssh_options::defaults());
-    let channel = tokio::time::timeout(
-        connect_timeout,
-        open_target_channel(&bastion, &route.target.host, route.target.port),
-    )
-    .await
-    .map_err(|_| "destination channel through bastion timed out".to_string())
-    .and_then(|opened| opened)
-    .map_err(at(RouteHop::Bastion))?;
-    let prompt_watch = target_handler.prompt_watch();
-    let mut connection = Box::pin(ssh::authenticate_over_stream(
-        target_handler,
-        &route.target,
-        channel,
-        progress,
-    ));
+    let mut handles: Vec<russh::client::Handle<H>> = Vec::with_capacity(hops.len());
+    let mut connect = Some(connect);
+    for (i, next) in hops.iter().enumerate() {
+        let handle = match handles.last() {
+            None => (connect.take().expect("only the first hop connects directly"))(i)
+                .await
+                .map_err(|e| fail(i, e))?,
+            Some(previous) => {
+                let stream = tokio::time::timeout(channel_timeout, open_target_channel(previous, &next.host, next.port))
+                    .await
+                    .map_err(|_| "didn't open a channel in time".to_string())
+                    .and_then(|opened| opened)
+                    // The previous hop is the one that couldn't forward; name it too.
+                    .map_err(|e| {
+                        let previous = hops[i - 1].prefix.as_deref().unwrap_or("the previous hop");
+                        fail(i, format!("{previous} couldn't open a connection to it: {e}"))
+                    })?;
+                over(i, stream).await.map_err(|e| fail(i, e))?
+            }
+        };
+        handles.push(handle);
+    }
+    Ok(handles)
+}
+
+/// The SSH handshake and login over a hop's channel, timed out unless a login prompt is open.
+async fn over_with_timeout(
+    handler: SshHandler,
+    config: &SshConfig,
+    stream: russh::ChannelStream<russh::client::Msg>,
+    progress: Option<(&tauri::AppHandle, &str)>,
+    timeout: std::time::Duration,
+) -> Result<russh::client::Handle<SshHandler>, String> {
+    let prompt_watch = handler.prompt_watch();
+    let mut connection = Box::pin(ssh::authenticate_over_stream(handler, config, stream, progress));
     let mut network_wait = std::time::Duration::ZERO;
-    let target = loop {
+    loop {
         tokio::select! {
-            result = &mut connection => break result
-                .map_err(|error| format!("destination connection: {error}"))
-                .map_err(at(RouteHop::Target))?,
+            result = &mut connection => return result,
             _ = tokio::time::sleep(std::time::Duration::from_millis(100)) => {
                 if !prompt_watch.is_waiting() {
                     network_wait += std::time::Duration::from_millis(100);
-                    if network_wait >= connect_timeout {
-                        return Err(at(RouteHop::Target)("destination SSH handshake through bastion timed out".to_string()));
+                    if network_wait >= timeout {
+                        return Err("SSH handshake through the previous hop timed out".to_string());
                     }
                 }
             }
         }
+    }
+}
+
+/// Connects through every jump host on the route, then to the destination. `jump_handler` builds
+/// the handler for a jump host's own config.
+pub async fn connect_saved_route(
+    route: &SavedRoute,
+    target_handler: SshHandler,
+    jump_handler: impl Fn(&SshConfig) -> SshHandler,
+    progress: Option<(&tauri::AppHandle, &str)>,
+) -> Result<RouteConnection, RouteError> {
+    let count = route.jumps.len() as u8;
+    let mut hops: Vec<Hop> = route
+        .jumps
+        .iter()
+        .enumerate()
+        .map(|(i, jump)| Hop {
+            host: jump.config.host.clone(),
+            port: jump.config.port,
+            hop: RouteHop::Jump { index: i as u8 + 1, count },
+            prefix: Some(format!("Jump {} of {count} ({})", i + 1, jump.name)),
+        })
+        .collect();
+    hops.push(Hop {
+        host: route.target.host.clone(),
+        port: route.target.port,
+        hop: RouteHop::Target,
+        prefix: (count > 0).then(|| "destination connection".to_string()),
+    });
+    let configs: Vec<&SshConfig> = route.jumps.iter().map(|j| &j.config).chain([&route.target]).collect();
+    let last = configs.len() - 1;
+    let target_handler = std::sync::Mutex::new(Some(target_handler));
+    let handler_for = |i: usize| -> SshHandler {
+        if i == last {
+            target_handler.lock().ok().and_then(|mut h| h.take()).expect("the destination connects once")
+        } else {
+            jump_handler(configs[i]).at_hop(hops[i].hop)
+        }
     };
-    Ok(RouteConnection {
-        target,
-        bastion: Some(bastion),
-    })
+    let timeout = crate::ssh_options::connect_timeout(&crate::ssh_options::defaults());
+    let mut handles = connect_hops(
+        &hops,
+        |i| ssh::connect_authenticated(handler_for(i), configs[i], progress),
+        |i, stream| over_with_timeout(handler_for(i), configs[i], stream, progress, timeout),
+        timeout,
+    )
+    .await?;
+    let target = handles.pop().expect("the destination is always the last hop");
+    Ok(RouteConnection { target, jumps: handles })
+}
+
+/// One jump host on a route, in connection order.
+#[derive(Clone)]
+pub struct RouteJump {
+    pub id: String,
+    pub name: String,
+    pub config: SshConfig,
 }
 
 #[derive(Clone)]
 pub struct SavedRoute {
     pub target_id: String,
     pub target: SshConfig,
-    pub bastion_id: Option<String>,
-    pub bastion: Option<SshConfig>,
+    /// First hop first; empty for a direct connection.
+    pub jumps: Vec<RouteJump>,
 }
 
-fn jump_host_id(
-    db: &LocalDb,
-    crypto: &CryptoState,
-    row: &db::SyncRow,
-) -> Result<Option<String>, String> {
+/// Most jump hosts one route may go through.
+pub const MAX_JUMPS: usize = 8;
+
+fn host_payload(db: &LocalDb, crypto: &CryptoState, row: &db::SyncRow) -> Result<serde_json::Value, String> {
     let keys = crypto.session.lock().map_err(|e| e.to_string())?;
-    let plaintext =
-        crate::team_keys::decrypt_row_secret(db, &keys, &row.data, "hosts", &row.vault_id)?;
-    let payload: serde_json::Value =
-        serde_json::from_str(&plaintext).map_err(|_| "invalid saved host payload")?;
+    let plaintext = crate::team_keys::decrypt_row_secret(db, &keys, &row.data, "hosts", &row.vault_id)?;
+    serde_json::from_str(&plaintext).map_err(|_| "invalid saved host payload".to_string())
+}
+
+/// A payload's own chain; `None` means inherit. `jumpChain` wins; a legacy `jumpHostId` is a
+/// one-hop chain, and a legacy `null` inherits like an absent chain.
+fn own_chain(payload: &serde_json::Value) -> Result<Option<Vec<String>>, String> {
+    use serde_json::Value;
+    match payload.get("jumpChain") {
+        Some(Value::Array(items)) => {
+            return items
+                .iter()
+                .map(|v| v.as_str().filter(|s| !s.is_empty()).map(String::from).ok_or_else(|| "invalid jump chain".to_string()))
+                .collect::<Result<Vec<_>, _>>()
+                .map(Some)
+        }
+        None | Some(Value::Null) => {}
+        Some(_) => return Err("invalid jump chain".into()),
+    }
     match payload.get("jumpHostId") {
-        None | Some(serde_json::Value::Null) => Ok(None),
-        Some(serde_json::Value::String(id)) if !id.is_empty() => Ok(Some(id.clone())),
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(id)) if id.is_empty() => Ok(None),
+        Some(Value::String(id)) => Ok(Some(vec![id.clone()])),
         _ => Err("invalid bastion reference".into()),
     }
+}
+
+/// The nearest group's chain. A walk that stops early (a deleted, unreadable or other-vault
+/// group) before finding one fails rather than quietly connecting without it.
+fn inherited_chain(db: &LocalDb, crypto: &CryptoState, vault: &str, group_id: Option<&str>) -> Result<Vec<String>, String> {
+    let (groups, stopped) = crate::host_inherit::group_walk(db, crypto, vault, group_id);
+    for group in &groups {
+        if let Some(chain) = group.payload.get("jumpChain").filter(|v| !v.is_null()) {
+            if let Some(chain) = own_chain(&serde_json::json!({ "jumpChain": chain }))? {
+                return Ok(chain);
+            }
+        }
+    }
+    match stopped {
+        Some(group) => Err(format!("Couldn't read the jump hosts set on group {group}")),
+        None => Ok(Vec::new()),
+    }
+}
+
+/// The hop ids a host connects through, after every rule (inheritance, the hop limit, no
+/// repeats, an inherited chain stopping before the host itself).
+pub fn effective_jump_chain(db: &LocalDb, crypto: &CryptoState, host_id: &str) -> Result<Vec<String>, String> {
+    let row = db::get_sync_row(db, Table::Hosts, host_id)?
+        .filter(|row| row.deleted_at.is_none())
+        .ok_or("destination host unavailable")?;
+    let chain = match own_chain(&host_payload(db, crypto, &row)?)? {
+        Some(chain) => {
+            if chain.iter().any(|hop| hop == host_id) {
+                return Err("A host can't be in its own jump chain".into());
+            }
+            chain
+        }
+        None => {
+            let mut chain = inherited_chain(db, crypto, &row.vault_id, row.group_id.as_deref())?;
+            // The group's own jump boxes use only the hops before them.
+            if let Some(at) = chain.iter().position(|hop| hop == host_id) {
+                chain.truncate(at);
+            }
+            chain
+        }
+    };
+    if chain.len() > MAX_JUMPS {
+        return Err(format!("A jump chain can have at most {MAX_JUMPS} jump hosts"));
+    }
+    let mut seen = std::collections::HashSet::new();
+    if !chain.iter().all(|hop| seen.insert(hop)) {
+        return Err("A jump chain can't use the same host twice".into());
+    }
+    Ok(chain)
 }
 
 pub fn resolve_saved_route(
@@ -147,32 +307,22 @@ pub fn resolve_saved_route_as(
         .filter(|row| row.deleted_at.is_none())
         .ok_or("destination host unavailable")?;
     let target = ssh::load_host_config_as(db, crypto, host_id, username)?;
-    let Some(bastion_id) = jump_host_id(db, crypto, &row)? else {
-        return Ok(SavedRoute {
-            target_id: host_id.into(),
-            target,
-            bastion_id: None,
-            bastion: None,
-        });
-    };
-    if bastion_id == host_id {
-        return Err("host cannot use itself as a bastion".into());
+    let chain = effective_jump_chain(db, crypto, host_id)?;
+    let count = chain.len();
+    let mut jumps = Vec::with_capacity(count);
+    for (i, id) in chain.into_iter().enumerate() {
+        let at = format!("Jump {} of {count}", i + 1);
+        let hop = db::get_sync_row(db, Table::Hosts, &id)?
+            .filter(|hop| hop.deleted_at.is_none() && hop.vault_id == row.vault_id)
+            .ok_or_else(|| format!("{at}: the jump host is unavailable"))?;
+        let name = hop.name.clone().unwrap_or_else(|| id.clone());
+        let config = ssh::load_host_config(db, crypto, &id).map_err(|e| format!("{at} ({name}): {e}"))?;
+        jumps.push(RouteJump { id, name, config });
     }
-    let bastion_row = db::get_sync_row(db, Table::Hosts, &bastion_id)?
-        .filter(|candidate| candidate.deleted_at.is_none())
-        .ok_or("selected bastion is unavailable")?;
-    if bastion_row.vault_id != row.vault_id {
-        return Err("bastion must be in the same vault".into());
-    }
-    if jump_host_id(db, crypto, &bastion_row)?.is_some() {
-        return Err("bastion cannot use another jump host".into());
-    }
-    let bastion = ssh::load_host_config(db, crypto, &bastion_id).map_err(|e| format!("Jump host: {e}"))?;
     Ok(SavedRoute {
         target_id: host_id.into(),
         target,
-        bastion_id: Some(bastion_id),
-        bastion: Some(bastion),
+        jumps,
     })
 }
 
@@ -310,7 +460,8 @@ pub(crate) mod tests {
         host(&db, &crypto, "target", &vault, Some("bastion"));
         let route = resolve_saved_route(&db, &crypto, "target").unwrap();
         assert_eq!(route.target.host, "target.internal");
-        assert_eq!(route.bastion.unwrap().host, "bastion.internal");
+        assert_eq!(route.jumps.len(), 1);
+        assert_eq!(route.jumps[0].config.host, "bastion.internal");
         let row = db::get_sync_row(&db, db::Table::Hosts, "target")
             .unwrap()
             .unwrap();
@@ -318,18 +469,149 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn rejects_missing_cross_vault_self_and_chained_bastions() {
+    fn rejects_missing_cross_vault_and_self_bastions() {
         let (db, crypto, vault) = fixture();
         let other = uuid::Uuid::new_v4().to_string();
         host(&db, &crypto, "missing-target", &vault, Some("gone"));
         host(&db, &crypto, "cross-target", &vault, Some("other"));
         host(&db, &crypto, "other", &other, None);
         host(&db, &crypto, "self", &vault, Some("self"));
-        host(&db, &crypto, "chain", &vault, Some("self"));
-        host(&db, &crypto, "chain-target", &vault, Some("chain"));
-        for id in ["missing-target", "cross-target", "self", "chain-target"] {
+        for id in ["missing-target", "cross-target", "self"] {
             assert!(resolve_saved_route(&db, &crypto, id).is_err(), "{id}");
         }
+    }
+
+    fn plain(id: &str) -> serde_json::Value {
+        serde_json::json!({"address": format!("{id}.internal"), "port": 22, "username": "user"})
+    }
+
+    fn with(id: &str, extra: serde_json::Value) -> serde_json::Value {
+        let mut v = plain(id);
+        for (k, val) in extra.as_object().unwrap() {
+            v[k] = val.clone();
+        }
+        v
+    }
+
+    fn hops(db: &db::LocalDb, crypto: &CryptoState, id: &str) -> Result<Vec<String>, String> {
+        resolve_saved_route(db, crypto, id).map(|r| r.jumps.into_iter().map(|j| j.id).collect())
+    }
+
+    #[test]
+    fn own_chain_resolves_in_order() {
+        let (db, crypto, vault) = fixture();
+        host_in(&db, &crypto, "a", &vault, "none", None, None, plain("a"));
+        host_in(&db, &crypto, "b", &vault, "none", None, None, plain("b"));
+        host_in(&db, &crypto, "t", &vault, "none", None, None, with("t", serde_json::json!({"jumpChain": ["a", "b"]})));
+        let route = resolve_saved_route(&db, &crypto, "t").unwrap();
+        let ids: Vec<_> = route.jumps.iter().map(|j| j.id.as_str()).collect();
+        assert_eq!(ids, ["a", "b"]);
+        assert_eq!(route.jumps[0].config.host, "a.internal");
+        assert_eq!(route.jumps[1].config.host, "b.internal");
+        assert_eq!(route.jumps[1].name, "b");
+    }
+
+    #[test]
+    fn legacy_jump_host_id_is_a_one_hop_chain() {
+        let (db, crypto, vault) = fixture();
+        group_with(&db, &crypto, "g", &vault, None, serde_json::json!({"jumpChain": ["a"]}), false);
+        host_in(&db, &crypto, "a", &vault, "none", None, None, plain("a"));
+        host_in(&db, &crypto, "b", &vault, "none", None, None, plain("b"));
+        host_in(&db, &crypto, "old", &vault, "none", None, None, with("old", serde_json::json!({"jumpHostId": "b"})));
+        host_in(&db, &crypto, "direct", &vault, "none", None, Some("g"), with("direct", serde_json::json!({"jumpHostId": null})));
+        assert_eq!(hops(&db, &crypto, "old").unwrap(), ["b"]);
+        assert_eq!(hops(&db, &crypto, "direct").unwrap(), ["a"]);
+    }
+
+    #[test]
+    fn group_chain_is_inherited_and_empty_list_opts_out() {
+        let (db, crypto, vault) = fixture();
+        group_with(&db, &crypto, "parent", &vault, None, serde_json::json!({"jumpChain": ["b"]}), false);
+        group_with(&db, &crypto, "g", &vault, Some("parent"), serde_json::json!({"jumpChain": ["a"]}), false);
+        group_with(&db, &crypto, "plain", &vault, Some("parent"), serde_json::json!({}), false);
+        host_in(&db, &crypto, "a", &vault, "none", None, None, plain("a"));
+        host_in(&db, &crypto, "b", &vault, "none", None, None, plain("b"));
+        host_in(&db, &crypto, "x", &vault, "none", None, Some("g"), plain("x"));
+        host_in(&db, &crypto, "y", &vault, "none", None, Some("g"), with("y", serde_json::json!({"jumpChain": []})));
+        host_in(&db, &crypto, "z", &vault, "none", None, Some("plain"), plain("z"));
+        assert_eq!(hops(&db, &crypto, "x").unwrap(), ["a"]);
+        assert!(hops(&db, &crypto, "y").unwrap().is_empty());
+        assert_eq!(hops(&db, &crypto, "z").unwrap(), ["b"]);
+    }
+
+    #[test]
+    fn inherited_chain_stops_before_the_host() {
+        let (db, crypto, vault) = fixture();
+        group_with(&db, &crypto, "prod", &vault, None, serde_json::json!({"jumpChain": ["bastion", "jump2"]}), false);
+        for id in ["bastion", "jump2", "web"] {
+            host_in(&db, &crypto, id, &vault, "none", None, Some("prod"), plain(id));
+        }
+        assert!(hops(&db, &crypto, "bastion").unwrap().is_empty());
+        assert_eq!(hops(&db, &crypto, "jump2").unwrap(), ["bastion"]);
+        assert_eq!(hops(&db, &crypto, "web").unwrap(), ["bastion", "jump2"]);
+    }
+
+    #[test]
+    fn own_chain_rules() {
+        let (db, crypto, vault) = fixture();
+        let ids: Vec<String> = (0..9).map(|i| format!("h{i}")).collect();
+        for id in &ids {
+            host_in(&db, &crypto, id, &vault, "none", None, None, plain(id));
+        }
+        host_in(&db, &crypto, "selfish", &vault, "none", None, None, with("selfish", serde_json::json!({"jumpChain": ["h0", "selfish"]})));
+        host_in(&db, &crypto, "twice", &vault, "none", None, None, with("twice", serde_json::json!({"jumpChain": ["h0", "h1", "h0"]})));
+        host_in(&db, &crypto, "long", &vault, "none", None, None, with("long", serde_json::json!({"jumpChain": ids})));
+        host_in(&db, &crypto, "eight", &vault, "none", None, None, with("eight", serde_json::json!({"jumpChain": ids[..8]})));
+        for id in ["selfish", "twice", "long"] {
+            assert!(hops(&db, &crypto, id).is_err(), "{id}");
+        }
+        assert_eq!(hops(&db, &crypto, "eight").unwrap().len(), 8);
+    }
+
+    #[test]
+    fn a_deleted_hop_fails_the_route() {
+        let (db, crypto, vault) = fixture();
+        let other = uuid::Uuid::new_v4().to_string();
+        host_in(&db, &crypto, "far", &other, "none", None, None, plain("far"));
+        host_in(&db, &crypto, "t", &vault, "none", None, None, with("t", serde_json::json!({"jumpChain": ["gone"]})));
+        host_in(&db, &crypto, "u", &vault, "none", None, None, with("u", serde_json::json!({"jumpChain": ["far"]})));
+        for id in ["t", "u"] {
+            let err = hops(&db, &crypto, id).unwrap_err();
+            assert!(err.contains("Jump 1 of 1"), "{id}: {err}");
+        }
+    }
+
+    #[test]
+    fn a_chain_beyond_the_depth_limit_fails_the_route() {
+        let (db, crypto, vault) = fixture();
+        host_in(&db, &crypto, "a", &vault, "none", None, None, plain("a"));
+        group_with(&db, &crypto, "g0", &vault, None, serde_json::json!({"jumpChain": ["a"]}), false);
+        for i in 1..=16 {
+            group_with(&db, &crypto, &format!("g{i}"), &vault, Some(&format!("g{}", i - 1)), serde_json::json!({}), false);
+        }
+        host_in(&db, &crypto, "t", &vault, "none", None, Some("g16"), plain("t"));
+        // g0 is never read, so connecting directly could skip its chain.
+        assert!(hops(&db, &crypto, "t").unwrap_err().contains("g0"));
+    }
+
+    #[test]
+    fn a_broken_group_walk_fails_the_route() {
+        let (db, crypto, vault) = fixture();
+        host_in(&db, &crypto, "a", &vault, "none", None, None, plain("a"));
+        group_with(&db, &crypto, "gone", &vault, None, serde_json::json!({"jumpChain": ["a"]}), true);
+        group_with(&db, &crypto, "child", &vault, Some("gone"), serde_json::json!({}), false);
+        db.conn.lock().unwrap().execute(
+            "INSERT INTO groups (id, vault_id, name, parent_id, data, created_at, updated_at) VALUES ('junk', ?1, 'junk', NULL, 'not-encrypted', '2026-10-02T00:00:00Z', '2026-10-02T00:00:00Z')",
+            rusqlite::params![vault],
+        ).unwrap();
+        group_with(&db, &crypto, "under-junk", &vault, Some("junk"), serde_json::json!({}), false);
+        group_with(&db, &crypto, "intact", &vault, None, serde_json::json!({}), false);
+        host_in(&db, &crypto, "t", &vault, "none", None, Some("child"), plain("t"));
+        host_in(&db, &crypto, "u", &vault, "none", None, Some("under-junk"), plain("u"));
+        host_in(&db, &crypto, "v", &vault, "none", None, Some("intact"), plain("v"));
+        assert!(hops(&db, &crypto, "t").unwrap_err().contains("gone"));
+        assert!(hops(&db, &crypto, "u").unwrap_err().contains("junk"));
+        assert!(hops(&db, &crypto, "v").unwrap().is_empty());
     }
 
     use crate::ssh::StartupAction;
@@ -466,7 +748,8 @@ pub(crate) mod tests {
         host_in(&db, &crypto, "h", &vault, "inherit", None, Some("A"), serde_json::json!({"address": "a"}));
         host_in(&db, &crypto, "h2", &vault, "inherit", None, Some("g0"), serde_json::json!({"address": "a"}));
         assert_eq!(resolve_saved_route(&db, &crypto, "h").unwrap().target.username, "a");
-        assert!(resolve_saved_route(&db, &crypto, "h2").is_ok());
+        // Credentials stop at the limit; a route can't, since g16 may set a chain.
+        assert!(resolve_saved_route(&db, &crypto, "h2").err().unwrap().contains("g16"));
     }
 
     #[test]
@@ -584,7 +867,7 @@ pub(crate) mod tests {
         host_in(&db, &crypto, "jump", &vault, "none", None, None, serde_json::json!({"address": "j", "username": ""}));
         host_in(&db, &crypto, "t", &vault, "none", None, None, serde_json::json!({"address": "a", "username": "me", "jumpHostId": "jump"}));
         let err = resolve_saved_route(&db, &crypto, "t").err().unwrap();
-        assert!(err.starts_with("Jump host: No username set for this host"), "{err}");
+        assert!(err.starts_with("Jump 1 of 1 (jump): No username set for this host"), "{err}");
     }
 
     #[test]
@@ -729,5 +1012,135 @@ pub(crate) mod tests {
         group_with(&db, &crypto, "g2", &vault, None, serde_json::json!({"username": "grp", "authType": "identity", "identityId": "i1"}), false);
         let out = crate::host_inherit::defaults(&db, &crypto, Some("g2"), &vault);
         assert_eq!(out["groupUsername"], "grp");
+    }
+
+    /// An in-test SSH server (auth none) that forwards `direct-tcpip` to 127.0.0.1.
+    async fn jump_server() -> u16 {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let mut config = russh::server::Config::default();
+        config.keys.push(
+            russh::keys::ssh_key::PrivateKey::random(&mut rand10::rng(), russh::keys::ssh_key::Algorithm::Ed25519).unwrap(),
+        );
+        let config = Arc::new(config);
+        tokio::spawn(async move {
+            loop {
+                let Ok((socket, _)) = listener.accept().await else { return };
+                let config = config.clone();
+                tokio::spawn(async move {
+                    if let Ok(session) = russh::server::run_stream(config, socket, TestBastion).await {
+                        let _ = session.await;
+                    }
+                });
+            }
+        });
+        port
+    }
+
+    fn hop(port: u16, hop: RouteHop, name: &str) -> Hop {
+        Hop { host: "127.0.0.1".into(), port, hop, prefix: Some(name.into()) }
+    }
+
+    async fn test_connect(port: u16) -> Result<russh::client::Handle<TestClient>, String> {
+        let mut handle = russh::client::connect(Arc::new(russh::client::Config::default()), ("127.0.0.1", port), TestClient)
+            .await
+            .map_err(|e| e.to_string())?;
+        handle.authenticate_none("u").await.map_err(|e| e.to_string())?;
+        Ok(handle)
+    }
+
+    async fn test_over(stream: russh::ChannelStream<russh::client::Msg>) -> Result<russh::client::Handle<TestClient>, String> {
+        let mut handle = russh::client::connect_stream(Arc::new(russh::client::Config::default()), stream, TestClient)
+            .await
+            .map_err(|e| e.to_string())?;
+        handle.authenticate_none("u").await.map_err(|e| e.to_string())?;
+        Ok(handle)
+    }
+
+    #[tokio::test]
+    async fn connects_through_two_jump_hosts() {
+        let echo = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let echo_port = echo.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let (mut socket, _) = echo.accept().await.unwrap();
+            let mut buffer = [0u8; 4];
+            socket.read_exact(&mut buffer).await.unwrap();
+            socket.write_all(&buffer).await.unwrap();
+        });
+        let (j1, j2, target) = (jump_server().await, jump_server().await, jump_server().await);
+        let hops = [
+            hop(j1, RouteHop::Jump { index: 1, count: 2 }, "Jump 1 of 2 (j1)"),
+            hop(j2, RouteHop::Jump { index: 2, count: 2 }, "Jump 2 of 2 (j2)"),
+            hop(target, RouteHop::Target, "destination"),
+        ];
+        let handles = connect_hops(&hops, |_| test_connect(j1), |_, stream| test_over(stream), std::time::Duration::from_secs(5))
+            .await
+            .unwrap();
+        assert_eq!(handles.len(), 3);
+        // The target itself reaches the echo server: bytes cross all three SSH sessions.
+        let mut stream = open_target_channel(&handles[2], "127.0.0.1", echo_port).await.unwrap();
+        stream.write_all(b"ping").await.unwrap();
+        let mut back = [0u8; 4];
+        stream.read_exact(&mut back).await.unwrap();
+        assert_eq!(&back, b"ping");
+    }
+
+    #[tokio::test]
+    async fn a_failing_middle_hop_is_named() {
+        let j1 = jump_server().await;
+        let closed = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let dead = closed.local_addr().unwrap().port();
+        drop(closed);
+        let hops = [
+            hop(j1, RouteHop::Jump { index: 1, count: 2 }, "Jump 1 of 2 (j1)"),
+            hop(dead, RouteHop::Jump { index: 2, count: 2 }, "Jump 2 of 2 (j2)"),
+            hop(j1, RouteHop::Target, "destination"),
+        ];
+        let err = connect_hops(&hops, |_| test_connect(j1), |_, stream| test_over(stream), std::time::Duration::from_secs(5))
+            .await
+            .err()
+            .unwrap();
+        assert_eq!(err.hop, RouteHop::Jump { index: 2, count: 2 });
+        // The hop that couldn't forward is named too.
+        assert!(err.message.starts_with("Jump 2 of 2 (j2): Jump 1 of 2 (j1) couldn't open a connection to it: "), "{}", err.message);
+    }
+
+    #[tokio::test]
+    async fn the_route_keeps_every_hop_open() {
+        let (j1, j2, target) = (jump_server().await, jump_server().await, jump_server().await);
+        let hops = [
+            hop(j1, RouteHop::Jump { index: 1, count: 2 }, "Jump 1 of 2"),
+            hop(j2, RouteHop::Jump { index: 2, count: 2 }, "Jump 2 of 2"),
+            hop(target, RouteHop::Target, "destination"),
+        ];
+        let handles = connect_hops(&hops, |_| test_connect(j1), |_, stream| test_over(stream), std::time::Duration::from_secs(5))
+            .await
+            .unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        assert!(handles.iter().all(|h| !h.is_closed()));
+    }
+
+    #[test]
+    fn hop_labels() {
+        assert_eq!(RouteHop::Jump { index: 2, count: 3 }.label().as_deref(), Some("Jump 2 of 3"));
+        assert_eq!(RouteHop::Target.label(), None);
+        assert_eq!(serde_json::to_value(RouteHop::Jump { index: 1, count: 1 }).unwrap(), "jump");
+        assert_eq!(serde_json::to_value(RouteHop::Target).unwrap(), "target");
+    }
+
+    #[test]
+    fn defaults_report_the_group_chain() {
+        let (db, crypto, vault) = fixture();
+        group_with(&db, &crypto, "Prod", &vault, None, serde_json::json!({"jumpChain": ["a", "b"]}), false);
+        group_with(&db, &crypto, "Web", &vault, Some("Prod"), serde_json::json!({}), false);
+        group_with(&db, &crypto, "Direct", &vault, Some("Prod"), serde_json::json!({"jumpChain": []}), false);
+        let web = crate::host_inherit::defaults(&db, &crypto, Some("Web"), &vault);
+        assert_eq!(web["jumpChain"], serde_json::json!(["a", "b"]));
+        assert_eq!(web["jumpChainFrom"], "Prod");
+        let direct = crate::host_inherit::defaults(&db, &crypto, Some("Direct"), &vault);
+        assert_eq!(direct["jumpChain"], serde_json::json!([]));
+        assert_eq!(direct["jumpChainFrom"], "Direct");
+        let none = crate::host_inherit::defaults(&db, &crypto, None, &vault);
+        assert!(none.get("jumpChain").is_none());
     }
 }

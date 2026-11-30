@@ -113,6 +113,14 @@ describe("AuthPromptDialog", () => {
     expect(inputs()).toHaveLength(2);
   });
 
+  it("names the jump hop a prompt is for", async () => {
+    await setup();
+    await prompt({ ...base, hop: "jump", hopLabel: "Jump 2 of 3" });
+    expect(document.body.textContent).toContain(
+      "Login required (Jump 2 of 3) — root@web.example:22",
+    );
+  });
+
   it("masks inputs when echo is false", async () => {
     await setup();
     await prompt(base);
@@ -242,9 +250,9 @@ describe("AuthPromptDialog", () => {
       expect(saveBox()).toBeUndefined();
     });
 
-    it("is hidden for the bastion hop", async () => {
+    it("is hidden for a jump hop", async () => {
       await setup();
-      await prompt({ ...password, hop: "bastion" });
+      await prompt({ ...password, hop: "jump", hopLabel: "Jump 1 of 1" });
       expect(saveBox()).toBeUndefined();
     });
 
@@ -293,7 +301,7 @@ describe("AuthPromptDialog", () => {
       );
     });
 
-    it("a bastion keyboard-interactive prompt leaves the target's password", async () => {
+    it("a jump keyboard-interactive prompt leaves the target's password", async () => {
       await setup();
       await prompt(password);
       await type(inputs()[0], "pw");
@@ -303,7 +311,8 @@ describe("AuthPromptDialog", () => {
         ...password,
         id: "p2",
         kind: "keyboard-interactive",
-        hop: "bastion",
+        hop: "jump",
+        hopLabel: "Jump 1 of 1",
       });
       await savePendingCredentials("term-1");
       expect(mocks.updateHost).toHaveBeenCalledWith(

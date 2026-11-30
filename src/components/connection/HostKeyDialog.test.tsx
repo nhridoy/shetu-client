@@ -84,6 +84,14 @@ describe("HostKeyDialog", () => {
     expect(document.body.textContent).not.toContain("Verify host key");
   });
 
+  it("names the jump hop the key is for", async () => {
+    await setup();
+    await prompt({ ...newHost, hopLabel: "Jump 2 of 3" });
+    expect(document.body.textContent).toContain(
+      "Verify host key (Jump 2 of 3)",
+    );
+  });
+
   it("warns about a changed key and cancels on Cancel", async () => {
     await setup();
     await prompt({
