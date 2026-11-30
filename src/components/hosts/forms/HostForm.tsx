@@ -25,6 +25,7 @@ import {
   hostFormDefaultValues,
   hostFormSchema,
   isBlank,
+  jumpChainFromForm,
 } from "@/lib/schema/hosts/hostFormSchema";
 import { parseTags } from "@/lib/snippets/parseTags";
 import { recordAgentForwarding } from "@/lib/terminal/agentForwarding";
@@ -38,6 +39,7 @@ import ConnectionOptionsFields, {
   useEnvArray,
 } from "./ConnectionOptionsFields";
 import CredentialsFields from "./CredentialsFields";
+import { JumpHostsField } from "./JumpChainEditor";
 import { useCardSummaries } from "./useCardSummaries";
 
 export interface HostData {
@@ -50,7 +52,7 @@ export interface HostData {
   identityId?: string | null;
   password?: string;
   keyId?: string | null;
-  jumpHostId?: string | null;
+  jumpChain?: string[] | null;
   color?: string;
   groupId?: string;
   tags?: string[];
@@ -79,6 +81,22 @@ const FORWARD = { inherit: null, on: true, off: false } as const;
 
 const CREDENTIAL_FIELDS = ["password", "keyId", "identityId"] as const;
 
+/** What the host inherits; a chain through this host stops before it. */
+function inheritedJumpLine(
+  i: InheritedDefaults | undefined,
+  names: Map<string, string>,
+  hostId: string | undefined,
+): string {
+  if (!i?.jumpChain || !i.jumpChainFrom)
+    return "No group sets jump hosts — connects directly";
+  const at = hostId ? i.jumpChain.indexOf(hostId) : -1;
+  const ids = at >= 0 ? i.jumpChain.slice(0, at) : i.jumpChain;
+  const route = ids.length
+    ? ids.map((id) => names.get(id) ?? "missing host").join(" → ")
+    : "no jump host";
+  return `From group "${i.jumpChainFrom}": ${route}`;
+}
+
 export default function HostForm({
   host,
   defaultGroupId,
@@ -89,11 +107,6 @@ export default function HostForm({
   const fetchSnippets = useSnippetStore((s) => s.fetchSnippets);
   const fetchKeys = useKeyStore((s) => s.fetchKeys);
   const [isPending, startTransition] = useTransition();
-  const [bastions, setBastions] = useState<
-    { id: string; name: string; jumpHostId?: string | null }[]
-  >([]);
-  const [routeError, setRouteError] = useState<string | null>(null);
-
   useEffect(() => {
     fetchKeys(currentVaultId ?? undefined);
   }, [fetchKeys, currentVaultId]);
@@ -101,39 +114,6 @@ export default function HostForm({
   useEffect(() => {
     fetchSnippets(currentVaultId ?? undefined);
   }, [fetchSnippets, currentVaultId]);
-
-  useEffect(() => {
-    let cancelled = false;
-    setBastions([]);
-    void Promise.allSettled(
-      hosts
-        .filter(
-          (candidate) =>
-            candidate.vaultId === currentVaultId && candidate.id !== host?.id,
-        )
-        .map(async (candidate) =>
-          useHostStore.getState().getDecryptedHost(candidate.id),
-        ),
-    )
-      .then((results) => {
-        if (!cancelled)
-          setBastions(
-            results.flatMap((result) =>
-              result.status === "fulfilled" &&
-              result.value &&
-              !result.value.jumpHostId
-                ? [result.value]
-                : [],
-            ),
-          );
-      })
-      .catch((error) => {
-        if (!cancelled) setRouteError(String(error));
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [hosts, currentVaultId, host?.id]);
 
   const [inherited, setInherited] = useState<InheritedDefaults>();
   const initialGroupId = host?.groupId || defaultGroupId || "";
@@ -154,7 +134,16 @@ export default function HostForm({
       username: host?.username || hostFormDefaultValues.username,
       authType: host?.authType ?? "",
       ...loadedCredentials(host?.authType, host ?? {}),
-      jumpHostId: host?.jumpHostId || "",
+      jumpMode: host
+        ? host.jumpChain == null
+          ? "inherit"
+          : host.jumpChain.length
+            ? "custom"
+            : "none"
+        : initialGroupId
+          ? "inherit"
+          : "none",
+      jumpChain: host?.jumpChain ?? [],
       color: host?.color || hostFormDefaultValues.color,
       groupId: initialGroupId,
       tags: host?.tags ? parseTags(host.tags) : hostFormDefaultValues.tags,
@@ -188,7 +177,6 @@ export default function HostForm({
         host?.startup && "command" in host.startup ? host.startup.command : "",
     },
   });
-  const selectedJumpHostId = watch("jumpHostId");
   const groupId = watch("groupId") ?? "";
 
   // Fields the user picked themselves; group changes never overwrite them.
@@ -213,6 +201,7 @@ export default function HostForm({
       const defaults = {
         startupMode: groupId ? "inherit" : "none",
         forwardAgentMode: groupId ? "inherit" : "off",
+        jumpMode: groupId ? "inherit" : "none",
       } as const;
       // resetField moves the baseline too, so these defaults never count as edits.
       for (const [name, value] of Object.entries(defaults))
@@ -229,9 +218,10 @@ export default function HostForm({
     };
   }, [groupId, currentVaultId, isNew, resetField]);
 
-  const missingBastion =
-    !!selectedJumpHostId &&
-    !bastions.some((item) => item.id === selectedJumpHostId);
+  const hostNames = new Map(hosts.map((h) => [h.id, h.name]));
+  const jumpCandidates = hosts
+    .filter((h) => h.vaultId === currentVaultId && h.id !== host?.id)
+    .map((h) => ({ id: h.id, name: h.name }));
 
   const colors = [
     "#64748b",
@@ -245,16 +235,6 @@ export default function HostForm({
   ];
 
   const handleHostSubmit = async (data: HostFormValues) => {
-    if (
-      data.jumpHostId &&
-      !bastions.some((item) => item.id === data.jumpHostId)
-    ) {
-      setRouteError(
-        "Selected bastion is unavailable or already uses a jump host",
-      );
-      return;
-    }
-    setRouteError(null);
     const forwardAgent = FORWARD[data.forwardAgentMode];
     const authType = deriveAuthType(data, {
       mode: "host",
@@ -271,7 +251,7 @@ export default function HostForm({
       identityId: authType === "identity" ? data.identityId : null,
       // Unused secrets are cleared, so a removed password or key really goes.
       keyId: authType === "key" || authType === "both" ? data.keyId : null,
-      jumpHostId: data.jumpHostId || null,
+      jumpChain: jumpChainFromForm(data),
       password:
         authType === "password" || authType === "both" ? data.password : "",
       color: data.color,
@@ -448,30 +428,13 @@ export default function HostForm({
             title="Connection"
             summary={summaries.connection}
           >
-            <div>
-              <FormSelect
-                name="jumpHostId"
-                label="Connect through"
-                control={control}
-                options={[
-                  { value: "", label: "Direct connection" },
-                  ...bastions.map((candidate) => ({
-                    value: candidate.id,
-                    label: candidate.name,
-                  })),
-                ]}
-              />
-              <p className="mt-1 text-xs text-dark-500">
-                The bastion uses its own SSH credentials and host-key check
-                before connecting to this host.
-              </p>
-              {(missingBastion || routeError) && (
-                <p role="alert" className="mt-1 text-xs text-red-400">
-                  {routeError ??
-                    "Selected bastion is unavailable. Choose another route before saving."}
-                </p>
-              )}
-            </div>
+            <JumpHostsField
+              control={control}
+              inheritLabel="From group"
+              inheritedLine={inheritedJumpLine(inherited, hostNames, host?.id)}
+              candidates={jumpCandidates}
+              target="this host"
+            />
 
             <ConnectionOptionsFields
               control={control}

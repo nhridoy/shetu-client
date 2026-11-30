@@ -86,7 +86,10 @@ async function mount(
     createGroup,
     updateGroup,
     getDecryptedGroup,
-    hosts: [],
+    hosts: [
+      { id: "b", name: "bastion", vaultId: "v1" },
+      { id: "j", name: "jump2", vaultId: "v1" },
+    ],
     groups: [],
   } as never);
   useVaultStore.setState({ currentVaultId: "v1" });
@@ -452,5 +455,43 @@ describe("GroupForm", () => {
       await submit();
       nameOnly(updateGroup);
     });
+  });
+});
+
+describe("GroupForm jump hosts", () => {
+  const group = { id: "g1", name: "prod" };
+  const pickMode = (label: string) => {
+    click(document.getElementById("jumpMode") ?? undefined);
+    choose(label);
+  };
+
+  it("Inherit saves null", async () => {
+    const { updateGroup } = await mount(group, { jumpChain: ["b"] });
+    pickMode("Inherit from parent");
+    await submit();
+    expect(updateGroup.mock.calls[0][1]).toMatchObject({ jumpChain: null });
+  });
+
+  it("Custom saves the list", async () => {
+    const { updateGroup } = await mount(group);
+    pickMode("Custom");
+    click(document.querySelector("[data-jump-add] button") ?? undefined);
+    choose("jump2");
+    await submit();
+    expect(updateGroup.mock.calls[0][1]).toMatchObject({ jumpChain: ["j"] });
+  });
+
+  it("No jump host saves an empty list", async () => {
+    const { updateGroup } = await mount(group);
+    pickMode("No jump host");
+    await submit();
+    expect(updateGroup.mock.calls[0][1]).toMatchObject({ jumpChain: [] });
+  });
+
+  it("a saved chain opens as Custom", async () => {
+    await mount(group, { jumpChain: ["b", "j"] });
+    expect(document.querySelector("[data-route-preview]")?.textContent).toBe(
+      "You → bastion → jump2 → hosts in this group",
+    );
   });
 });

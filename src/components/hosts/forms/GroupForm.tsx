@@ -17,7 +17,7 @@ import {
   groupFormDefaultValues,
   groupFormSchema,
 } from "@/lib/schema/hosts/groupFormSchema";
-import { isBlank } from "@/lib/schema/hosts/hostFormSchema";
+import { isBlank, jumpChainFromForm } from "@/lib/schema/hosts/hostFormSchema";
 import {
   type Group as StoredGroup,
   useHostStore,
@@ -31,6 +31,7 @@ import ConnectionOptionsFields, {
   useEnvArray,
 } from "./ConnectionOptionsFields";
 import CredentialsFields from "./CredentialsFields";
+import { JumpHostsField } from "./JumpChainEditor";
 import { useCardSummaries } from "./useCardSummaries";
 
 interface Group {
@@ -59,6 +60,9 @@ function valuesFromGroup(g: StoredGroup): GroupFormValues {
     keepaliveSecs: g.keepaliveSecs ?? "",
     forwardAgent:
       g.forwardAgent == null ? "unset" : g.forwardAgent ? "on" : "off",
+    jumpMode:
+      g.jumpChain == null ? "inherit" : g.jumpChain.length ? "custom" : "none",
+    jumpChain: g.jumpChain ?? [],
     env: g.env ?? [],
     startupMode:
       startup && "snippetId" in startup
@@ -98,6 +102,7 @@ function payloadFromForm(
     keepaliveSecs: isBlank(d.keepaliveSecs) ? unset : Number(d.keepaliveSecs),
     forwardAgent:
       d.forwardAgent === "on" ? true : d.forwardAgent === "off" ? false : unset,
+    jumpChain: jumpChainFromForm(d) ?? unset,
     env: env.length || unset === null ? env : undefined,
     startup:
       d.startupMode === "snippet" && d.startupSnippetId
@@ -115,7 +120,7 @@ export default function GroupForm({
   defaultParentId,
   onClose,
 }: GroupFormProps) {
-  const { createGroup, updateGroup } = useHostStore();
+  const { createGroup, updateGroup, hosts } = useHostStore();
   const { currentVaultId } = useVaultStore();
   const [isPending, startTransition] = useTransition();
 
@@ -259,6 +264,14 @@ export default function GroupForm({
               />
             </SidePanel.Card>
             <SidePanel.Card icon={<ArrowsLeftRightIcon />} title="Connection">
+              <JumpHostsField
+                control={control}
+                inheritLabel="Inherit from parent"
+                candidates={hosts
+                  .filter((h) => h.vaultId === currentVaultId)
+                  .map((h) => ({ id: h.id, name: h.name }))}
+                target="hosts in this group"
+              />
               <ConnectionOptionsFields
                 control={control}
                 mode="group"

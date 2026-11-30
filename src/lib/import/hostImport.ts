@@ -304,7 +304,8 @@ export async function runImport(
         username: r.user ?? (deps.source === "ssh_config" ? "root" : ""),
         authType: keyId ? "key" : "password",
         keyId,
-        jumpHostId,
+        // shortcut: one hop until Task 5 imports whole ProxyJump chains.
+        jumpChain: jumpHostId ? [jumpHostId] : undefined,
         groupId: targets.get(r.id) ?? deps.groupId,
         ...(r.tags.length ? { tags: r.tags } : {}),
       });

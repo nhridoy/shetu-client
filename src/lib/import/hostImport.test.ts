@@ -205,8 +205,8 @@ describe("runSshImport", () => {
     const calls = createHost.mock.calls.map((c) => c[0]);
     expect(calls).toHaveLength(3);
     const by = (n: string) => calls.find((c) => c.name === n);
-    expect(by("a")?.jumpHostId).toBe(by("b")?.id);
-    expect(by("c")?.jumpHostId).toBe("h7");
+    expect(by("a")?.jumpChain).toEqual([by("b")?.id]);
+    expect(by("c")?.jumpChain).toEqual(["h7"]);
   });
 
   it("defaults_user_to_root", async () => {
@@ -256,7 +256,7 @@ describe("runSshImport", () => {
     const a = createHost.mock.calls
       .map((c) => c[0])
       .find((h) => h.name === "a");
-    expect(a?.jumpHostId ?? null).toBeNull();
+    expect(a?.jumpChain ?? null).toBeNull();
     expect(s.problems).toContainEqual({
       alias: "a",
       message: "Jump host b couldn't be imported; imported without a jump host",
@@ -302,7 +302,7 @@ describe("runSshImport", () => {
     await runSshImport(rows, {}, deps);
     const calls = createHost.mock.calls.map((c) => c[0]);
     expect(calls[0].name).toBe("b");
-    expect(calls[1].jumpHostId).toBe(calls[0].id);
+    expect(calls[1].jumpChain).toEqual([calls[0].id]);
   });
 });
 
@@ -447,9 +447,9 @@ describe("folders, groups and other sources", () => {
     const { deps, createHost } = makeDeps({ groupId: null });
     await runImport(rows, {}, { ...deps, source: "tabby" });
     const calls = createHost.mock.calls.map((c) => c[0]);
-    expect(calls.find((c) => c.name === "inner")?.jumpHostId).toBe(
+    expect(calls.find((c) => c.name === "inner")?.jumpChain).toEqual([
       calls.find((c) => c.name === "bastion")?.id,
-    );
+    ]);
   });
 
   it("failed_group_creation_lands_in_nearest_parent", async () => {

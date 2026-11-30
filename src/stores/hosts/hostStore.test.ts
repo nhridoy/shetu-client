@@ -113,7 +113,8 @@ describe("hostStore", () => {
     expect(host?.port).toBe(2222);
     expect(host?.username).toBe("root");
     expect(host?.password).toBe("pw");
-    expect(host?.jumpHostId).toBe("bastion");
+    // A legacy single jump host reads as a one-hop chain.
+    expect(host?.jumpChain).toEqual(["bastion"]);
     expect(host?.tags).toEqual([]);
   });
 
@@ -207,7 +208,7 @@ describe("hostStore", () => {
     expect(useHostStore.getState().hosts.length).toBe(1);
   });
 
-  it("stores a jump host only inside encrypted host data and can clear it", async () => {
+  it("stores a jump chain only inside encrypted host data and drops the legacy field", async () => {
     mockUpsert.mockResolvedValue({
       id: "target",
       vault_id: "v1",
@@ -220,13 +221,13 @@ describe("hostStore", () => {
     await useHostStore.getState().createHost({
       name: "target",
       address: "10.0.0.2",
-      jumpHostId: "bastion",
+      jumpChain: ["bastion", "jump2"],
     });
-    expect(
-      JSON.parse(
-        (mockUpsert.mock.calls[0][2] as { plaintext: string }).plaintext,
-      ).jumpHostId,
-    ).toBe("bastion");
+    const created = JSON.parse(
+      (mockUpsert.mock.calls[0][2] as { plaintext: string }).plaintext,
+    );
+    expect(created.jumpChain).toEqual(["bastion", "jump2"]);
+    expect(created).not.toHaveProperty("jumpHostId");
     expect(mockUpsert.mock.calls[0][1]).not.toHaveProperty("jump_host_id");
 
     mockGet.mockResolvedValue({
@@ -242,11 +243,29 @@ describe("hostStore", () => {
       username: "root",
       jumpHostId: "bastion",
     });
-    await useHostStore.getState().updateHost("target", { jumpHostId: null });
+    await useHostStore.getState().updateHost("target", { jumpChain: [] });
+    const updated = JSON.parse(
+      (mockUpsert.mock.calls[1][2] as { plaintext: string }).plaintext,
+    );
+    expect(updated.jumpChain).toEqual([]);
+    expect(updated).not.toHaveProperty("jumpHostId");
+  });
+
+  it("reads a junk or missing jump chain as inherit", async () => {
+    mockGet.mockResolvedValue({
+      id: "h1",
+      vault_id: "v1",
+      name: "h",
+      sort_order: 0,
+      data: "enc",
+    } as never);
+    mockDecrypt.mockResolvedValue({ address: "a", jumpHostId: null });
     expect(
-      JSON.parse(
-        (mockUpsert.mock.calls[1][2] as { plaintext: string }).plaintext,
-      ).jumpHostId,
+      (await useHostStore.getState().getDecryptedHost("h1"))?.jumpChain,
+    ).toBeNull();
+    mockDecrypt.mockResolvedValue({ address: "a", jumpChain: "b" });
+    expect(
+      (await useHostStore.getState().getDecryptedHost("h1"))?.jumpChain,
     ).toBeNull();
   });
 
@@ -773,6 +792,17 @@ describe("hostStore", () => {
     const cols = mockUpsert.mock.calls[0][1] as Record<string, unknown>;
     expect(cols.username).toBeUndefined();
     expect(cols.password).toBeUndefined();
+  });
+
+  it("groups read and write a jump chain", async () => {
+    mockGet.mockResolvedValue(groupRow);
+    mockDecrypt.mockResolvedValue({ jumpChain: ["b", 5, "j"] });
+    expect(
+      (await useHostStore.getState().getDecryptedGroup("g1"))?.jumpChain,
+    ).toEqual(["b", "j"]);
+    mockDecrypt.mockResolvedValue({ jumpChain: ["b"] });
+    await useHostStore.getState().updateGroup("g1", { jumpChain: [] });
+    expect(plainOf()).toEqual({ jumpChain: [] });
   });
 
   it("getDecryptedGroup sanitizes junk", async () => {
