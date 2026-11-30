@@ -58,7 +58,8 @@ export default function JumpChainEditor({
       root.current?.querySelectorAll<HTMLElement>("[data-hop-remove]");
     (
       removes?.[Math.min(at, removes.length - 1)] ??
-      root.current?.querySelector<HTMLElement>("[data-jump-add] button")
+      root.current?.querySelector<HTMLElement>("[data-jump-add] button") ??
+      document.getElementById("jumpMode")
     )?.focus();
   });
   const iconButton =

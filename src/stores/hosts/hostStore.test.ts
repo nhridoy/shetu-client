@@ -264,10 +264,11 @@ describe("hostStore", () => {
       (await useHostStore.getState().getDecryptedHost("h1"))?.jumpChain,
     ).toBeNull();
     // Junk is kept (shown as a missing host), so a save can't quietly drop the route.
+    // Not a list, even if it names a real host: it must not save back as a working route.
     mockDecrypt.mockResolvedValue({ address: "a", jumpChain: "b" });
     expect(
       (await useHostStore.getState().getDecryptedHost("h1"))?.jumpChain,
-    ).toEqual(["b"]);
+    ).toEqual([""]);
   });
 
   it("createHost stores connection options in encrypted payload", async () => {

@@ -21,24 +21,39 @@ afterEach(() => {
 });
 
 let current: string[] = [];
-function Harness({ initial }: { initial: string[] }) {
+function Harness({
+  initial,
+  candidates = CANDIDATES,
+}: {
+  initial: string[];
+  candidates?: { id: string; name: string }[];
+}) {
   const [value, setValue] = useState(initial);
   current = value;
   return (
-    <JumpChainEditor
-      value={value}
-      onChange={setValue}
-      candidates={CANDIDATES}
-    />
+    <>
+      {/* Stands in for the form's Jump hosts select. */}
+      <button type="button" id="jumpMode">
+        Custom
+      </button>
+      <JumpChainEditor
+        value={value}
+        onChange={setValue}
+        candidates={candidates}
+      />
+    </>
   );
 }
 
-function mount(initial: string[] = []) {
+function mount(
+  initial: string[] = [],
+  candidates?: { id: string; name: string }[],
+) {
   const container = document.createElement("div");
   document.body.append(container);
   const root = createRoot(container);
   roots.push(root);
-  act(() => root.render(<Harness initial={initial} />));
+  act(() => root.render(<Harness initial={initial} candidates={candidates} />));
 }
 
 const trigger = () =>
@@ -112,6 +127,16 @@ describe("JumpChainEditor", () => {
     focusAndPress("Remove bastion");
     focusAndPress("Remove jump2");
     expect(document.activeElement).toBe(trigger());
+  });
+
+  it("falls back to the Jump hosts select when nothing is left to focus", () => {
+    mount(["gone"], []);
+    const remove = document.querySelector(
+      'button[aria-label="Remove missing host"]',
+    ) as HTMLElement;
+    act(() => remove.focus());
+    press("Remove missing host");
+    expect(document.activeElement?.id).toBe("jumpMode");
   });
 
   it("previews the route", () => {

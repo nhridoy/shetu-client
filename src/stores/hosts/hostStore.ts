@@ -243,7 +243,8 @@ const str = (v: unknown): string | null => (typeof v === "string" ? v : null);
 function jumpChainOf(p: Record<string, unknown>): string[] | null {
   // Junk stays (shown as a missing host): dropping it would save a shorter route.
   if (Array.isArray(p.jumpChain)) return p.jumpChain.map(String);
-  if (p.jumpChain != null) return [String(p.jumpChain)];
+  // Not a list: one entry that matches no host, so it can't save back as a working route.
+  if (p.jumpChain != null) return [""];
   if (
     p.jumpChain === undefined &&
     typeof p.jumpHostId === "string" &&
