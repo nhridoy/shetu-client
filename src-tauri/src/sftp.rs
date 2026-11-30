@@ -84,7 +84,7 @@ impl SftpSessions {
     ) -> Option<(String, crate::transfers::model::HostRef, Arc<RusshSftp>)> {
         let map = self.sessions.lock().ok()?;
         let fits = |s: &SftpSession| {
-            let open = s.ssh_handle.as_ref().is_none_or(|h| !h.is_closed());
+            let open = s.ssh_handle.as_ref().is_none_or(|h| !h.is_closed()) && !s.jumps_closed().contains(&true);
             let same = match &host.host_id {
                 Some(id) => s.host_id.as_ref() == Some(id) && s.username == host.username,
                 None => s.host == host.host && s.port == host.port && s.username == host.username,
@@ -113,7 +113,7 @@ impl SftpSessions {
     ) -> Option<(String, crate::transfers::model::HostRef, Arc<RusshSftp>)> {
         let map = self.sessions.lock().ok()?;
         let s = map.get(id)?;
-        if s.ssh_handle.as_ref().is_some_and(|h| h.is_closed()) {
+        if s.ssh_handle.as_ref().is_some_and(|h| h.is_closed()) || s.jumps_closed().contains(&true) {
             return None;
         }
         let host = crate::transfers::model::HostRef {
@@ -163,8 +163,15 @@ async fn open_sftp_from_handle(
 
 /// Reuse an existing SFTP session only while its SSH connection is open
 /// (`Some(false)` = handle present and not closed).
-fn should_reuse(handle_closed: Option<bool>) -> bool {
-    handle_closed == Some(false)
+fn should_reuse(handle_closed: Option<bool>, jumps_closed: &[bool]) -> bool {
+    handle_closed == Some(false) && !jumps_closed.contains(&true)
+}
+
+impl SftpSession {
+    /// The target can look open for a moment after a jump host on its route has closed.
+    fn jumps_closed(&self) -> Vec<bool> {
+        self.jump_handles.iter().map(|h| h.is_closed()).collect()
+    }
 }
 
 #[tauri::command]
@@ -183,7 +190,7 @@ pub async fn sftp_connect(
         let mut sessions = sftp_sessions.sessions.lock().map_err(|e| e.to_string())?;
         let reusable = sessions
             .get(&session_id)
-            .map(|e| should_reuse(e.ssh_handle.as_ref().map(|h| h.is_closed())));
+            .map(|e| should_reuse(e.ssh_handle.as_ref().map(|h| h.is_closed()), &e.jumps_closed()));
         if reusable == Some(false) {
             // Stale (keepalive closed it): drop and reconnect.
             sessions.remove(&session_id);
@@ -273,7 +280,7 @@ pub async fn connect_saved_session(
         let mut sessions = sftp_sessions.sessions.lock().map_err(|e| e.to_string())?;
         let reusable = sessions
             .get(&session_id)
-            .map(|e| should_reuse(e.ssh_handle.as_ref().map(|h| h.is_closed())));
+            .map(|e| should_reuse(e.ssh_handle.as_ref().map(|h| h.is_closed()), &e.jumps_closed()));
         if reusable == Some(false) {
             // Stale (keepalive closed it): drop and reconnect.
             sessions.remove(&session_id);
@@ -712,9 +719,12 @@ mod tests {
 
     #[test]
     fn reuse_only_when_connection_open() {
-        assert!(should_reuse(Some(false)));
-        assert!(!should_reuse(Some(true)));
-        assert!(!should_reuse(None));
+        assert!(should_reuse(Some(false), &[]));
+        assert!(!should_reuse(Some(true), &[]));
+        assert!(!should_reuse(None, &[]));
+        // A closed jump host breaks the route even before the target notices.
+        assert!(should_reuse(Some(false), &[false, false]));
+        assert!(!should_reuse(Some(false), &[false, true]));
     }
 
     #[test]

@@ -241,8 +241,9 @@ const str = (v: unknown): string | null => (typeof v === "string" ? v : null);
 
 /** A stored chain, or a legacy single jump host as a one-hop chain; null means inherit. */
 function jumpChainOf(p: Record<string, unknown>): string[] | null {
-  if (Array.isArray(p.jumpChain))
-    return p.jumpChain.filter((id): id is string => typeof id === "string");
+  // Junk stays (shown as a missing host): dropping it would save a shorter route.
+  if (Array.isArray(p.jumpChain)) return p.jumpChain.map(String);
+  if (p.jumpChain != null) return [String(p.jumpChain)];
   if (
     p.jumpChain === undefined &&
     typeof p.jumpHostId === "string" &&
@@ -273,7 +274,7 @@ function groupFieldsFromPayload(p: Record<string, unknown>): GroupFields {
     env: cleanEnv(p.env),
     startup: cleanStartup(p.startup),
     forwardAgent: cleanForward(p.forwardAgent),
-    jumpChain: Array.isArray(p.jumpChain) ? jumpChainOf(p) : null,
+    jumpChain: p.jumpChain == null ? null : jumpChainOf(p),
   };
 }
 

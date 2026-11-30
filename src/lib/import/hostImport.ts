@@ -98,15 +98,17 @@ function flattenJumps(
   hops: string[],
   byId: Map<string, ImportedHost>,
   seen: string[],
-): string[] | "loop" {
+): string[] | "loop" | "long" {
   const first = hops[0];
   if (first === undefined) return [];
   if (seen.includes(first)) return "loop";
+  // Deeper than the limit can't be imported anyway; stop before the stack does.
+  if (seen.length > MAX_JUMPS) return "long";
   const before = flattenJumps(hopsOf(byId.get(first)?.jump), byId, [
     ...seen,
     first,
   ]);
-  return before === "loop" ? before : [...before, ...hops];
+  return typeof before === "string" ? before : [...before, ...hops];
 }
 
 const KEY_NOTES: Partial<Record<ImportKey["status"], string>> = {
@@ -148,8 +150,6 @@ export function planImport(
   },
 ): ImportRow[] {
   const byId = new Map(preview.hosts.map((h) => [h.id, h]));
-  const anyExisting = (name: string) =>
-    ctx.hosts.some((h) => same(h.name, name));
   const where = preview.source === "ssh_config" ? "your config" : "this import";
 
   return preview.hosts.map((h) => {
@@ -175,16 +175,29 @@ export function planImport(
     if (keyNote) row.keyNote = keyNote;
 
     const hops = hopsOf(h.jump);
-    if (hops.length) {
+    // OpenSSH's "ProxyJump none" switches jump hosts off.
+    if (hops.length === 1 && same(hops[0], "none")) row.jumpChainAliases = [];
+    else if (hops.length) {
       const chain = flattenJumps(hops, byId, [h.id]);
+      const known = (hop: string) =>
+        ctx.hosts.filter((e) => same(e.name, hop)).length;
       const missing =
-        chain !== "loop" &&
-        chain.find((hop) => !byId.has(hop) && !anyExisting(hop));
-      if (chain === "loop" || new Set([h.id, ...chain]).size <= chain.length)
+        typeof chain !== "string" &&
+        chain.find((hop) => !byId.has(hop) && !known(hop));
+      const ambiguous =
+        typeof chain !== "string" &&
+        chain.find((hop) => !byId.has(hop) && known(hop) > 1);
+      if (
+        chain === "loop" ||
+        (chain !== "long" && new Set([h.id, ...chain]).size <= chain.length)
+      )
         row.jumpNote = LOOP_NOTE;
       else if (missing)
         row.jumpNote = `Jump host ${missing} isn't in ${where} or Shetu`;
-      else if (chain.length > MAX_JUMPS) row.jumpNote = LONG_NOTE;
+      else if (ambiguous)
+        row.jumpNote = `Jump host ${ambiguous} matches more than one host in Shetu; imported without a jump host`;
+      else if (chain === "long" || chain.length > MAX_JUMPS)
+        row.jumpNote = LONG_NOTE;
       else row.jumpChainAliases = chain;
     }
     return row;
@@ -352,7 +365,8 @@ export async function runImport(
         username: r.user ?? (deps.source === "ssh_config" ? "root" : ""),
         authType: keyId ? "key" : "password",
         keyId,
-        jumpChain: hopIds && !lost ? (hopIds as string[]) : undefined,
+        // A refused chain saves "no jump host", as its note says; a group's chain mustn't apply.
+        jumpChain: lost || r.jumpNote ? [] : (hopIds as string[] | undefined),
         groupId: targets.get(r.id) ?? deps.groupId,
         ...(r.tags.length ? { tags: r.tags } : {}),
       });

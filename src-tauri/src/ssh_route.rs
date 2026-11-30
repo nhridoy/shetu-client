@@ -102,9 +102,13 @@ where
             Some(previous) => {
                 let stream = tokio::time::timeout(channel_timeout, open_target_channel(previous, &next.host, next.port))
                     .await
-                    .map_err(|_| "the previous hop didn't open a channel in time".to_string())
+                    .map_err(|_| "didn't open a channel in time".to_string())
                     .and_then(|opened| opened)
-                    .map_err(|e| fail(i, e))?;
+                    // The previous hop is the one that couldn't forward; name it too.
+                    .map_err(|e| {
+                        let previous = hops[i - 1].prefix.as_deref().unwrap_or("the previous hop");
+                        fail(i, format!("{previous} couldn't open a connection to it: {e}"))
+                    })?;
                 over(i, stream).await.map_err(|e| fail(i, e))?
             }
         };
@@ -578,6 +582,19 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_chain_beyond_the_depth_limit_fails_the_route() {
+        let (db, crypto, vault) = fixture();
+        host_in(&db, &crypto, "a", &vault, "none", None, None, plain("a"));
+        group_with(&db, &crypto, "g0", &vault, None, serde_json::json!({"jumpChain": ["a"]}), false);
+        for i in 1..=16 {
+            group_with(&db, &crypto, &format!("g{i}"), &vault, Some(&format!("g{}", i - 1)), serde_json::json!({}), false);
+        }
+        host_in(&db, &crypto, "t", &vault, "none", None, Some("g16"), plain("t"));
+        // g0 is never read, so connecting directly could skip its chain.
+        assert!(hops(&db, &crypto, "t").unwrap_err().contains("g0"));
+    }
+
+    #[test]
     fn a_broken_group_walk_fails_the_route() {
         let (db, crypto, vault) = fixture();
         host_in(&db, &crypto, "a", &vault, "none", None, None, plain("a"));
@@ -731,7 +748,8 @@ pub(crate) mod tests {
         host_in(&db, &crypto, "h", &vault, "inherit", None, Some("A"), serde_json::json!({"address": "a"}));
         host_in(&db, &crypto, "h2", &vault, "inherit", None, Some("g0"), serde_json::json!({"address": "a"}));
         assert_eq!(resolve_saved_route(&db, &crypto, "h").unwrap().target.username, "a");
-        assert!(resolve_saved_route(&db, &crypto, "h2").is_ok());
+        // Credentials stop at the limit; a route can't, since g16 may set a chain.
+        assert!(resolve_saved_route(&db, &crypto, "h2").err().unwrap().contains("g16"));
     }
 
     #[test]
@@ -1083,7 +1101,8 @@ pub(crate) mod tests {
             .err()
             .unwrap();
         assert_eq!(err.hop, RouteHop::Jump { index: 2, count: 2 });
-        assert!(err.message.starts_with("Jump 2 of 2 (j2)"), "{}", err.message);
+        // The hop that couldn't forward is named too.
+        assert!(err.message.starts_with("Jump 2 of 2 (j2): Jump 1 of 2 (j1) couldn't open a connection to it: "), "{}", err.message);
     }
 
     #[tokio::test]

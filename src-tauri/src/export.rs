@@ -144,28 +144,46 @@ fn safe_jump_name(name: &str) -> bool {
 }
 
 fn ssh_config(hosts: &[(Exported, bool)]) -> Result<String, String> {
-    let mut out = String::from("# Exported from Shetu. Keys stay in your Shetu vault.\n");
-    for (h, outside) in hosts {
-        if *outside {
-            out.push_str("\n# Jump host from outside this group");
-        }
-        out.push_str(&format!("\nHost {}\n  HostName {}\n", word(&h.name), word(&h.address)));
+    // OpenSSH reaches the first hop through that hop's own ProxyJump; Shetu connects it directly.
+    // Such a hop is referenced through a `<name>.no-jump` alias with `ProxyJump none`.
+    let routed: HashMap<&str, &Exported> = hosts.iter().map(|(h, _)| (h.name.as_str(), h)).collect();
+    let mut direct: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
+    let block = |out: &mut String, h: &Exported, name: &str, proxy_jump: Option<&str>| {
+        out.push_str(&format!("\nHost {}\n  HostName {}\n", word(name), word(&h.address)));
         if let Some(user) = &h.user {
             out.push_str(&format!("  User {}\n", word(user)));
         }
         out.push_str(&format!("  Port {}\n", h.port));
-        if !h.jumps.is_empty() {
-            if let Some(jump) = h.jumps.iter().find(|j| !safe_jump_name(j)) {
-                return Err(format!(
-                    "Jump host \"{jump}\" can't be written as ProxyJump; rename it to letters, digits, . _ - @ : only"
-                ));
-            }
-            out.push_str(&format!("  ProxyJump {}\n", h.jumps.join(",")));
+        if let Some(jumps) = proxy_jump {
+            out.push_str(&format!("  ProxyJump {jumps}\n"));
         }
         if let Some(key) = &h.key {
             let key: String = key.chars().filter(|c| !c.is_control()).collect();
             out.push_str(&format!("  # key: {key}\n"));
         }
+    };
+    let mut out = String::from("# Exported from Shetu. Keys stay in your Shetu vault.\n");
+    for (h, outside) in hosts {
+        if *outside {
+            out.push_str("\n# Jump host from outside this group");
+        }
+        let mut jumps = h.jumps.clone();
+        if let Some(jump) = jumps.iter().find(|j| !safe_jump_name(j)) {
+            return Err(format!(
+                "Jump host \"{jump}\" can't be written as ProxyJump; rename it to letters, digits, . _ - @ : only"
+            ));
+        }
+        if let Some(first) = jumps.first_mut() {
+            if let Some((name, _)) = routed.get_key_value(first.as_str()).filter(|(_, hop)| !hop.jumps.is_empty()) {
+                direct.insert(name);
+                *first = format!("{name}.no-jump");
+            }
+        }
+        block(&mut out, h, &h.name, (!jumps.is_empty()).then(|| jumps.join(",")).as_deref());
+    }
+    for name in direct {
+        out.push_str(&format!("\n# {}, reached directly: Shetu connects a first jump host without its own jump hosts", name.replace(char::is_control, "")));
+        block(&mut out, routed[name], &format!("{name}.no-jump"), Some("none"));
     }
     Ok(out)
 }
@@ -355,6 +373,20 @@ mod tests {
     }
 
     #[test]
+    fn a_first_hop_with_its_own_chain_is_reached_directly() {
+        let (db, crypto, vault) = vault();
+        host_in(&db, &crypto, "c", &vault, "password", None, None, json!({"address": "c.example.com", "username": "me"}));
+        host_in(&db, &crypto, "a", &vault, "password", None, None, json!({"address": "a.example.com", "username": "me", "jumpChain": ["c"]}));
+        host_in(&db, &crypto, "b", &vault, "password", None, None, json!({"address": "b.example.com", "username": "me"}));
+        host_in(&db, &crypto, "d", &vault, "password", None, None, json!({"address": "d.example.com", "username": "me", "jumpChain": ["a", "b"]}));
+        let out = export(&db, &crypto, &vault, None, "ssh_config").unwrap();
+        // OpenSSH would reach `a` through its own ProxyJump; Shetu connects the first hop directly.
+        assert!(out.contains("Host d\n  HostName d.example.com\n  User me\n  Port 22\n  ProxyJump a.no-jump,b\n"), "{out}");
+        assert!(out.contains("Host a\n  HostName a.example.com\n  User me\n  Port 22\n  ProxyJump c\n"), "{out}");
+        assert!(out.contains("Host a.no-jump\n  HostName a.example.com\n  User me\n  Port 22\n  ProxyJump none\n"), "{out}");
+    }
+
+    #[test]
     fn a_missing_hop_fails_the_export() {
         let (db, crypto, vault) = vault();
         host_in(&db, &crypto, "deep", &vault, "password", None, None, json!({"address": "d.example.com", "username": "me", "jumpChain": ["bastion", "gone"]}));
@@ -366,6 +398,8 @@ mod tests {
     fn csv_export_ignores_jump_chains() {
         let (db, crypto, vault) = vault();
         host_in(&db, &crypto, "deep", &vault, "password", None, None, json!({"address": "d.example.com", "username": "me", "jumpChain": ["gone"]}));
-        assert!(export(&db, &crypto, &vault, None, "csv").unwrap().contains("deep"));
+        let out = export(&db, &crypto, &vault, None, "csv").unwrap();
+        assert!(out.contains("deep") && !out.contains("gone"), "{out}");
+        assert!(out.starts_with("label,address,port,username,group,tags\n"), "{out}");
     }
 }

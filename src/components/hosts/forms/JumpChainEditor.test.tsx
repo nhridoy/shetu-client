@@ -89,6 +89,31 @@ describe("JumpChainEditor", () => {
     expect(options()).toEqual(["jump2", "extra"]);
   });
 
+  it("keeps keyboard focus in the editor when a hop or the picker goes away", () => {
+    mount(["b", "j"]);
+    const focusAndPress = (label: string) => {
+      const el = document.querySelector(
+        `button[aria-label="${label}"]`,
+      ) as HTMLElement;
+      act(() => el.focus());
+      press(label);
+    };
+    focusAndPress("Remove bastion");
+    expect(document.activeElement?.getAttribute("aria-label")).toBe(
+      "Remove jump2",
+    );
+    add("bastion");
+    add("extra");
+    // The picker is gone (nothing left to add): focus lands on the new hop.
+    expect(document.activeElement?.getAttribute("aria-label")).toBe(
+      "Remove extra",
+    );
+    focusAndPress("Remove extra");
+    focusAndPress("Remove bastion");
+    focusAndPress("Remove jump2");
+    expect(document.activeElement).toBe(trigger());
+  });
+
   it("previews the route", () => {
     mount(["b", "j"]);
     expect(preview()).toBe("You → bastion → jump2 → this host");

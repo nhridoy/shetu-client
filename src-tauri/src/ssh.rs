@@ -430,6 +430,11 @@ mod tests {
             connect_failure_events(&rejected),
             vec![("error", "Connection cancelled: host key not trusted.".to_string())]
         );
+        let jump = format!("Jump 2 of 3 (jump2): ssh handshake j2:22: {}", russh::Error::UnknownKey);
+        assert_eq!(
+            connect_failure_events(&jump),
+            vec![("error", "Connection cancelled: host key for Jump 2 of 3 (jump2) not trusted.".to_string())]
+        );
         assert_eq!(
             connect_failure_events("connect web:22: refused"),
             vec![("error", "connect web:22: refused".to_string()), ("disconnected", String::new())]
@@ -701,7 +706,12 @@ pub(crate) fn is_host_key_rejection(error: &str) -> bool {
 /// No `disconnected` for a refused key, so the terminal does not reconnect and prompt again.
 fn connect_failure_events(error: &str) -> Vec<(&'static str, String)> {
     if is_host_key_rejection(error) {
-        vec![("error", "Connection cancelled: host key not trusted.".to_string())]
+        // A jump host's error starts with its label, e.g. "Jump 2 of 3 (jump2): …".
+        let message = match error.split_once(": ").filter(|(hop, _)| hop.starts_with("Jump ")) {
+            Some((hop, _)) => format!("Connection cancelled: host key for {hop} not trusted."),
+            None => "Connection cancelled: host key not trusted.".to_string(),
+        };
+        vec![("error", message)]
     } else {
         vec![("error", error.to_string()), ("disconnected", String::new())]
     }

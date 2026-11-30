@@ -25,7 +25,8 @@ pub(crate) fn group_chain(
 }
 
 /// Like [`group_chain`], also naming the group where the walk broke off: a deleted, missing,
-/// unreadable or other-vault group (`None` when it reached the top, a loop or `MAX_DEPTH`).
+/// unreadable or other-vault group, or the first group past `MAX_DEPTH` (`None` when it reached
+/// the top or a loop, where every group in the loop was read).
 pub(crate) fn group_walk(
     db: &LocalDb,
     crypto: &CryptoState,
@@ -35,8 +36,12 @@ pub(crate) fn group_walk(
     let mut chain: Vec<GroupLayer> = Vec::new();
     let mut next = group_id.map(String::from);
     while let Some(id) = next.take() {
-        if chain.len() >= MAX_DEPTH || chain.iter().any(|g| g.id == id) {
+        if chain.iter().any(|g| g.id == id) {
             break;
+        }
+        if chain.len() >= MAX_DEPTH {
+            let name = db::get_sync_row(db, Table::Groups, &id).ok().flatten().and_then(|r| r.name);
+            return (chain, Some(name.unwrap_or(id)));
         }
         let Some(row) = db::get_sync_row(db, Table::Groups, &id).ok().flatten() else {
             return (chain, Some(id));

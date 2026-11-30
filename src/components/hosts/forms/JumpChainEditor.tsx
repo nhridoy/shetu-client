@@ -1,4 +1,5 @@
 import { ArrowDownIcon, ArrowUpIcon, XIcon } from "@phosphor-icons/react";
+import { useEffect, useRef } from "react";
 import {
   type Control,
   Controller,
@@ -45,10 +46,25 @@ export default function JumpChainEditor({
     onChange(next);
   };
   const offered = candidates.filter((c) => !value.includes(c.id));
+
+  // A removed hop or a picker with nothing left takes focus with it; keep it in the editor.
+  const root = useRef<HTMLDivElement>(null);
+  const refocus = useRef<number | null>(null);
+  useEffect(() => {
+    const at = refocus.current;
+    if (at === null) return;
+    refocus.current = null;
+    const removes =
+      root.current?.querySelectorAll<HTMLElement>("[data-hop-remove]");
+    (
+      removes?.[Math.min(at, removes.length - 1)] ??
+      root.current?.querySelector<HTMLElement>("[data-jump-add] button")
+    )?.focus();
+  });
   const iconButton =
     "rounded p-1 text-dark-400 hover:bg-dark-700 hover:text-white disabled:opacity-30";
   return (
-    <div className="space-y-2">
+    <div ref={root} className="space-y-2">
       {value.length > 0 && (
         <ol className="space-y-1">
           {value.map((id, i) => {
@@ -81,7 +97,11 @@ export default function JumpChainEditor({
                 <button
                   type="button"
                   aria-label={`Remove ${name}`}
-                  onClick={() => onChange(value.filter((v) => v !== id))}
+                  data-hop-remove
+                  onClick={() => {
+                    refocus.current = i;
+                    onChange(value.filter((v) => v !== id));
+                  }}
                   className={iconButton}
                 >
                   <XIcon size={14} />
@@ -97,7 +117,12 @@ export default function JumpChainEditor({
             value=""
             placeholder="Add jump host…"
             options={offered.map((c) => ({ value: c.id, label: c.name }))}
-            onValueChange={(id) => onChange([...value, id])}
+            onValueChange={(id) => {
+              // The picker goes away once nothing is left to add.
+              if (value.length + 1 >= MAX_JUMPS || offered.length === 1)
+                refocus.current = value.length;
+              onChange([...value, id]);
+            }}
           />
         </div>
       )}

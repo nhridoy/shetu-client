@@ -251,7 +251,7 @@ describe("hostStore", () => {
     expect(updated).not.toHaveProperty("jumpHostId");
   });
 
-  it("reads a junk or missing jump chain as inherit", async () => {
+  it("reads a missing jump chain as inherit and keeps junk visible", async () => {
     mockGet.mockResolvedValue({
       id: "h1",
       vault_id: "v1",
@@ -263,10 +263,11 @@ describe("hostStore", () => {
     expect(
       (await useHostStore.getState().getDecryptedHost("h1"))?.jumpChain,
     ).toBeNull();
+    // Junk is kept (shown as a missing host), so a save can't quietly drop the route.
     mockDecrypt.mockResolvedValue({ address: "a", jumpChain: "b" });
     expect(
       (await useHostStore.getState().getDecryptedHost("h1"))?.jumpChain,
-    ).toBeNull();
+    ).toEqual(["b"]);
   });
 
   it("createHost stores connection options in encrypted payload", async () => {
@@ -799,7 +800,7 @@ describe("hostStore", () => {
     mockDecrypt.mockResolvedValue({ jumpChain: ["b", 5, "j"] });
     expect(
       (await useHostStore.getState().getDecryptedGroup("g1"))?.jumpChain,
-    ).toEqual(["b", "j"]);
+    ).toEqual(["b", "5", "j"]);
     mockDecrypt.mockResolvedValue({ jumpChain: ["b"] });
     await useHostStore.getState().updateGroup("g1", { jumpChain: [] });
     expect(plainOf()).toEqual({ jumpChain: [] });

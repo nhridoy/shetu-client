@@ -135,12 +135,20 @@ pub(crate) fn parse_profiles(profiles: &[serde_json::Value], origin: &str) -> Im
     };
     let targets: Vec<(String, String, String)> =
         out.hosts.iter().map(|h| (h.id.clone(), h.name.to_ascii_lowercase(), h.hostname.to_ascii_lowercase())).collect();
+    // A `-J a,b` chain links hop by hop; a hop that matches no profile stays as written.
     for host in &mut out.hosts {
-        let Some(jump) = host.jump.as_deref().filter(|j| !j.contains(',')) else { continue };
-        let wanted = bare(jump);
-        if let Some((id, _, _)) = targets.iter().find(|(id, name, hostname)| *id != host.id && (*name == wanted || *hostname == wanted)) {
-            host.jump = Some(id.clone());
-        }
+        let Some(jump) = host.jump.as_deref() else { continue };
+        let linked: Vec<String> = jump
+            .split(',')
+            .map(|hop| {
+                let wanted = bare(hop.trim());
+                targets
+                    .iter()
+                    .find(|(id, name, hostname)| *id != host.id && (*name == wanted || *hostname == wanted))
+                    .map_or_else(|| hop.trim().to_string(), |(id, _, _)| id.clone())
+            })
+            .collect();
+        host.jump = Some(linked.join(","));
     }
     out
 }
@@ -241,6 +249,20 @@ mod tests {
         assert_eq!(jump("inner").as_deref(), Some("gb"));
         assert_eq!(jump("by-name").as_deref(), Some("gb"));
         assert_eq!(jump("elsewhere").as_deref(), Some("unknown"));
+    }
+
+    #[test]
+    fn jump_chain_links_each_hop() {
+        let p = parse_profiles(
+            &[
+                json!({"Name": "bastion", "Guid": "gb", "Custom Command": "Yes", "Command": "ssh ops@b.example.com"}),
+                json!({"Name": "jump2", "Guid": "gj", "Custom Command": "Yes", "Command": "ssh j2.internal"}),
+                json!({"Name": "inner", "Guid": "gi", "Custom Command": "Yes", "Command": "ssh -J ops@b.example.com:22,jump2,unknown inner"}),
+            ],
+            "f",
+        );
+        let inner = p.hosts.iter().find(|h| h.name == "inner").unwrap();
+        assert_eq!(inner.jump.as_deref(), Some("gb,gj,unknown"));
     }
 
     #[test]
