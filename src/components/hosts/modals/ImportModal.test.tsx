@@ -331,6 +331,17 @@ describe("ImportModal", () => {
     expect(text()).toContain("Termius (CSV)");
   });
 
+  it("previews a jump chain", async () => {
+    await mount(
+      pv([
+        host("web", null, { jump: "a,b" }),
+        host("a", null, { name: "alpha" }),
+        host("b"),
+      ]),
+    );
+    expect(text()).toContain("· via alpha → b");
+  });
+
   it("shows the target folder and creates it before the host", async () => {
     await mount(
       pv([host("web", null, { folder: ["Prod", "Web"] })], [], "winscp"),

@@ -341,8 +341,10 @@ export default function ImportModal({
                   {r.user ? `${r.user}@` : ""}
                   {r.hostname}:{r.port}
                   {r.key && ` · ${r.key.path}`}
-                  {r.jumpAlias &&
-                    ` · via ${rows.find((x) => x.id === r.jumpAlias)?.alias ?? r.jumpAlias}`}
+                  {r.jumpChainAliases &&
+                    ` · via ${r.jumpChainAliases
+                      .map((a) => rows.find((x) => x.id === a)?.alias ?? a)
+                      .join(" → ")}`}
                 </div>
                 {r.folder.length > 0 && (
                   <div className="text-xs text-dark-400">
