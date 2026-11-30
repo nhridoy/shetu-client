@@ -139,6 +139,17 @@ describe("JumpChainEditor", () => {
     expect(document.activeElement?.id).toBe("jumpMode");
   });
 
+  it("lists several broken entries", () => {
+    mount(["", "b", ""]);
+    expect(preview()).toBe(
+      "You → missing host → bastion → missing host → this host",
+    );
+    press("Move bastion up");
+    expect(current).toEqual(["b", "", ""]);
+    press("Remove missing host");
+    expect(current).toEqual(["b", ""]);
+  });
+
   it("previews the route", () => {
     mount(["b", "j"]);
     expect(preview()).toBe("You → bastion → jump2 → this host");

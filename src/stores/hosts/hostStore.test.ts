@@ -798,10 +798,11 @@ describe("hostStore", () => {
 
   it("groups read and write a jump chain", async () => {
     mockGet.mockResolvedValue(groupRow);
-    mockDecrypt.mockResolvedValue({ jumpChain: ["b", 5, "j"] });
+    // Non-string entries match no host, even a nested real id.
+    mockDecrypt.mockResolvedValue({ jumpChain: ["b", 5, ["j"]] });
     expect(
       (await useHostStore.getState().getDecryptedGroup("g1"))?.jumpChain,
-    ).toEqual(["b", "5", "j"]);
+    ).toEqual(["b", "", ""]);
     mockDecrypt.mockResolvedValue({ jumpChain: ["b"] });
     await useHostStore.getState().updateGroup("g1", { jumpChain: [] });
     expect(plainOf()).toEqual({ jumpChain: [] });

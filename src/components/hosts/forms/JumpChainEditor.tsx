@@ -72,7 +72,8 @@ export default function JumpChainEditor({
             const name = names.get(id) ?? "missing host";
             return (
               <li
-                key={id}
+                // Broken entries all read "" (missing host), so they need their own keys.
+                key={id || `missing-${i}`}
                 className="flex items-center gap-2 rounded-lg bg-dark-800 px-2 py-1 text-sm text-white"
               >
                 <span className="w-4 text-xs text-dark-400">{i + 1}</span>
@@ -101,7 +102,7 @@ export default function JumpChainEditor({
                   data-hop-remove
                   onClick={() => {
                     refocus.current = i;
-                    onChange(value.filter((v) => v !== id));
+                    onChange(value.filter((_, j) => j !== i));
                   }}
                   className={iconButton}
                 >
