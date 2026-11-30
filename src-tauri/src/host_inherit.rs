@@ -283,6 +283,14 @@ pub(crate) fn defaults(db: &LocalDb, crypto: &CryptoState, group_id: Option<&str
         out["forwardAgent"] = json!(on);
         out["forwardAgentFrom"] = json!(from);
     }
+    // The nearest group that sets a jump chain ([] = "no jump host" from that group).
+    if let Some((ids, group)) = chain.iter().find_map(|g| {
+        let ids = g.payload.get("jumpChain")?.as_array()?;
+        Some((ids.iter().filter_map(Value::as_str).collect::<Vec<_>>(), g.name.clone()))
+    }) {
+        out["jumpChain"] = json!(ids);
+        out["jumpChainFrom"] = json!(group);
+    }
     out
 }
 

@@ -12,7 +12,8 @@ struct Exported {
     user: Option<String>,
     group: Vec<String>,
     tags: Vec<String>,
-    jump: Option<String>,
+    /// The effective jump chain's host names, first hop first.
+    jumps: Vec<String>,
     key: Option<String>,
 }
 
@@ -64,7 +65,7 @@ fn hosts(db: &LocalDb, crypto: &CryptoState, vault_id: &str, group_id: Option<&s
             // A silently shorter file would look complete; say which host is missing.
             .ok_or_else(|| format!("Couldn't decrypt host {}", row.name.as_deref().unwrap_or(&row.id)))
     };
-    let build = |row: &db::SyncRow, payload: &serde_json::Value| {
+    let build = |row: &db::SyncRow, payload: &serde_json::Value, hops: &[String]| {
         let chain = host_inherit::group_chain(db, crypto, &row.vault_id, row.group_id.as_deref());
         let effective = host_inherit::resolve_with(
             payload,
@@ -80,27 +81,39 @@ fn hosts(db: &LocalDb, crypto: &CryptoState, vault_id: &str, group_id: Option<&s
             user: effective.username.map(|(u, _)| u),
             group: group_path(&groups, row.group_id.as_deref()),
             tags: row.tags.as_deref().and_then(|t| serde_json::from_str(t).ok()).unwrap_or_default(),
-            jump: payload["jumpHostId"].as_str().and_then(|id| names.get(id)).map(|n| n.to_string()),
+            jumps: hops.iter().filter_map(|id| names.get(id.as_str())).map(|n| n.to_string()).collect(),
             key: effective
                 .key_id
                 .and_then(|id| host_inherit::usable_key(db, &id, &row.vault_id))
                 .and_then(|k| k.name),
         }
     };
+    // Each host's effective chain (own, legacy or inherited), as the app would connect.
+    let hops_of = |row: &db::SyncRow| {
+        crate::ssh_route::effective_jump_chain(db, crypto, &row.id)
+            .map_err(|e| format!("{}: {e}", row.name.as_deref().unwrap_or(&row.id)))
+    };
     let mut out = Vec::new();
-    let mut jumps = std::collections::HashSet::new();
+    let mut needed: Vec<String> = Vec::new();
     for row in rows.iter().filter(|r| in_subtree(r.group_id.clone())) {
         let payload = decrypt(row)?;
-        if let Some(id) = payload["jumpHostId"].as_str() {
-            jumps.insert(id.to_string());
-        }
-        out.push((build(row, &payload), false));
+        let hops = hops_of(row)?;
+        needed.extend(hops.iter().cloned());
+        out.push((build(row, &payload, &hops), false));
     }
     out.sort_by(|(a, _), (b, _)| (&a.group, &a.name).cmp(&(&b.group, &b.name)));
-    // Without its own block, a ProxyJump to an outside host wouldn't resolve: fail rather than skip.
-    for row in rows.iter().filter(|r| with_jumps && !in_subtree(r.group_id.clone()) && jumps.contains(&r.id)) {
+    // Without its own block, a ProxyJump to an outside host wouldn't resolve: fail rather than
+    // skip. Outside hops bring their own hops along.
+    let mut added = std::collections::HashSet::new();
+    while let Some(id) = needed.pop() {
+        let Some(row) = rows.iter().find(|r| r.id == id) else { continue };
+        if !with_jumps || in_subtree(row.group_id.clone()) || !added.insert(id) {
+            continue;
+        }
         let payload = decrypt(row)?;
-        out.push((build(row, &payload), true));
+        let hops = hops_of(row)?;
+        needed.extend(hops.iter().cloned());
+        out.push((build(row, &payload, &hops), true));
     }
     Ok(out)
 }
@@ -133,13 +146,13 @@ fn ssh_config(hosts: &[(Exported, bool)]) -> Result<String, String> {
             out.push_str(&format!("  User {}\n", word(user)));
         }
         out.push_str(&format!("  Port {}\n", h.port));
-        if let Some(jump) = &h.jump {
-            if !safe_jump_name(jump) {
+        if !h.jumps.is_empty() {
+            if let Some(jump) = h.jumps.iter().find(|j| !safe_jump_name(j)) {
                 return Err(format!(
                     "Jump host \"{jump}\" can't be written as ProxyJump; rename it to letters, digits, . _ - @ : only"
                 ));
             }
-            out.push_str(&format!("  ProxyJump {jump}\n"));
+            out.push_str(&format!("  ProxyJump {}\n", h.jumps.join(",")));
         }
         if let Some(key) = &h.key {
             let key: String = key.chars().filter(|c| !c.is_control()).collect();
@@ -319,5 +332,17 @@ mod tests {
     fn export_unknown_format_errors() {
         let (db, crypto, vault) = vault();
         assert!(export(&db, &crypto, &vault, None, "xml").is_err());
+    }
+
+    #[test]
+    fn export_writes_effective_chains() {
+        let (db, crypto, vault) = vault();
+        group_with(&db, &crypto, "Chained", &vault, None, json!({"jumpChain": ["bastion"]}), false);
+        host_in(&db, &crypto, "j2", &vault, "password", None, Some("Chained"), json!({"address": "j2.example.com", "username": "me"}));
+        host_in(&db, &crypto, "deep", &vault, "password", None, None, json!({"address": "d.example.com", "username": "me", "jumpChain": ["bastion", "j2"]}));
+        let out = export(&db, &crypto, &vault, None, "ssh_config").unwrap();
+        assert!(out.contains("Host deep\n  HostName d.example.com\n  User me\n  Port 22\n  ProxyJump bastion,j2\n"), "{out}");
+        // j2 inherits [bastion] from its group, and its own block says so.
+        assert!(out.contains("Host j2\n  HostName j2.example.com\n  User me\n  Port 22\n  ProxyJump bastion\n"), "{out}");
     }
 }

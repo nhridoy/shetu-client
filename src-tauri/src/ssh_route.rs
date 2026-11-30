@@ -1108,4 +1108,20 @@ pub(crate) mod tests {
         assert_eq!(serde_json::to_value(RouteHop::Jump { index: 1, count: 1 }).unwrap(), "jump");
         assert_eq!(serde_json::to_value(RouteHop::Target).unwrap(), "target");
     }
+
+    #[test]
+    fn defaults_report_the_group_chain() {
+        let (db, crypto, vault) = fixture();
+        group_with(&db, &crypto, "Prod", &vault, None, serde_json::json!({"jumpChain": ["a", "b"]}), false);
+        group_with(&db, &crypto, "Web", &vault, Some("Prod"), serde_json::json!({}), false);
+        group_with(&db, &crypto, "Direct", &vault, Some("Prod"), serde_json::json!({"jumpChain": []}), false);
+        let web = crate::host_inherit::defaults(&db, &crypto, Some("Web"), &vault);
+        assert_eq!(web["jumpChain"], serde_json::json!(["a", "b"]));
+        assert_eq!(web["jumpChainFrom"], "Prod");
+        let direct = crate::host_inherit::defaults(&db, &crypto, Some("Direct"), &vault);
+        assert_eq!(direct["jumpChain"], serde_json::json!([]));
+        assert_eq!(direct["jumpChainFrom"], "Direct");
+        let none = crate::host_inherit::defaults(&db, &crypto, None, &vault);
+        assert!(none.get("jumpChain").is_none());
+    }
 }
