@@ -299,7 +299,7 @@ pub async fn connect_saved_session(
         Arc::clone(&ssh_sessions.pending_keys),
         false,
     ).with_prompts(&ssh_sessions.pending_prompts);
-    let bastion_config = route.bastion.as_ref().unwrap_or(config);
+    let bastion_config = route.jumps.first().map(|j| &j.config).unwrap_or(config);
     let bastion_handler = crate::ssh::SshHandler::new(
         bastion_config.host.clone(), bastion_config.port, session_id.clone(), app_handle.clone(),
         Arc::clone(&ssh_sessions.known_hosts), Arc::clone(&ssh_sessions.pending_keys), false,

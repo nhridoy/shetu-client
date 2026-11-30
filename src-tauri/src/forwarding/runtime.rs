@@ -246,7 +246,7 @@ impl ForwardingState {
                 definition.remote_port.ok_or("Remote port missing")? as u32,
             );
         }
-        let bastion_config = route.bastion.as_ref().unwrap_or(config);
+        let bastion_config = route.jumps.first().map(|j| &j.config).unwrap_or(config);
         let bastion_handler = SshHandler::new(
             bastion_config.host.clone(),
             bastion_config.port,

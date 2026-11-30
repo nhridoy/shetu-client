@@ -52,7 +52,11 @@ pub async fn connect_saved_route(
     bastion_handler: SshHandler,
     progress: Option<(&tauri::AppHandle, &str)>,
 ) -> Result<RouteConnection, RouteError> {
-    let Some(bastion_config) = route.bastion.as_ref() else {
+    // shortcut: one jump host at most until the route connects through every hop.
+    if route.jumps.len() > 1 {
+        return Err(at(RouteHop::Bastion)("jump chains aren't connected yet".into()));
+    }
+    let Some(bastion_config) = route.jumps.first().map(|j| &j.config) else {
         let target = ssh::connect_authenticated(target_handler, &route.target, progress)
             .await
             .map_err(at(RouteHop::Target))?;
@@ -103,29 +107,101 @@ pub async fn connect_saved_route(
     })
 }
 
+/// One jump host on a route, in connection order.
+#[derive(Clone)]
+pub struct RouteJump {
+    pub id: String,
+    pub name: String,
+    pub config: SshConfig,
+}
+
 #[derive(Clone)]
 pub struct SavedRoute {
     pub target_id: String,
     pub target: SshConfig,
-    pub bastion_id: Option<String>,
-    pub bastion: Option<SshConfig>,
+    /// First hop first; empty for a direct connection.
+    pub jumps: Vec<RouteJump>,
 }
 
-fn jump_host_id(
-    db: &LocalDb,
-    crypto: &CryptoState,
-    row: &db::SyncRow,
-) -> Result<Option<String>, String> {
+/// Most jump hosts one route may go through.
+pub const MAX_JUMPS: usize = 8;
+
+fn host_payload(db: &LocalDb, crypto: &CryptoState, row: &db::SyncRow) -> Result<serde_json::Value, String> {
     let keys = crypto.session.lock().map_err(|e| e.to_string())?;
-    let plaintext =
-        crate::team_keys::decrypt_row_secret(db, &keys, &row.data, "hosts", &row.vault_id)?;
-    let payload: serde_json::Value =
-        serde_json::from_str(&plaintext).map_err(|_| "invalid saved host payload")?;
+    let plaintext = crate::team_keys::decrypt_row_secret(db, &keys, &row.data, "hosts", &row.vault_id)?;
+    serde_json::from_str(&plaintext).map_err(|_| "invalid saved host payload".to_string())
+}
+
+/// A payload's own chain; `None` means inherit. `jumpChain` wins; a legacy `jumpHostId` is a
+/// one-hop chain, and a legacy `null` inherits like an absent chain.
+fn own_chain(payload: &serde_json::Value) -> Result<Option<Vec<String>>, String> {
+    use serde_json::Value;
+    match payload.get("jumpChain") {
+        Some(Value::Array(items)) => {
+            return items
+                .iter()
+                .map(|v| v.as_str().filter(|s| !s.is_empty()).map(String::from).ok_or_else(|| "invalid jump chain".to_string()))
+                .collect::<Result<Vec<_>, _>>()
+                .map(Some)
+        }
+        None | Some(Value::Null) => {}
+        Some(_) => return Err("invalid jump chain".into()),
+    }
     match payload.get("jumpHostId") {
-        None | Some(serde_json::Value::Null) => Ok(None),
-        Some(serde_json::Value::String(id)) if !id.is_empty() => Ok(Some(id.clone())),
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(id)) if id.is_empty() => Ok(None),
+        Some(Value::String(id)) => Ok(Some(vec![id.clone()])),
         _ => Err("invalid bastion reference".into()),
     }
+}
+
+/// The nearest group's chain. A walk that stops early (a deleted, unreadable or other-vault
+/// group) before finding one fails rather than quietly connecting without it.
+fn inherited_chain(db: &LocalDb, crypto: &CryptoState, vault: &str, group_id: Option<&str>) -> Result<Vec<String>, String> {
+    let (groups, stopped) = crate::host_inherit::group_walk(db, crypto, vault, group_id);
+    for group in &groups {
+        if let Some(chain) = group.payload.get("jumpChain").filter(|v| !v.is_null()) {
+            if let Some(chain) = own_chain(&serde_json::json!({ "jumpChain": chain }))? {
+                return Ok(chain);
+            }
+        }
+    }
+    match stopped {
+        Some(group) => Err(format!("Couldn't read the jump hosts set on group {group}")),
+        None => Ok(Vec::new()),
+    }
+}
+
+/// The hop ids a host connects through, after every rule (inheritance, the hop limit, no
+/// repeats, an inherited chain stopping before the host itself).
+pub fn effective_jump_chain(db: &LocalDb, crypto: &CryptoState, host_id: &str) -> Result<Vec<String>, String> {
+    let row = db::get_sync_row(db, Table::Hosts, host_id)?
+        .filter(|row| row.deleted_at.is_none())
+        .ok_or("destination host unavailable")?;
+    let chain = match own_chain(&host_payload(db, crypto, &row)?)? {
+        Some(chain) => {
+            if chain.iter().any(|hop| hop == host_id) {
+                return Err("A host can't be in its own jump chain".into());
+            }
+            chain
+        }
+        None => {
+            let mut chain = inherited_chain(db, crypto, &row.vault_id, row.group_id.as_deref())?;
+            // The group's own jump boxes use only the hops before them.
+            if let Some(at) = chain.iter().position(|hop| hop == host_id) {
+                chain.truncate(at);
+            }
+            chain
+        }
+    };
+    if chain.len() > MAX_JUMPS {
+        return Err(format!("A jump chain can have at most {MAX_JUMPS} jump hosts"));
+    }
+    let mut seen = std::collections::HashSet::new();
+    if !chain.iter().all(|hop| seen.insert(hop)) {
+        return Err("A jump chain can't use the same host twice".into());
+    }
+    Ok(chain)
 }
 
 pub fn resolve_saved_route(
@@ -147,32 +223,22 @@ pub fn resolve_saved_route_as(
         .filter(|row| row.deleted_at.is_none())
         .ok_or("destination host unavailable")?;
     let target = ssh::load_host_config_as(db, crypto, host_id, username)?;
-    let Some(bastion_id) = jump_host_id(db, crypto, &row)? else {
-        return Ok(SavedRoute {
-            target_id: host_id.into(),
-            target,
-            bastion_id: None,
-            bastion: None,
-        });
-    };
-    if bastion_id == host_id {
-        return Err("host cannot use itself as a bastion".into());
+    let chain = effective_jump_chain(db, crypto, host_id)?;
+    let count = chain.len();
+    let mut jumps = Vec::with_capacity(count);
+    for (i, id) in chain.into_iter().enumerate() {
+        let at = format!("Jump {} of {count}", i + 1);
+        let hop = db::get_sync_row(db, Table::Hosts, &id)?
+            .filter(|hop| hop.deleted_at.is_none() && hop.vault_id == row.vault_id)
+            .ok_or_else(|| format!("{at}: the jump host is unavailable"))?;
+        let name = hop.name.clone().unwrap_or_else(|| id.clone());
+        let config = ssh::load_host_config(db, crypto, &id).map_err(|e| format!("{at} ({name}): {e}"))?;
+        jumps.push(RouteJump { id, name, config });
     }
-    let bastion_row = db::get_sync_row(db, Table::Hosts, &bastion_id)?
-        .filter(|candidate| candidate.deleted_at.is_none())
-        .ok_or("selected bastion is unavailable")?;
-    if bastion_row.vault_id != row.vault_id {
-        return Err("bastion must be in the same vault".into());
-    }
-    if jump_host_id(db, crypto, &bastion_row)?.is_some() {
-        return Err("bastion cannot use another jump host".into());
-    }
-    let bastion = ssh::load_host_config(db, crypto, &bastion_id).map_err(|e| format!("Jump host: {e}"))?;
     Ok(SavedRoute {
         target_id: host_id.into(),
         target,
-        bastion_id: Some(bastion_id),
-        bastion: Some(bastion),
+        jumps,
     })
 }
 
@@ -310,7 +376,8 @@ pub(crate) mod tests {
         host(&db, &crypto, "target", &vault, Some("bastion"));
         let route = resolve_saved_route(&db, &crypto, "target").unwrap();
         assert_eq!(route.target.host, "target.internal");
-        assert_eq!(route.bastion.unwrap().host, "bastion.internal");
+        assert_eq!(route.jumps.len(), 1);
+        assert_eq!(route.jumps[0].config.host, "bastion.internal");
         let row = db::get_sync_row(&db, db::Table::Hosts, "target")
             .unwrap()
             .unwrap();
@@ -318,18 +385,136 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn rejects_missing_cross_vault_self_and_chained_bastions() {
+    fn rejects_missing_cross_vault_and_self_bastions() {
         let (db, crypto, vault) = fixture();
         let other = uuid::Uuid::new_v4().to_string();
         host(&db, &crypto, "missing-target", &vault, Some("gone"));
         host(&db, &crypto, "cross-target", &vault, Some("other"));
         host(&db, &crypto, "other", &other, None);
         host(&db, &crypto, "self", &vault, Some("self"));
-        host(&db, &crypto, "chain", &vault, Some("self"));
-        host(&db, &crypto, "chain-target", &vault, Some("chain"));
-        for id in ["missing-target", "cross-target", "self", "chain-target"] {
+        for id in ["missing-target", "cross-target", "self"] {
             assert!(resolve_saved_route(&db, &crypto, id).is_err(), "{id}");
         }
+    }
+
+    fn plain(id: &str) -> serde_json::Value {
+        serde_json::json!({"address": format!("{id}.internal"), "port": 22, "username": "user"})
+    }
+
+    fn with(id: &str, extra: serde_json::Value) -> serde_json::Value {
+        let mut v = plain(id);
+        for (k, val) in extra.as_object().unwrap() {
+            v[k] = val.clone();
+        }
+        v
+    }
+
+    fn hops(db: &db::LocalDb, crypto: &CryptoState, id: &str) -> Result<Vec<String>, String> {
+        resolve_saved_route(db, crypto, id).map(|r| r.jumps.into_iter().map(|j| j.id).collect())
+    }
+
+    #[test]
+    fn own_chain_resolves_in_order() {
+        let (db, crypto, vault) = fixture();
+        host_in(&db, &crypto, "a", &vault, "none", None, None, plain("a"));
+        host_in(&db, &crypto, "b", &vault, "none", None, None, plain("b"));
+        host_in(&db, &crypto, "t", &vault, "none", None, None, with("t", serde_json::json!({"jumpChain": ["a", "b"]})));
+        let route = resolve_saved_route(&db, &crypto, "t").unwrap();
+        let ids: Vec<_> = route.jumps.iter().map(|j| j.id.as_str()).collect();
+        assert_eq!(ids, ["a", "b"]);
+        assert_eq!(route.jumps[0].config.host, "a.internal");
+        assert_eq!(route.jumps[1].config.host, "b.internal");
+        assert_eq!(route.jumps[1].name, "b");
+    }
+
+    #[test]
+    fn legacy_jump_host_id_is_a_one_hop_chain() {
+        let (db, crypto, vault) = fixture();
+        group_with(&db, &crypto, "g", &vault, None, serde_json::json!({"jumpChain": ["a"]}), false);
+        host_in(&db, &crypto, "a", &vault, "none", None, None, plain("a"));
+        host_in(&db, &crypto, "b", &vault, "none", None, None, plain("b"));
+        host_in(&db, &crypto, "old", &vault, "none", None, None, with("old", serde_json::json!({"jumpHostId": "b"})));
+        host_in(&db, &crypto, "direct", &vault, "none", None, Some("g"), with("direct", serde_json::json!({"jumpHostId": null})));
+        assert_eq!(hops(&db, &crypto, "old").unwrap(), ["b"]);
+        assert_eq!(hops(&db, &crypto, "direct").unwrap(), ["a"]);
+    }
+
+    #[test]
+    fn group_chain_is_inherited_and_empty_list_opts_out() {
+        let (db, crypto, vault) = fixture();
+        group_with(&db, &crypto, "parent", &vault, None, serde_json::json!({"jumpChain": ["b"]}), false);
+        group_with(&db, &crypto, "g", &vault, Some("parent"), serde_json::json!({"jumpChain": ["a"]}), false);
+        group_with(&db, &crypto, "plain", &vault, Some("parent"), serde_json::json!({}), false);
+        host_in(&db, &crypto, "a", &vault, "none", None, None, plain("a"));
+        host_in(&db, &crypto, "b", &vault, "none", None, None, plain("b"));
+        host_in(&db, &crypto, "x", &vault, "none", None, Some("g"), plain("x"));
+        host_in(&db, &crypto, "y", &vault, "none", None, Some("g"), with("y", serde_json::json!({"jumpChain": []})));
+        host_in(&db, &crypto, "z", &vault, "none", None, Some("plain"), plain("z"));
+        assert_eq!(hops(&db, &crypto, "x").unwrap(), ["a"]);
+        assert!(hops(&db, &crypto, "y").unwrap().is_empty());
+        assert_eq!(hops(&db, &crypto, "z").unwrap(), ["b"]);
+    }
+
+    #[test]
+    fn inherited_chain_stops_before_the_host() {
+        let (db, crypto, vault) = fixture();
+        group_with(&db, &crypto, "prod", &vault, None, serde_json::json!({"jumpChain": ["bastion", "jump2"]}), false);
+        for id in ["bastion", "jump2", "web"] {
+            host_in(&db, &crypto, id, &vault, "none", None, Some("prod"), plain(id));
+        }
+        assert!(hops(&db, &crypto, "bastion").unwrap().is_empty());
+        assert_eq!(hops(&db, &crypto, "jump2").unwrap(), ["bastion"]);
+        assert_eq!(hops(&db, &crypto, "web").unwrap(), ["bastion", "jump2"]);
+    }
+
+    #[test]
+    fn own_chain_rules() {
+        let (db, crypto, vault) = fixture();
+        let ids: Vec<String> = (0..9).map(|i| format!("h{i}")).collect();
+        for id in &ids {
+            host_in(&db, &crypto, id, &vault, "none", None, None, plain(id));
+        }
+        host_in(&db, &crypto, "selfish", &vault, "none", None, None, with("selfish", serde_json::json!({"jumpChain": ["h0", "selfish"]})));
+        host_in(&db, &crypto, "twice", &vault, "none", None, None, with("twice", serde_json::json!({"jumpChain": ["h0", "h1", "h0"]})));
+        host_in(&db, &crypto, "long", &vault, "none", None, None, with("long", serde_json::json!({"jumpChain": ids})));
+        host_in(&db, &crypto, "eight", &vault, "none", None, None, with("eight", serde_json::json!({"jumpChain": ids[..8]})));
+        for id in ["selfish", "twice", "long"] {
+            assert!(hops(&db, &crypto, id).is_err(), "{id}");
+        }
+        assert_eq!(hops(&db, &crypto, "eight").unwrap().len(), 8);
+    }
+
+    #[test]
+    fn a_deleted_hop_fails_the_route() {
+        let (db, crypto, vault) = fixture();
+        let other = uuid::Uuid::new_v4().to_string();
+        host_in(&db, &crypto, "far", &other, "none", None, None, plain("far"));
+        host_in(&db, &crypto, "t", &vault, "none", None, None, with("t", serde_json::json!({"jumpChain": ["gone"]})));
+        host_in(&db, &crypto, "u", &vault, "none", None, None, with("u", serde_json::json!({"jumpChain": ["far"]})));
+        for id in ["t", "u"] {
+            let err = hops(&db, &crypto, id).unwrap_err();
+            assert!(err.contains("Jump 1 of 1"), "{id}: {err}");
+        }
+    }
+
+    #[test]
+    fn a_broken_group_walk_fails_the_route() {
+        let (db, crypto, vault) = fixture();
+        host_in(&db, &crypto, "a", &vault, "none", None, None, plain("a"));
+        group_with(&db, &crypto, "gone", &vault, None, serde_json::json!({"jumpChain": ["a"]}), true);
+        group_with(&db, &crypto, "child", &vault, Some("gone"), serde_json::json!({}), false);
+        db.conn.lock().unwrap().execute(
+            "INSERT INTO groups (id, vault_id, name, parent_id, data, created_at, updated_at) VALUES ('junk', ?1, 'junk', NULL, 'not-encrypted', '2026-10-02T00:00:00Z', '2026-10-02T00:00:00Z')",
+            rusqlite::params![vault],
+        ).unwrap();
+        group_with(&db, &crypto, "under-junk", &vault, Some("junk"), serde_json::json!({}), false);
+        group_with(&db, &crypto, "intact", &vault, None, serde_json::json!({}), false);
+        host_in(&db, &crypto, "t", &vault, "none", None, Some("child"), plain("t"));
+        host_in(&db, &crypto, "u", &vault, "none", None, Some("under-junk"), plain("u"));
+        host_in(&db, &crypto, "v", &vault, "none", None, Some("intact"), plain("v"));
+        assert!(hops(&db, &crypto, "t").unwrap_err().contains("gone"));
+        assert!(hops(&db, &crypto, "u").unwrap_err().contains("junk"));
+        assert!(hops(&db, &crypto, "v").unwrap().is_empty());
     }
 
     use crate::ssh::StartupAction;
@@ -584,7 +769,7 @@ pub(crate) mod tests {
         host_in(&db, &crypto, "jump", &vault, "none", None, None, serde_json::json!({"address": "j", "username": ""}));
         host_in(&db, &crypto, "t", &vault, "none", None, None, serde_json::json!({"address": "a", "username": "me", "jumpHostId": "jump"}));
         let err = resolve_saved_route(&db, &crypto, "t").err().unwrap();
-        assert!(err.starts_with("Jump host: No username set for this host"), "{err}");
+        assert!(err.starts_with("Jump 1 of 1 (jump): No username set for this host"), "{err}");
     }
 
     #[test]

@@ -1056,11 +1056,11 @@ async fn probe_os_saved(
     known_hosts: Arc<Mutex<KnownHosts>>,
     pending_keys: PendingKeys,
 ) -> Option<String> {
-    if route.bastion.is_none() {
+    if route.jumps.is_empty() {
         return probe_os(app, session_id, &route.target, known_hosts, pending_keys).await;
     }
     let target_handler = SshHandler::new(route.target.host.clone(), route.target.port, session_id.clone(), app.clone(), Arc::clone(&known_hosts), Arc::clone(&pending_keys), true);
-    let bastion = route.bastion.as_ref()?;
+    let bastion = route.jumps.first().map(|j| &j.config)?;
     let bastion_handler = SshHandler::new(bastion.host.clone(), bastion.port, session_id, app, known_hosts, pending_keys, true);
     tokio::time::timeout(std::time::Duration::from_secs(12), async {
         let connection = crate::ssh_route::connect_saved_route(route, target_handler, bastion_handler, None).await.ok()?;
@@ -1241,7 +1241,7 @@ async fn run_connect_session(
         ).with_prompts(&pending_prompts).with_forward_agent(config.forward_agent);
 
         let routed = if let Some(ref route) = route {
-            let bastion_config = route.bastion.as_ref().unwrap_or(&route.target);
+            let bastion_config = route.jumps.first().map(|j| &j.config).unwrap_or(&route.target);
             let bastion_handler = SshHandler::new(bastion_config.host.clone(), bastion_config.port, session_id.clone(), app_handle.clone(), Arc::clone(&known_hosts), Arc::clone(&pending_keys), false).with_prompts(&pending_prompts);
             crate::ssh_route::connect_saved_route(route, handler, bastion_handler, Some((&app_handle, &session_id))).await.map_err(String::from)
         } else {
@@ -1518,9 +1518,9 @@ pub async fn ping_host_saved(
     route.target.detect_os = detect_os;
     let timeout = std::time::Duration::from_millis(2000);
     let start = std::time::Instant::now();
-    if route.bastion.is_some() {
+    if !route.jumps.is_empty() {
         let target_handler = SshHandler::new(config.host.clone(), config.port, "ping".into(), app_handle.clone(), Arc::clone(&state.known_hosts), Arc::clone(&state.pending_keys), true);
-        let bastion_config = route.bastion.as_ref().expect("checked above");
+        let bastion_config = route.jumps.first().map(|j| &j.config).expect("checked above");
         let bastion_handler = SshHandler::new(bastion_config.host.clone(), bastion_config.port, "ping".into(), app_handle.clone(), Arc::clone(&state.known_hosts), Arc::clone(&state.pending_keys), true);
         let connected = tokio::time::timeout(std::time::Duration::from_secs(20), crate::ssh_route::connect_saved_route(&route, target_handler, bastion_handler, None)).await;
         match connected {
