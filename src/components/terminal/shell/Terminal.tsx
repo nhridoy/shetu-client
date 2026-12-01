@@ -377,12 +377,13 @@ export default function Terminal({
                     .getState()
                     .hosts.find((h) => h.id === hostId);
                   try {
-                    if (savedHost) {
+                    // Saved hosts reconnect through Rust's saved route, even from another vault.
+                    if (hostId && !hostId.startsWith("direct_")) {
                       await connectSavedTerminal(
                         {
                           sessionId: paneId,
                           hostId,
-                          detectOs: !savedHost.os,
+                          detectOs: !savedHost?.os,
                           cols: session.xterm.cols,
                           rows: session.xterm.rows,
                         },

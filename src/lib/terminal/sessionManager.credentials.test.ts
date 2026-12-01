@@ -162,3 +162,25 @@ describe("cancelling the username question during auto-reconnect", () => {
     }
   });
 });
+
+describe("a saved host the web store doesn't hold", () => {
+  it("still connects as a saved host, never directly", async () => {
+    // e.g. a tab left open on another vault's host: Rust resolves it (and its proxy) by id.
+    useHostStore.setState({ hosts: [] } as never);
+    const session = getOrCreateSession({
+      paneId: "v1",
+      tabId: "t1",
+      hostId: "h-other-vault",
+      hostName: "db",
+      hostAddress: "10.0.0.9",
+    });
+    attachSession(session, document.body);
+    await vi.waitFor(() => expect(m.connectSaved).toHaveBeenCalledTimes(1));
+    expect(
+      (m.connectSaved.mock.calls as unknown as [{ hostId: string }][])[0][0],
+    ).toMatchObject({
+      hostId: "h-other-vault",
+    });
+    await destroySession("v1");
+  });
+});

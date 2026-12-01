@@ -66,6 +66,19 @@ pub(crate) fn approve_for_test(id: &str, command: &str) {
     APPROVALS.write().unwrap().insert(id.into(), command.into());
 }
 
+/// A host name or username that is safe to put in a shell line unquoted (OpenSSH's rule for
+/// `%h`/`%r`, CVE-2023-51385): no leading `-`, only letters, digits and `._:@[]-`.
+pub(crate) fn safe_word(word: &str) -> bool {
+    !word.is_empty()
+        && !word.starts_with('-')
+        && word
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "._:@[]-".contains(c))
+}
+
+/// How long a command may take to produce its first byte (a browser sign-in) before giving up.
+const FIRST_BYTE_LIMIT: Duration = Duration::from_secs(300);
+
 /// `%h` host, `%p` port, `%r` remote user, `%%` a literal `%`; other `%x` stay as written.
 pub fn substitute(command: &str, host: &str, port: u16, user: &str) -> String {
     let mut out = String::with_capacity(command.len());
@@ -131,6 +144,18 @@ pub async fn open_stream(
         ProxyDial::Command { command } => {
             if !command_approved(&proxy.id, command) {
                 return Err(named("command not approved on this device".into()));
+            }
+            // Approval covers the command, not synced host data pasted into it: refuse anything
+            // a shell could read as more than one plain word.
+            if command.contains("%h") && !safe_word(target_host) {
+                return Err(named(format!(
+                    "the host name \"{target_host}\" can't be used in a command"
+                )));
+            }
+            if command.contains("%r") && !safe_word(remote_user) {
+                return Err(named(format!(
+                    "the username \"{remote_user}\" can't be used in a command"
+                )));
             }
             command_stream(&substitute(command, target_host, target_port, remote_user)).await
         }
@@ -315,10 +340,18 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for WithChild<S> {
 const STDERR_LINES: usize = 5;
 
 async fn command_stream(line: &str) -> Result<ProxyStream, String> {
+    command_stream_limited(line, FIRST_BYTE_LIMIT).await
+}
+
+async fn command_stream_limited(
+    line: &str,
+    first_byte_limit: Duration,
+) -> Result<ProxyStream, String> {
     #[cfg(windows)]
     let mut cmd = {
         let mut c = tokio::process::Command::new("cmd");
-        c.arg("/C").arg(line);
+        // `arg` would escape quotes the C-runtime way, which cmd doesn't understand.
+        c.arg("/C").raw_arg(line);
         // No console window flashing up.
         c.creation_flags(0x0800_0000);
         c
@@ -360,7 +393,11 @@ async fn command_stream(line: &str) -> Result<ProxyStream, String> {
         })
     });
     let mut first = [0u8; 1];
-    match stdout.read(&mut first).await {
+    // Long enough for a browser sign-in; a command that never answers is killed (dropped).
+    let Ok(read) = tokio::time::timeout(first_byte_limit, stdout.read(&mut first)).await else {
+        return Err("the command produced no output in time".into());
+    };
+    match read {
         Ok(1) => {
             let reader = std::io::Cursor::new(first.to_vec()).chain(stdout);
             Ok(Box::new(WithChild {
@@ -695,6 +732,46 @@ pub(crate) mod tests {
             err,
             "Proxy \"corp-cmd\": command not approved on this device"
         );
+    }
+
+    #[tokio::test]
+    async fn host_data_with_shell_characters_is_refused() {
+        let cmd = "nc %h %p -u %r";
+        approve_for_test("c4", cmd);
+        let p = proxy(
+            "c4",
+            "corp-cmd",
+            ProxyDial::Command {
+                command: cmd.into(),
+            },
+        );
+        let err = open_stream(&p, "x$(touch /tmp/pwned)", 22, "me", T)
+            .await
+            .err()
+            .unwrap();
+        assert_eq!(
+            err,
+            "Proxy \"corp-cmd\": the host name \"x$(touch /tmp/pwned)\" can't be used in a command"
+        );
+        let err = open_stream(&p, "db", 22, "-oProxyCommand=x", T)
+            .await
+            .err()
+            .unwrap();
+        assert_eq!(
+            err,
+            "Proxy \"corp-cmd\": the username \"-oProxyCommand=x\" can't be used in a command"
+        );
+        assert!(safe_word("db-1.internal") && safe_word("[fe80::1]") && safe_word("u@corp"));
+        assert!(!safe_word("a b") && !safe_word("a&b") && !safe_word("-x") && !safe_word(""));
+    }
+
+    #[tokio::test]
+    async fn a_silent_command_gives_up() {
+        let err = command_stream_limited("sleep 5", Duration::from_millis(200))
+            .await
+            .err()
+            .unwrap();
+        assert!(err.contains("produced no output"), "{err}");
     }
 
     #[tokio::test]

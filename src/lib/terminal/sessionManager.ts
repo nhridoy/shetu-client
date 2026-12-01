@@ -155,12 +155,14 @@ async function connectViaTauri(session: Session) {
       : undefined;
 
     try {
-      if (savedHost) {
+      // Any saved host goes through Rust's saved route (its proxy too), even when this vault's
+      // host list doesn't hold it; only direct connections open a plain socket.
+      if (params.hostId && !params.hostId.startsWith("direct_")) {
         await connectSavedTerminal(
           {
             sessionId: params.paneId,
             hostId: params.hostId,
-            detectOs: !savedHost.os,
+            detectOs: !savedHost?.os,
             cols,
             rows,
           },

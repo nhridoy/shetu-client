@@ -1409,6 +1409,9 @@ fn decrypt_secret(
     if storage::accounts::is_storage_ciphertext(&header) {
         return Err("storage account records are not readable here".into());
     }
+    if proxies::is_proxy_ciphertext(&header) {
+        return Err("proxy records are not readable here".into());
+    }
     if header.get("v").and_then(serde_json::Value::as_u64) == Some(2) {
         let table = header
             .get("record_type")

@@ -8,6 +8,14 @@ const RECORD: &str = "proxies";
 pub(crate) const KINDS: [&str; 3] = ["socks5", "http", "command"];
 const TEXT_FIELDS: [&str; 5] = ["kind", "host", "username", "password", "command"];
 
+/// A proxy ciphertext (personal or team): the frontend's generic decrypt must refuse it.
+pub fn is_proxy_ciphertext(header: &Value) -> bool {
+    use base64::Engine;
+    let aad = base64::engine::general_purpose::STANDARD_NO_PAD.encode(RECORD);
+    header["record_type"] == RECORD
+        || header["aad"].as_str().map(|a| a.trim_end_matches('=')) == Some(aad.as_str())
+}
+
 /// The port a proxy uses when none is stored.
 pub(crate) fn default_port(kind: &str) -> u16 {
     if kind == "http" {
@@ -341,6 +349,17 @@ mod tests {
         .unwrap()
         .id;
         assert_eq!(view(&db, &crypto, &id).unwrap().port, 8080);
+    }
+
+    #[test]
+    fn proxy_ciphertext_is_recognised() {
+        let (db, crypto, vault) = fixture();
+        let id = socks(&db, &crypto, &vault);
+        let row = db::get_sync_row(&db, Table::Proxies, &id).unwrap().unwrap();
+        let header: Value = serde_json::from_str(&row.data).unwrap();
+        assert!(is_proxy_ciphertext(&header));
+        assert!(is_proxy_ciphertext(&json!({"record_type": "proxies"})));
+        assert!(!is_proxy_ciphertext(&json!({"record_type": "hosts"})));
     }
 
     #[test]
