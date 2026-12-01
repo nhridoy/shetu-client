@@ -143,6 +143,7 @@ export default function HostsPage() {
                   password: panel.host.password,
                   keyId: panel.host.keyId || undefined,
                   jumpChain: panel.host.jumpChain ?? null,
+                  proxy: panel.host.proxy ?? null,
                   keepaliveSecs: panel.host.keepaliveSecs,
                   forwardAgent: panel.host.forwardAgent,
                   env: panel.host.env,

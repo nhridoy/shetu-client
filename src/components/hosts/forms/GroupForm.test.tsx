@@ -28,6 +28,7 @@ vi.mock("@/stores/auth/authStore", () => ({
 import { useHostStore } from "@/stores/hosts/hostStore";
 import { useIdentityStore } from "@/stores/identities/identityStore";
 import { useKeyStore } from "@/stores/keys/keyStore";
+import { useProxyStore } from "@/stores/proxies/proxyStore";
 import { useSettingsStore } from "@/stores/settings/settingsStore";
 import { useUnsavedChanges } from "@/stores/ui/unsavedChangesStore";
 import { useVaultStore } from "@/stores/vault/vaultStore";
@@ -493,5 +494,46 @@ describe("GroupForm jump hosts", () => {
     expect(document.querySelector("[data-route-preview]")?.textContent).toBe(
       "You → bastion → jump2 → hosts in this group",
     );
+  });
+});
+
+describe("GroupForm proxy", () => {
+  const group = { id: "g1", name: "prod" };
+  const pickProxy = (label: string) => {
+    click(document.getElementById("proxyMode") ?? undefined);
+    choose(label);
+  };
+  beforeEach(() => {
+    useProxyStore.setState({
+      proxies: [
+        { id: "p1", name: "corp", vaultId: "v1", sortOrder: 0, createdAt: "1" },
+      ],
+      fetchProxies: vi.fn(async () => {}),
+    });
+  });
+
+  it("Inherit saves null", async () => {
+    const { updateGroup } = await mount(group, { proxy: { id: "p1" } });
+    pickProxy("Inherit from parent");
+    await submit();
+    expect(updateGroup.mock.calls[0][1]).toMatchObject({ proxy: null });
+  });
+
+  it("No proxy saves none", async () => {
+    const { updateGroup } = await mount(group);
+    pickProxy("No proxy");
+    await submit();
+    expect(updateGroup.mock.calls[0][1]).toMatchObject({
+      proxy: { none: true },
+    });
+  });
+
+  it("a saved proxy saves its id", async () => {
+    const { updateGroup } = await mount(group);
+    pickProxy("corp");
+    await submit();
+    expect(updateGroup.mock.calls[0][1]).toMatchObject({
+      proxy: { id: "p1" },
+    });
   });
 });

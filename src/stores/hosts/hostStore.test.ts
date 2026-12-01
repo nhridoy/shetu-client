@@ -251,6 +251,38 @@ describe("hostStore", () => {
     expect(updated).not.toHaveProperty("jumpHostId");
   });
 
+  it("hosts read and write a proxy", async () => {
+    mockGet.mockResolvedValue({
+      id: "h1",
+      vault_id: "v1",
+      name: "h",
+      sort_order: 0,
+      data: "enc",
+    } as never);
+    mockDecrypt.mockResolvedValue({ address: "a", proxy: { none: true } });
+    expect(
+      (await useHostStore.getState().getDecryptedHost("h1"))?.proxy,
+    ).toEqual({ none: true });
+    mockDecrypt.mockResolvedValue({ address: "a" });
+    expect(
+      (await useHostStore.getState().getDecryptedHost("h1"))?.proxy,
+    ).toBeNull();
+    mockUpsert.mockResolvedValue({
+      id: "h1",
+      vault_id: "v1",
+      data: "encrypted",
+      created_at: "1",
+      updated_at: "1",
+      sort_order: 0,
+    } as never);
+    await useHostStore.getState().updateHost("h1", { proxy: { id: "p1" } });
+    expect(
+      JSON.parse(
+        (mockUpsert.mock.calls.at(-1)?.[2] as { plaintext: string }).plaintext,
+      ).proxy,
+    ).toEqual({ id: "p1" });
+  });
+
   it("reads a missing jump chain as inherit and keeps junk visible", async () => {
     mockGet.mockResolvedValue({
       id: "h1",
@@ -794,6 +826,21 @@ describe("hostStore", () => {
     const cols = mockUpsert.mock.calls[0][1] as Record<string, unknown>;
     expect(cols.username).toBeUndefined();
     expect(cols.password).toBeUndefined();
+  });
+
+  it("groups read and write a proxy; junk reads as inherit", async () => {
+    mockGet.mockResolvedValue(groupRow);
+    mockDecrypt.mockResolvedValue({ proxy: { id: "p1" } });
+    expect(
+      (await useHostStore.getState().getDecryptedGroup("g1"))?.proxy,
+    ).toEqual({ id: "p1" });
+    mockDecrypt.mockResolvedValue({ proxy: "p1" });
+    expect(
+      (await useHostStore.getState().getDecryptedGroup("g1"))?.proxy,
+    ).toBeNull();
+    mockDecrypt.mockResolvedValue({});
+    await useHostStore.getState().updateGroup("g1", { proxy: { none: true } });
+    expect(plainOf()).toEqual({ proxy: { none: true } });
   });
 
   it("groups read and write a jump chain", async () => {

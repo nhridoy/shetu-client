@@ -1,9 +1,10 @@
 import { useId, useState } from "react";
 import IdentityList from "@/components/identities/IdentityList";
 import KeyList from "@/components/keys/lists/KeyList";
+import ProxyList from "@/components/proxies/ProxyList";
 import StorageAccountList from "@/components/storage/StorageAccountList";
 
-const TABS = ["Keys", "Identities", "Storage"] as const;
+const TABS = ["Keys", "Identities", "Proxies", "Storage"] as const;
 
 export default function KeysPage() {
   const [tab, setTab] = useState<(typeof TABS)[number]>("Keys");
@@ -46,6 +47,8 @@ export default function KeysPage() {
             <KeyList onNewKeyParam={() => setTab("Keys")} />
           ) : name === "Identities" ? (
             <IdentityList />
+          ) : name === "Proxies" ? (
+            <ProxyList />
           ) : (
             <StorageAccountList />
           )}
