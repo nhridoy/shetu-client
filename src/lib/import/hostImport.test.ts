@@ -5,6 +5,7 @@ import {
   type ImportKey,
   type ImportPreview,
   planImport,
+  proxyNames,
   runImport,
 } from "./hostImport";
 
@@ -65,6 +66,9 @@ function makeDeps(over: Partial<ImportDeps> = {}) {
     importKey,
     createHost,
     newId: () => `id${++n}`,
+    createProxy: vi.fn(async (p: { name: string }) => ({
+      id: `proxy-${p.name}`,
+    })),
     ...over,
   };
   return { deps, createHost, importKey };
@@ -609,5 +613,70 @@ describe("folders, groups and other sources", () => {
       alias: "a",
       message: "Wrong passphrase; imported without a key",
     });
+  });
+});
+
+describe("proxy commands", () => {
+  const cf = "cloudflared access ssh --hostname %h";
+
+  it("proxy_commands_become_saved_proxies", async () => {
+    const { deps, createHost } = makeDeps();
+    const rows = planSshImport(
+      preview([
+        host("a", { proxyCommand: cf }),
+        host("b", { proxyCommand: cf }),
+        host("plain"),
+      ]),
+      [],
+    );
+    await runSshImport(rows, {}, deps);
+    expect(deps.createProxy).toHaveBeenCalledTimes(1);
+    expect(deps.createProxy).toHaveBeenCalledWith({
+      name: "cloudflared",
+      command: cf,
+    });
+    const by = (n: string) =>
+      createHost.mock.calls.map((c) => c[0]).find((c) => c.name === n);
+    expect(by("a")?.proxy).toEqual({ id: "proxy-cloudflared" });
+    expect(by("b")?.proxy).toEqual({ id: "proxy-cloudflared" });
+    expect(by("plain")?.proxy).toBeUndefined();
+  });
+
+  it("proxy_command_none_means_no_proxy", async () => {
+    const { deps, createHost } = makeDeps();
+    const rows = planSshImport(
+      preview([host("a", { proxyCommand: "none" })]),
+      [],
+    );
+    await runSshImport(rows, {}, deps);
+    expect(deps.createProxy).not.toHaveBeenCalled();
+    expect(createHost.mock.calls[0][0].proxy).toEqual({ none: true });
+  });
+
+  it("a proxy that can't be saved leaves the host without one, noted", async () => {
+    const { deps, createHost } = makeDeps({
+      createProxy: vi.fn(async () => null),
+    });
+    const rows = planSshImport(preview([host("a", { proxyCommand: cf })]), []);
+    const summary = await runSshImport(rows, {}, deps);
+    expect(createHost.mock.calls[0][0].proxy).toEqual({ none: true });
+    expect(summary.problems).toContainEqual({
+      alias: "a",
+      message: "Couldn't save proxy cloudflared; imported without a proxy",
+    });
+  });
+
+  it("same_first_word_gets_a_number", () => {
+    const names = proxyNames([
+      "/usr/local/bin/cloudflared access ssh --hostname %h",
+      "cloudflared access tcp --hostname %h",
+      "/usr/local/bin/cloudflared access ssh --hostname %h",
+      '"C:\\Program Files\\nc.exe" %h %p',
+    ]);
+    expect([...names.values()]).toEqual([
+      "cloudflared",
+      "cloudflared 2",
+      "nc.exe",
+    ]);
   });
 });

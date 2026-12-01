@@ -36,6 +36,7 @@ fn session(name: &str, value: &str, folder: &[String], home: &Path, out: &mut Im
         user: field(3).map(String::from),
         key: field(14).map(|k| super::describe_key(Path::new(&key_path(k, home)))),
         jump: None,
+        proxy_command: None,
         folder: folder.to_vec(),
         tags: Vec::new(),
     });

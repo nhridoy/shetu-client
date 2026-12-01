@@ -342,6 +342,17 @@ describe("ImportModal", () => {
     expect(text()).toContain("· via alpha → b");
   });
 
+  it("previews a proxy command", async () => {
+    await mount(
+      pv([
+        host("web", null, {
+          proxyCommand: "cloudflared access ssh --hostname %h",
+        }),
+      ]),
+    );
+    expect(text()).toContain("· proxy cloudflared");
+  });
+
   it("shows the target folder and creates it before the host", async () => {
     await mount(
       pv([host("web", null, { folder: ["Prod", "Web"] })], [], "winscp"),

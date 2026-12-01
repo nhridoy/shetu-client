@@ -149,6 +149,7 @@ pub(crate) struct ParsedHost {
     pub user: Option<String>,
     pub port: u16,
     pub proxy_jump: Option<String>,
+    pub proxy_command: Option<String>,
     pub identity_files: Vec<PathBuf>,
 }
 
@@ -181,6 +182,8 @@ pub(crate) fn parse_hosts(home: &Path) -> Result<(Vec<ParsedHost>, Vec<String>, 
                 .proxy_jump
                 .filter(|j| !(j.len() == 1 && j[0].trim().eq_ignore_ascii_case("none")))
                 .map(|j| j.join(",")),
+            // The parser keeps quoted words (quotes included) as single words.
+            proxy_command: p.unsupported_fields.get("proxycommand").filter(|args| !args.is_empty()).map(|args| args.join(" ")),
             identity_files: p.identity_file.unwrap_or_default(),
         });
     }
@@ -210,6 +213,9 @@ fn pick_key(host: &ParsedHost, home: &Path) -> Option<SshConfigKey> {
 pub(crate) fn to_preview(home: &Path) -> Result<crate::import::ImportPreview, String> {
     use crate::import::{ImportPreview, ImportedHost, Skipped};
     let (parsed, match_files, scoped_files) = parse_hosts(home)?;
+    // OpenSSH uses whichever of ProxyJump and ProxyCommand comes first; we keep the jump chain.
+    let both: Vec<String> =
+        parsed.iter().filter(|h| h.proxy_jump.is_some() && h.proxy_command.is_some()).map(|h| h.alias.clone()).collect();
     let hosts = parsed
         .iter()
         .map(|h| ImportedHost {
@@ -220,6 +226,7 @@ pub(crate) fn to_preview(home: &Path) -> Result<crate::import::ImportPreview, St
             user: h.user.clone(),
             key: pick_key(h, home),
             jump: h.proxy_jump.clone(),
+            proxy_command: h.proxy_command.clone().filter(|_| h.proxy_jump.is_none()),
             folder: Vec::new(),
             tags: Vec::new(),
         })
@@ -232,6 +239,10 @@ pub(crate) fn to_preview(home: &Path) -> Result<crate::import::ImportPreview, St
             scoped_files,
             "Host blocks inside an Include under a Host entry aren't supported and were ignored",
         ))
+        .chain(
+            both.into_iter()
+                .map(|name| Skipped { name, reason: "ProxyCommand not imported: the host uses ProxyJump".into() }),
+        )
         .collect();
     Ok(ImportPreview {
         source: "ssh_config".into(),
@@ -347,6 +358,27 @@ mod tests {
         std::fs::create_dir_all(home.join(".ssh").join("config")).unwrap();
         let err = parse_hosts(&home).err().unwrap();
         assert!(err.starts_with("Couldn't read ~/.ssh/config:"), "{err}");
+    }
+
+    #[test]
+    fn proxy_command_is_read() {
+        let home = temp_home(&[(
+            "config",
+            "Host cf\n  HostName cf.internal\n  ProxyCommand cloudflared access ssh --hostname %h\nHost q\n  ProxyCommand sh -c \"nc %h %p\"\nHost off\n  ProxyCommand none\n",
+        )]);
+        let (hosts, _, _) = parse_hosts(&home).unwrap();
+        assert_eq!(find(&hosts, "cf").proxy_command.as_deref(), Some("cloudflared access ssh --hostname %h"));
+        assert_eq!(find(&hosts, "q").proxy_command.as_deref(), Some("sh -c \"nc %h %p\""));
+        assert_eq!(find(&hosts, "off").proxy_command.as_deref(), Some("none"));
+    }
+
+    #[test]
+    fn proxy_command_with_proxy_jump_is_noted() {
+        let home = temp_home(&[("config", "Host both\n  ProxyJump bastion\n  ProxyCommand nc %h %p\nHost bastion\n")]);
+        let preview = to_preview(&home).unwrap();
+        let both = preview.hosts.iter().find(|h| h.name == "both").unwrap();
+        assert_eq!((both.jump.as_deref(), both.proxy_command.as_deref()), (Some("bastion"), None));
+        assert!(preview.skipped.iter().any(|s| s.name == "both" && s.reason == "ProxyCommand not imported: the host uses ProxyJump"));
     }
 
     #[test]

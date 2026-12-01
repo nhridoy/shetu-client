@@ -36,6 +36,7 @@ fn session(encoded: &str, values: &HashMap<String, String>, out: &mut ImportPrev
         user: get("UserName").map(String::from).or(user_in_host),
         key: get("PublicKeyFile").map(|p| describe_key(Path::new(p))),
         jump: None,
+        proxy_command: None,
         folder: Vec::new(),
         tags: Vec::new(),
     });

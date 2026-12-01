@@ -11,10 +11,12 @@ import {
   type ImportPreview,
   type ImportSummary,
   planImport,
+  proxyNames,
   runImport,
 } from "@/lib/import/hostImport";
 import { useHostStore } from "@/stores/hosts/hostStore";
 import { useKeyStore } from "@/stores/keys/keyStore";
+import { useProxyStore } from "@/stores/proxies/proxyStore";
 import { useVaultStore, VAULT_KIND_TEAM } from "@/stores/vault/vaultStore";
 
 type SourceId =
@@ -171,6 +173,12 @@ export default function ImportModal({
     [preview, hosts, groups, groupId],
   );
   const selected = rows.filter((r) => !r.existing && !unchecked.has(r.id));
+  // The names runImport gives the proxies it saves.
+  const previewProxyNames = proxyNames(
+    rows.flatMap((r) =>
+      r.proxyCommand && r.proxyCommand !== "none" ? [r.proxyCommand] : [],
+    ),
+  );
   const vaultFingerprints = new Set(keys.map((k) => k.fingerprint));
   // Keys already in the vault are reused: no passphrase prompt, not counted.
   const isNewKey = (k: { fingerprint: string | null }) =>
@@ -227,6 +235,16 @@ export default function ImportModal({
           createGroup: (g) => createGroup(g),
           importKey,
           createHost: (h) => createHost(h, { probeOs: false }),
+          createProxy: async ({ name, command }) => {
+            const vaultId = useVaultStore.getState().currentVaultId;
+            if (!vaultId) return null;
+            const id = await useProxyStore.getState().saveProxy({
+              vaultId,
+              name,
+              patch: { kind: "command", command },
+            });
+            return id ? { id } : null;
+          },
           newId: () => crypto.randomUUID(),
         },
       );
@@ -341,6 +359,9 @@ export default function ImportModal({
                   {r.user ? `${r.user}@` : ""}
                   {r.hostname}:{r.port}
                   {r.key && ` · ${r.key.path}`}
+                  {r.proxyCommand &&
+                    r.proxyCommand !== "none" &&
+                    ` · proxy ${previewProxyNames.get(r.proxyCommand)}`}
                   {r.jumpChainAliases &&
                     ` · via ${r.jumpChainAliases
                       .map((a) => rows.find((x) => x.id === a)?.alias ?? a)

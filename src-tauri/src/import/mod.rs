@@ -37,6 +37,8 @@ pub struct ImportedHost {
     pub key: Option<ImportKey>,
     /// Another row's `id`.
     pub jump: Option<String>,
+    /// A local command that carries the connection (ssh_config `ProxyCommand`; `"none"` = off).
+    pub proxy_command: Option<String>,
     /// Folder path from the root, e.g. ["Prod", "Web"].
     pub folder: Vec<String>,
     pub tags: Vec<String>,
@@ -469,6 +471,7 @@ mod tests {
             user: None,
             key: None,
             jump: None,
+            proxy_command: None,
             folder: Vec::new(),
             tags: Vec::new(),
         };

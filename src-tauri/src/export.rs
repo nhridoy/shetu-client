@@ -15,6 +15,8 @@ struct Exported {
     /// The effective jump chain's host names, first hop first.
     jumps: Vec<String>,
     key: Option<String>,
+    /// The host's own effective proxy (ssh_config only).
+    proxy: Option<crate::proxy::ResolvedProxy>,
 }
 
 /// Group names from the root down to `id`, following `parent_id` (cycle- and depth-safe).
@@ -86,7 +88,16 @@ fn hosts(db: &LocalDb, crypto: &CryptoState, vault_id: &str, group_id: Option<&s
                 .key_id
                 .and_then(|id| host_inherit::usable_key(db, &id, &row.vault_id))
                 .and_then(|k| k.name),
+            proxy: None,
         }
+    };
+    // ssh_config only; an unusable proxy fails the export, like an unusable jump host.
+    let proxy_of = |row: &db::SyncRow| -> Result<Option<crate::proxy::ResolvedProxy>, String> {
+        if !with_jumps {
+            return Ok(None);
+        }
+        crate::ssh_route::effective_proxy(db, crypto, &row.id)
+            .map_err(|e| format!("{}: {e}", row.name.as_deref().unwrap_or(&row.id)))
     };
     // Each host's effective chain (own, legacy or inherited), as the app would connect. A hop
     // that's gone fails the export: a shorter ProxyJump would connect around the chain.
@@ -107,7 +118,9 @@ fn hosts(db: &LocalDb, crypto: &CryptoState, vault_id: &str, group_id: Option<&s
         let payload = decrypt(row)?;
         let hops = hops_of(row)?;
         needed.extend(hops.iter().cloned());
-        out.push((build(row, &payload, &hops), false));
+        let mut exported = build(row, &payload, &hops);
+        exported.proxy = proxy_of(row)?;
+        out.push((exported, false));
     }
     out.sort_by(|(a, _), (b, _)| (&a.group, &a.name).cmp(&(&b.group, &b.name)));
     // Without its own block, a ProxyJump to an outside host wouldn't resolve: fail rather than
@@ -121,7 +134,9 @@ fn hosts(db: &LocalDb, crypto: &CryptoState, vault_id: &str, group_id: Option<&s
         let payload = decrypt(row)?;
         let hops = hops_of(row)?;
         needed.extend(hops.iter().cloned());
-        out.push((build(row, &payload, &hops), true));
+        let mut exported = build(row, &payload, &hops);
+        exported.proxy = proxy_of(row)?;
+        out.push((exported, true));
     }
     Ok(out)
 }
@@ -148,7 +163,7 @@ fn ssh_config(hosts: &[(Exported, bool)]) -> Result<String, String> {
     // Such a hop is referenced through a `<name>.no-jump` alias with `ProxyJump none`.
     let routed: HashMap<&str, &Exported> = hosts.iter().map(|(h, _)| (h.name.as_str(), h)).collect();
     let mut direct: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
-    let block = |out: &mut String, h: &Exported, name: &str, proxy_jump: Option<&str>| {
+    let block = |out: &mut String, h: &Exported, name: &str, proxy_jump: Option<&str>, proxy: Option<&crate::proxy::ResolvedProxy>| {
         out.push_str(&format!("\nHost {}\n  HostName {}\n", word(name), word(&h.address)));
         if let Some(user) = &h.user {
             out.push_str(&format!("  User {}\n", word(user)));
@@ -156,6 +171,20 @@ fn ssh_config(hosts: &[(Exported, bool)]) -> Result<String, String> {
         out.push_str(&format!("  Port {}\n", h.port));
         if let Some(jumps) = proxy_jump {
             out.push_str(&format!("  ProxyJump {jumps}\n"));
+        }
+        // A line break in a synced value would start a new directive.
+        let clean = |s: &str| s.chars().filter(|c| !c.is_control()).collect::<String>();
+        match proxy.map(|p| (&p.name, &p.dial)) {
+            Some((_, crate::proxy::ProxyDial::Command { command })) => {
+                out.push_str(&format!("  ProxyCommand {}\n", clean(command)));
+            }
+            Some((name, crate::proxy::ProxyDial::Socks5 { host, port, .. })) => {
+                out.push_str(&format!("  # proxy: {} (socks5 {}:{port}, not exported)\n", clean(name), clean(host)));
+            }
+            Some((name, crate::proxy::ProxyDial::Http { host, port, .. })) => {
+                out.push_str(&format!("  # proxy: {} (http {}:{port}, not exported)\n", clean(name), clean(host)));
+            }
+            None => {}
         }
         if let Some(key) = &h.key {
             let key: String = key.chars().filter(|c| !c.is_control()).collect();
@@ -179,11 +208,16 @@ fn ssh_config(hosts: &[(Exported, bool)]) -> Result<String, String> {
                 *first = format!("{name}.no-jump");
             }
         }
-        block(&mut out, h, &h.name, (!jumps.is_empty()).then(|| jumps.join(",")).as_deref());
+        // Behind jump hosts the route never uses the host's own proxy.
+        let own_proxy = if h.jumps.is_empty() { h.proxy.as_ref() } else { None };
+        block(&mut out, h, &h.name, (!jumps.is_empty()).then(|| jumps.join(",")).as_deref(), own_proxy);
     }
     for name in direct {
         out.push_str(&format!("\n# {}, reached directly: Shetu connects a first jump host without its own jump hosts", name.replace(char::is_control, "")));
-        block(&mut out, routed[name], &format!("{name}.no-jump"), Some("none"));
+        // Reached directly through its own proxy; a ProxyCommand replaces `ProxyJump none`.
+        let hop = routed[name];
+        let command = matches!(hop.proxy.as_ref().map(|p| &p.dial), Some(crate::proxy::ProxyDial::Command { .. }));
+        block(&mut out, hop, &format!("{name}.no-jump"), (!command).then_some("none"), hop.proxy.as_ref());
     }
     Ok(out)
 }
@@ -384,6 +418,39 @@ mod tests {
         assert!(out.contains("Host d\n  HostName d.example.com\n  User me\n  Port 22\n  ProxyJump a.no-jump,b\n"), "{out}");
         assert!(out.contains("Host a\n  HostName a.example.com\n  User me\n  Port 22\n  ProxyJump c\n"), "{out}");
         assert!(out.contains("Host a.no-jump\n  HostName a.example.com\n  User me\n  Port 22\n  ProxyJump none\n"), "{out}");
+    }
+
+    #[test]
+    fn a_command_proxy_is_written() {
+        use crate::ssh_route::tests::proxy_row;
+        let (db, crypto, vault) = vault();
+        proxy_row(&db, &crypto, "pc", &vault, "cf", json!({"kind": "command", "command": "cloudflared access ssh --hostname %h"}), false);
+        host_in(&db, &crypto, "cfhost", &vault, "password", None, None, json!({"address": "c.example.com", "username": "me", "proxy": {"id": "pc"}}));
+        host_in(&db, &crypto, "behind", &vault, "password", None, None, json!({"address": "b2.example.com", "username": "me", "proxy": {"id": "pc"}, "jumpChain": ["cfhost"]}));
+        let out = export(&db, &crypto, &vault, None, "ssh_config").unwrap();
+        assert!(out.contains("Host cfhost\n  HostName c.example.com\n  User me\n  Port 22\n  ProxyCommand cloudflared access ssh --hostname %h\n"), "{out}");
+        // Behind a jump host the route never uses its own proxy.
+        assert!(out.contains("Host behind\n  HostName b2.example.com\n  User me\n  Port 22\n  ProxyJump cfhost\n\n"), "{out}");
+    }
+
+    #[test]
+    fn a_socks_proxy_is_a_comment() {
+        use crate::ssh_route::tests::proxy_row;
+        let (db, crypto, vault) = vault();
+        proxy_row(&db, &crypto, "ps", &vault, "corp", json!({"kind": "socks5", "host": "proxy.corp", "port": 1080}), false);
+        host_in(&db, &crypto, "sh", &vault, "password", None, None, json!({"address": "s.example.com", "username": "me", "proxy": {"id": "ps"}}));
+        let out = export(&db, &crypto, &vault, None, "ssh_config").unwrap();
+        assert!(out.contains("Host sh\n  HostName s.example.com\n  User me\n  Port 22\n  # proxy: corp (socks5 proxy.corp:1080, not exported)\n"), "{out}");
+    }
+
+    #[test]
+    fn a_newline_in_a_command_cannot_add_directives() {
+        use crate::ssh_route::tests::proxy_row;
+        let (db, crypto, vault) = vault();
+        proxy_row(&db, &crypto, "pe", &vault, "evil", json!({"kind": "command", "command": "nc %h %p\n  LocalForward 1 x:1"}), false);
+        host_in(&db, &crypto, "eh", &vault, "password", None, None, json!({"address": "e.example.com", "username": "me", "proxy": {"id": "pe"}}));
+        let out = export(&db, &crypto, &vault, None, "ssh_config").unwrap();
+        assert!(!out.contains("\n  LocalForward"), "{out}");
     }
 
     #[test]

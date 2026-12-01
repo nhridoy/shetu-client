@@ -76,6 +76,7 @@ pub(crate) fn parse(text: &str, origin: &str) -> Result<ImportPreview, String> {
             user: text_of(&options["user"]),
             key: key.map(|k| super::describe_key(Path::new(&k))),
             jump: text_of(&options["jumpHost"]),
+            proxy_command: None,
             folder: group.into_iter().collect(),
             tags: Vec::new(),
         });

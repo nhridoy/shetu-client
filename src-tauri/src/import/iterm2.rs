@@ -119,6 +119,7 @@ pub(crate) fn parse_profiles(profiles: &[serde_json::Value], origin: &str) -> Im
                 super::describe_key(Path::new(&path))
             }),
             jump: t.jump,
+            proxy_command: None,
             folder: Vec::new(),
             tags: profile["Tags"]
                 .as_array()

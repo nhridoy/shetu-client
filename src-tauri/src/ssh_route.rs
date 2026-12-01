@@ -1246,7 +1246,7 @@ pub(crate) mod tests {
         assert!(none.get("jumpChain").is_none());
     }
 
-    fn proxy_row(db: &db::LocalDb, crypto: &CryptoState, id: &str, vault: &str, name: &str, payload: serde_json::Value, deleted: bool) {
+    pub(crate) fn proxy_row(db: &db::LocalDb, crypto: &CryptoState, id: &str, vault: &str, name: &str, payload: serde_json::Value, deleted: bool) {
         let data = crypto::encrypt_secret(&payload.to_string(), "proxies", &crypto.session.lock().unwrap()).unwrap();
         db.conn.lock().unwrap().execute(
             "INSERT INTO proxies (id, vault_id, name, data, created_at, updated_at, deleted_at) VALUES (?1, ?2, ?3, ?4, '2026-10-02T00:00:00Z', '2026-10-02T00:00:00Z', ?5)",

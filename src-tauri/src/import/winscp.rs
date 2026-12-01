@@ -45,6 +45,7 @@ fn site(encoded: &str, values: &HashMap<String, String>, out: &mut ImportPreview
         user: get("UserName"),
         key: get("PublicKeyFile").map(|p| describe_key(Path::new(&p))),
         jump: None,
+        proxy_command: None,
         folder: parts,
         tags: Vec::new(),
     });
