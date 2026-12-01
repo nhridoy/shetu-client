@@ -9,6 +9,7 @@ export type TableName =
   | "snippets"
   | "identities"
   | "storage_accounts"
+  | "proxies"
   | "workspaces"
   | "presets"
   | "port_forwards";

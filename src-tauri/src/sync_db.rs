@@ -52,6 +52,7 @@ fn expected_fields(table: Table) -> &'static [&'static str] {
         Table::Snippets => &["description", "tags"],
         Table::Identities
         | Table::StorageAccounts
+        | Table::Proxies
         | Table::Workspaces
         | Table::Presets
         | Table::SessionHistory
@@ -671,6 +672,7 @@ pub fn apply_pull_page_with_rotation(
             Table::Snippets,
             Table::Identities,
             Table::StorageAccounts,
+            Table::Proxies,
             Table::Workspaces,
             Table::Presets,
             Table::SessionHistory,

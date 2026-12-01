@@ -91,7 +91,7 @@ pub(crate) struct IdentityLogin {
     pub totp_secret: Option<String>,
 }
 
-fn decrypt_payload(db: &LocalDb, crypto: &CryptoState, row: &db::SyncRow, record_type: &str) -> Option<Value> {
+pub(crate) fn decrypt_payload(db: &LocalDb, crypto: &CryptoState, row: &db::SyncRow, record_type: &str) -> Option<Value> {
     let session = crypto.session.lock().ok()?;
     let plain = crate::team_keys::decrypt_row_secret(db, &session, &row.data, record_type, &row.vault_id).ok()?;
     serde_json::from_str(&plain).ok()

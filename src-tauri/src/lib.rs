@@ -10,6 +10,7 @@ mod live;
 mod local_list;
 mod export;
 mod identities;
+mod proxies;
 mod storage;
 mod import;
 mod http;
@@ -1902,6 +1903,9 @@ pub fn run() {
             identities::identity_view,
             identities::identity_save,
             storage::accounts::storage_account_view,
+            proxies::proxy_view,
+            proxies::proxy_save,
+            proxies::proxy_usage,
             storage::accounts::storage_account_save,
             storage::accounts::storage_test,
             storage::sessions::storage_connect,

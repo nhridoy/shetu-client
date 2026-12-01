@@ -33,6 +33,7 @@ pub fn wipe_all(db: &LocalDb) -> Result<(), String> {
         "snippets",
         "identities",
         "storage_accounts",
+        "proxies",
         "workspaces",
         "presets",
         "session_history",
@@ -1560,6 +1561,22 @@ pub fn open(path: &str) -> Result<LocalDb, String> {
         );
         CREATE INDEX IF NOT EXISTS idx_storage_accounts_vault ON storage_accounts(vault_id, sort_order);
 
+        CREATE TABLE IF NOT EXISTS proxies (
+            id TEXT PRIMARY KEY,
+            revision INTEGER NOT NULL DEFAULT 1,
+            vault_id TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            deleted_at TEXT,
+            edited_at TEXT NOT NULL DEFAULT '',
+            device_id TEXT NOT NULL DEFAULT '',
+            operation_id TEXT NOT NULL DEFAULT '',
+            name TEXT NOT NULL,
+            sort_order INTEGER NOT NULL DEFAULT 0,
+            data TEXT NOT NULL DEFAULT '{}'
+        );
+        CREATE INDEX IF NOT EXISTS idx_proxies_vault ON proxies(vault_id, sort_order);
+
         CREATE TABLE IF NOT EXISTS workspaces (
             id TEXT PRIMARY KEY,
             revision INTEGER NOT NULL DEFAULT 1,
@@ -1770,6 +1787,7 @@ fn migrate_sync_schema(conn: &Connection) -> Result<(), String> {
         "snippets",
         "identities",
         "storage_accounts",
+        "proxies",
         "workspaces",
         "presets",
         "session_history",
@@ -1934,6 +1952,7 @@ fn table_cols(table: Table) -> &'static str {
         Table::Snippets   => "name, description, tags, sort_order, data",
         Table::Identities => "name, sort_order, data",
         Table::StorageAccounts => "name, sort_order, data",
+        Table::Proxies => "name, sort_order, data",
         Table::Workspaces => "name, sort_order, data",
         Table::Presets    => "name, sort_order, data",
         Table::SessionHistory | Table::SessionOutputChunks | Table::SessionPreferences => "name, sort_order, data",
@@ -1982,6 +2001,7 @@ fn migrate_timestamps(conn: &Connection) -> Result<(), String> {
         ("snippets", &["created_at", "updated_at", "deleted_at"]),
         ("identities", &["created_at", "updated_at", "deleted_at"]),
         ("storage_accounts", &["created_at", "updated_at", "deleted_at"]),
+        ("proxies", &["created_at", "updated_at", "deleted_at"]),
         ("workspaces", &["created_at", "updated_at", "deleted_at"]),
         ("presets", &["created_at", "updated_at", "deleted_at"]),
         (
@@ -2162,6 +2182,7 @@ impl Table {
             "snippets" => Ok(Table::Snippets),
             "identities" => Ok(Table::Identities),
             "storage_accounts" => Ok(Table::StorageAccounts),
+            "proxies" => Ok(Table::Proxies),
             "workspaces" => Ok(Table::Workspaces),
             "presets" => Ok(Table::Presets),
             "session_history" => Ok(Table::SessionHistory),
@@ -2180,6 +2201,7 @@ impl Table {
             Table::Snippets => "snippets",
             Table::Identities => "identities",
             Table::StorageAccounts => "storage_accounts",
+            Table::Proxies => "proxies",
             Table::Workspaces => "workspaces",
             Table::Presets => "presets",
             Table::SessionHistory => "session_history",
@@ -2461,6 +2483,7 @@ pub fn tombstone_vault_with_descendants(
         Table::Snippets,
         Table::Identities,
         Table::StorageAccounts,
+        Table::Proxies,
         Table::Workspaces,
         Table::Presets,
         Table::SessionHistory,
@@ -2651,6 +2674,7 @@ pub enum Table {
     Snippets,
     Identities,
     StorageAccounts,
+    Proxies,
     Workspaces,
     Presets,
     SessionHistory,
@@ -3116,6 +3140,7 @@ mod tests {
             "snippets",
             "identities",
             "storage_accounts",
+            "proxies",
             "workspaces",
             "presets",
             "session_history",
@@ -3223,9 +3248,13 @@ mod tests {
         conn.execute(
             "INSERT INTO storage_accounts (id, vault_id, created_at, updated_at, name) VALUES ('s1', 'v1', 1, 1, 'backups')", [],
         ).unwrap();
+        conn.execute(
+            "INSERT INTO proxies (id, vault_id, created_at, updated_at, name) VALUES ('p1', 'v1', 1, 1, 'corp')", [],
+        ).unwrap();
         drop(conn);
         wipe_all(&db).unwrap();
         let conn = db.conn.lock().unwrap();
+        assert_eq!(conn.query_row("SELECT COUNT(*) FROM proxies", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
         assert_eq!(
             conn.query_row("SELECT COUNT(*) FROM identities", [], |r| r.get::<_, i64>(0))
                 .unwrap(),
@@ -3584,6 +3613,8 @@ mod tests {
             Table::StorageAccounts
         );
         assert_eq!(Table::StorageAccounts.as_str(), "storage_accounts");
+        assert_eq!(Table::parse("proxies").unwrap(), Table::Proxies);
+        assert_eq!(Table::Proxies.as_str(), "proxies");
         assert_eq!(outbox_pending(&db).unwrap().len(), 4);
 
         outbox_remove(&db, Table::Snippets, "s1").unwrap();
