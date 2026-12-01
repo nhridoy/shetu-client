@@ -11,6 +11,7 @@ mod local_list;
 mod export;
 mod identities;
 mod proxies;
+mod proxy;
 mod storage;
 mod import;
 mod http;
@@ -2010,6 +2011,7 @@ pub fn run() {
             ssh::answer_auth_prompt,
             ssh::set_trust_new_hosts,
             ssh_options::set_ssh_defaults,
+            proxy::set_proxy_command_approvals,
             ssh::ping_host_saved,
             sftp::sftp_connect,
             sftp::sftp_connect_saved,
