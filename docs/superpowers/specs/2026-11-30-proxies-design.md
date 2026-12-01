@@ -1,6 +1,6 @@
 # Proxies for SSH connections — design
 
-Date: 2026-11-30 · Status: draft · Gap doc row: "HTTP/SOCKS proxy + ProxyCommand" (connections
+Date: 2026-11-30 · Status: approved · Gap doc row: "HTTP/SOCKS proxy + ProxyCommand" (connections
 phase, item 2)
 
 ## Why
