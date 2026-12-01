@@ -15,6 +15,7 @@ vi.mock("@/lib/storage/certTrust", async (orig) => ({
   requestCertTrust: vi.fn(async () => true),
 }));
 vi.mock("@/lib/terminal/agentForwarding", () => ({
+  confirmProxyCommand: async () => {},
   resolveUsernameOrAsk: mocks.resolveUsernameOrAsk,
   ConnectCancelled: mocks.ConnectCancelled,
 }));

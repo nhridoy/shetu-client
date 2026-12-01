@@ -36,6 +36,7 @@ import {
   savePendingCredentials,
   useUsernameAsks,
 } from "./pendingCredentials";
+import { answerProxyCommand, useProxyCommandAsks } from "./proxyCommand";
 
 const args = {
   sessionId: "p1",
@@ -60,6 +61,11 @@ function hostWith(forwardAgent: boolean | null) {
 }
 
 const asked = () => useAgentForwardAsks.getState().queue;
+// Each connect also asks Rust for the host's proxy; count only the connects.
+const connects = () =>
+  (mocks.invoke.mock.calls as unknown as [string][]).filter(
+    ([cmd]) => cmd === "connect_saved",
+  );
 const nextAsk = () => vi.waitFor(() => expect(asked()).toHaveLength(1));
 const decisions = () =>
   useSettingsStore.getState().settings.agentForwardingDecisions;
@@ -75,6 +81,24 @@ beforeEach(() => {
 });
 
 describe("connectSavedTerminal", () => {
+  it("a refused proxy command never connects", async () => {
+    hostWith(false);
+    mocks.invoke.mockImplementation((async (cmd: string) =>
+      cmd === "effective_proxy_for_host"
+        ? { id: "p1", name: "cf", kind: "command", command: "cloudflared" }
+        : undefined) as never);
+    const connecting = connectSavedTerminal(args);
+    await vi.waitFor(() =>
+      expect(useProxyCommandAsks.getState().queue).toHaveLength(1),
+    );
+    answerProxyCommand(false);
+    await expect(connecting).rejects.toBeInstanceOf(ConnectCancelled);
+    expect(mocks.invoke).not.toHaveBeenCalledWith(
+      "connect_saved",
+      expect.anything(),
+    );
+  });
+
   it("asks once, then remembers Allow", async () => {
     hostWith(true);
     const first = connectSavedTerminal(args);
@@ -106,7 +130,7 @@ describe("connectSavedTerminal", () => {
 
     await connectSavedTerminal(args);
     expect(asked()).toHaveLength(0);
-    expect(mocks.invoke).toHaveBeenCalledTimes(2);
+    expect(connects()).toHaveLength(2);
     expect(mocks.invoke).toHaveBeenLastCalledWith("connect_saved", {
       ...args,
       allowAgentForwarding: false,
@@ -134,7 +158,7 @@ describe("connectSavedTerminal", () => {
     answerAgentForwarding(true);
     await both;
     expect(asked()).toHaveLength(0);
-    expect(mocks.invoke).toHaveBeenCalledTimes(2);
+    expect(connects()).toHaveLength(2);
   });
 
   it("does not connect a pane closed while the question was open", async () => {

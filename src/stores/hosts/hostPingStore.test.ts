@@ -70,4 +70,15 @@ describe("hostPingStore", () => {
     await useHostPingStore.getState().ping("h1");
     expect(useHostPingStore.getState().pings.h1.status).toBe("unreachable");
   });
+
+  it("a host behind a command proxy is not checked", async () => {
+    mockInvoke.mockResolvedValue({
+      reachable: false,
+      latency_ms: null,
+      os: null,
+      not_checked: true,
+    });
+    await useHostPingStore.getState().ping("h1");
+    expect(useHostPingStore.getState().pings.h1.status).toBe("not_checked");
+  });
 });

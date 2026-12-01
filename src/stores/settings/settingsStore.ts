@@ -22,6 +22,8 @@ export interface AppSettings {
   sshAgentPath: string;
   /** Host id → whether this device allows agent forwarding to it. Device-local, never synced. */
   agentForwardingDecisions: Record<string, boolean>;
+  /** Proxy id → the exact command this device approved for it. Device-local, never synced. */
+  proxyCommandApprovals: Record<string, string>;
   /** App lock after this many idle minutes; 0 = off. One of LOCK_IDLE_MINUTES. */
   lockAfterIdleMinutes: number;
   /** App lock when the computer sleeps or the OS screen locks. */
@@ -47,6 +49,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   sshTerminalType: "xterm-256color",
   sshAgentPath: "",
   agentForwardingDecisions: {},
+  proxyCommandApprovals: {},
   lockAfterIdleMinutes: 0,
   lockOnSystemLock: true,
   openWithApps: {},
@@ -68,6 +71,10 @@ function pushSshDefaults(s: AppSettings) {
     term: s.sshTerminalType,
     agentPath: s.sshAgentPath,
   }).catch(() => {});
+}
+
+function pushProxyCommandApprovals(approvals: Record<string, string>) {
+  void invoke("set_proxy_command_approvals", { approvals }).catch(() => {});
 }
 
 function mergeSettings(saved: Partial<AppSettings> | null): AppSettings {
@@ -104,6 +111,13 @@ function mergeSettings(saved: Partial<AppSettings> | null): AppSettings {
           Object.entries(decisions).filter(([, v]) => typeof v === "boolean"),
         )
       : {};
+  const approvals: unknown = merged.proxyCommandApprovals;
+  merged.proxyCommandApprovals =
+    approvals && typeof approvals === "object" && !Array.isArray(approvals)
+      ? Object.fromEntries(
+          Object.entries(approvals).filter(([, v]) => typeof v === "string"),
+        )
+      : {};
   const apps: unknown = merged.openWithApps;
   merged.openWithApps =
     apps && typeof apps === "object" && !Array.isArray(apps)
@@ -116,7 +130,11 @@ function mergeSettings(saved: Partial<AppSettings> | null): AppSettings {
 
 function parseValue(key: string, value: unknown): unknown {
   if (value === null || value === undefined) return null;
-  if (key === "agentForwardingDecisions" || key === "openWithApps")
+  if (
+    key === "agentForwardingDecisions" ||
+    key === "proxyCommandApprovals" ||
+    key === "openWithApps"
+  )
     return value; // validated in mergeSettings
   if (
     key === "fontSize" ||
@@ -186,6 +204,7 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
     markLoaded();
     pushTrustNewHosts(settings.trustNewHosts);
     pushSshDefaults(settings);
+    pushProxyCommandApprovals(settings.proxyCommandApprovals);
   },
 
   updateSetting: async (key, value) => {
@@ -193,6 +212,8 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
     set({ settings: next });
     if (key.startsWith("ssh")) pushSshDefaults(next);
     if (key === "trustNewHosts") pushTrustNewHosts(value as boolean);
+    if (key === "proxyCommandApprovals")
+      pushProxyCommandApprovals(value as Record<string, string>);
     try {
       const store = await load(STORE_KEY, { autoSave: false });
       await store.set(key, value);

@@ -3,6 +3,7 @@ import { listen } from "@tauri-apps/api/event";
 import { create } from "zustand";
 import { getDeviceId } from "@/lib/common/device";
 import type { PortForwardFormSchema } from "@/lib/schema/portforwarding/portForwardFormSchema";
+import { confirmProxyCommand } from "@/lib/terminal/agentForwarding";
 import { useHostStore } from "@/stores/hosts/hostStore";
 
 export type ForwardMode = "local" | "remote" | "dynamic";
@@ -231,6 +232,8 @@ export const usePortForwardingStore = create<PortForwardingState>(
     startForward: async (id, ownerPaneId) => {
       set((state) => ({ busyIds: [...state.busyIds, id] }));
       try {
+        const hostId = get().forwards.find((f) => f.id === id)?.hostId;
+        if (hostId) await confirmProxyCommand(hostId);
         const forward = toForward(
           await invoke<ForwardView>("start_port_forward", {
             id,

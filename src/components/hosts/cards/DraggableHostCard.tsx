@@ -118,6 +118,12 @@ export function DraggableHostCard({
               <span className="text-red-400">Unreachable</span>
             </>
           )}
+          {pingState?.status === "not_checked" && (
+            <>
+              <span className="w-1.5 h-1.5 rounded-full bg-dark-500 shrink-0" />
+              <span className="text-dark-400">Not checked · proxy command</span>
+            </>
+          )}
         </p>
 
         {host.tags.length > 0 && (

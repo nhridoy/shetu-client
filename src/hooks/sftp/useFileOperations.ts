@@ -20,6 +20,7 @@ import {
 import { parseCertError, requestCertTrust } from "@/lib/storage/certTrust";
 import {
   ConnectCancelled,
+  confirmProxyCommand,
   resolveUsernameOrAsk,
 } from "@/lib/terminal/agentForwarding";
 import {
@@ -149,6 +150,7 @@ export function useFileOperations({
               },
             });
           } else {
+            await confirmProxyCommand(hostId);
             await invoke("sftp_connect_saved", {
               sessionId: paneId,
               hostId,

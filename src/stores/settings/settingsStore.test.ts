@@ -176,3 +176,27 @@ describe("agent forwarding decisions", () => {
     expect(useSettingsStore.getState().settings.lockAfterIdleMinutes).toBe(15);
   });
 });
+
+describe("proxy command approvals", () => {
+  it("defaults to none and pushes the saved ones to Rust on init", async () => {
+    mocks.entries = [
+      ["proxyCommandApprovals", { p1: "cloudflared access ssh", junk: 5 }],
+    ];
+    await useSettingsStore.getState().initSettings();
+    expect(useSettingsStore.getState().settings.proxyCommandApprovals).toEqual({
+      p1: "cloudflared access ssh",
+    });
+    expect(mocks.invoke).toHaveBeenCalledWith("set_proxy_command_approvals", {
+      approvals: { p1: "cloudflared access ssh" },
+    });
+  });
+
+  it("pushes changes to Rust", async () => {
+    await useSettingsStore
+      .getState()
+      .updateSetting("proxyCommandApprovals", { p2: "ssh -W %h:%p jump" });
+    expect(mocks.invoke).toHaveBeenCalledWith("set_proxy_command_approvals", {
+      approvals: { p2: "ssh -W %h:%p jump" },
+    });
+  });
+});

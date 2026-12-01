@@ -9,6 +9,7 @@ import UnlockDialog from "@/components/auth/UnlockDialog";
 import AgentForwardDialog from "@/components/connection/AgentForwardDialog";
 import AuthPromptDialog from "@/components/connection/AuthPromptDialog";
 import HostKeyDialog from "@/components/connection/HostKeyDialog";
+import ProxyCommandDialog from "@/components/connection/ProxyCommandDialog";
 import UsernamePromptDialog from "@/components/connection/UsernamePromptDialog";
 import Layout from "@/components/layout/shell/Layout";
 import TitleBar from "@/components/layout/shell/TitleBar";
@@ -127,6 +128,7 @@ function App() {
       <CertTrustDialog />
       <AuthPromptDialog />
       <AgentForwardDialog />
+      <ProxyCommandDialog />
       <UsernamePromptDialog />
       <SnippetVariablesDialog />
       {/* Last, so it sits above every dialog. */}
