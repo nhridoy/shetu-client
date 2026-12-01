@@ -2012,6 +2012,7 @@ pub fn run() {
             ssh::set_trust_new_hosts,
             ssh_options::set_ssh_defaults,
             proxy::set_proxy_command_approvals,
+            ssh_route::effective_proxy_for_host,
             ssh::ping_host_saved,
             sftp::sftp_connect,
             sftp::sftp_connect_saved,

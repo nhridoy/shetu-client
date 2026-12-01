@@ -393,7 +393,7 @@ async fn command_stream(line: &str) -> Result<ProxyStream, String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::sync::{Arc, Mutex};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -430,7 +430,7 @@ mod tests {
     }
 
     /// A one-shot SOCKS5 server: optional user/pass, records the requested domain, then relays to `target`.
-    async fn socks_server(
+    pub(crate) async fn socks_server(
         auth: Option<(&'static str, &'static str)>,
         reply: u8,
         target: u16,

@@ -558,6 +558,9 @@ pub struct SshConfig {
     /// From an identity; answers one code prompt per login. Never deserialized from the frontend.
     #[serde(skip)]
     pub totp: Option<crate::totp::TotpParams>,
+    /// Set on a route's first hop only, from the saved host. Never deserialized from the frontend.
+    #[serde(skip)]
+    pub proxy: Option<crate::proxy::ResolvedProxy>,
 }
 
 #[derive(serde::Serialize)]
@@ -565,6 +568,8 @@ pub struct PingResult {
     pub reachable: bool,
     pub latency_ms: Option<u64>,
     pub os: Option<String>,
+    /// The host is reached through a command proxy, which background checks never run.
+    pub not_checked: bool,
 }
 
 pub enum SessionCmd {
@@ -721,7 +726,7 @@ fn connect_failure_events(error: &str) -> Vec<(&'static str, String)> {
 fn ping_failure(error: crate::ssh_route::RouteError) -> Result<PingResult, String> {
     match error.hop {
         _ if !is_host_key_rejection(&error.message) => Err(error.message),
-        crate::ssh_route::RouteHop::Target => Ok(PingResult { reachable: true, latency_ms: None, os: None }),
+        crate::ssh_route::RouteHop::Target => Ok(PingResult { reachable: true, latency_ms: None, os: None, not_checked: false }),
         hop @ crate::ssh_route::RouteHop::Jump { .. } => Err(format!("{}: host key not trusted", hop.label().unwrap_or_default())),
     }
 }
@@ -971,17 +976,22 @@ pub(crate) async fn connect_authenticated(
     if let Some((app, sid)) = progress {
         emit_progress(app, sid, "resolving");
     }
+    let timeout = crate::ssh_options::connect_timeout(&crate::ssh_options::defaults());
+    if let Some(proxy) = &config.proxy {
+        if let Some((app, sid)) = progress {
+            emit_progress(app, sid, "connecting");
+        }
+        let stream = crate::proxy::open_stream(proxy, &config.host, config.port, &config.username, timeout).await?;
+        return authenticate_over_stream(handler, config, stream, progress).await;
+    }
     let addr = resolve_addr(&config.host, config.port).await?;
     if let Some((app, sid)) = progress {
         emit_progress(app, sid, "connecting");
     }
-    let socket = tokio::time::timeout(
-        crate::ssh_options::connect_timeout(&crate::ssh_options::defaults()),
-        tokio::net::TcpStream::connect(addr),
-    )
-    .await
-    .map_err(|_| format!("connection timeout to {}:{}", config.host, config.port))?
-    .map_err(|e| format!("connect {}:{}: {e}", config.host, config.port))?;
+    let socket = tokio::time::timeout(timeout, tokio::net::TcpStream::connect(addr))
+        .await
+        .map_err(|_| format!("connection timeout to {}:{}", config.host, config.port))?
+        .map_err(|e| format!("connect {}:{}: {e}", config.host, config.port))?;
     authenticate_over_stream(handler, config, socket, progress).await
 }
 
@@ -1029,6 +1039,9 @@ async fn probe_os(
     known_hosts: Arc<Mutex<KnownHosts>>,
     pending_keys: PendingKeys,
 ) -> Option<String> {
+    if crate::ssh_route::runs_a_command(config.proxy.as_ref()) {
+        return None;
+    }
     let handler = SshHandler::new(
         config.host.clone(),
         config.port,
@@ -1074,6 +1087,10 @@ async fn probe_os_saved(
     known_hosts: Arc<Mutex<KnownHosts>>,
     pending_keys: PendingKeys,
 ) -> Option<String> {
+    // A command proxy may open a browser sign-in; OS detection never starts one.
+    if crate::ssh_route::runs_a_command(crate::ssh_route::first_hop_proxy(route)) {
+        return None;
+    }
     if route.jumps.is_empty() {
         return probe_os(app, session_id, &route.target, known_hosts, pending_keys).await;
     }
@@ -1534,6 +1551,10 @@ pub async fn ping_host_saved(
     route.target.detect_os = detect_os;
     let timeout = std::time::Duration::from_millis(2000);
     let start = std::time::Instant::now();
+    // A command proxy may open a browser sign-in; background checks never start one.
+    if crate::ssh_route::runs_a_command(crate::ssh_route::first_hop_proxy(&route)) {
+        return Ok(PingResult { reachable: false, latency_ms: None, os: None, not_checked: true });
+    }
     if !route.jumps.is_empty() {
         let target_handler = SshHandler::new(config.host.clone(), config.port, "ping".into(), app_handle.clone(), Arc::clone(&state.known_hosts), Arc::clone(&state.pending_keys), true);
         let jump_handler = |hop: &SshConfig| SshHandler::new(hop.host.clone(), hop.port, "ping".into(), app_handle.clone(), Arc::clone(&state.known_hosts), Arc::clone(&state.pending_keys), true);
@@ -1541,20 +1562,23 @@ pub async fn ping_host_saved(
         match connected {
             Ok(Ok(connection)) => drop(connection),
             Ok(Err(error)) => return ping_failure(error),
-            Err(_) => return Ok(PingResult { reachable: false, latency_ms: None, os: None }),
+            Err(_) => return Ok(PingResult { reachable: false, latency_ms: None, os: None, not_checked: false }),
         }
         let latency_ms = start.elapsed().as_millis() as u64;
         let os = if detect_os { probe_os_saved(app_handle, "ping".into(), &route, Arc::clone(&state.known_hosts), Arc::clone(&state.pending_keys)).await } else { None };
         if let Some(ref value) = os { let _ = crate::db::update_host_os(&db, &host_id, value); }
-        return Ok(PingResult { reachable: true, latency_ms: Some(latency_ms), os });
+        return Ok(PingResult { reachable: true, latency_ms: Some(latency_ms), os, not_checked: false });
     }
-    let addr = resolve_addr(&config.host, config.port).await?;
-    let connected = tokio::time::timeout(timeout, tokio::net::TcpStream::connect(addr)).await;
-    match connected {
-        Ok(Ok(_)) => {}
-        _ => {
-            return Ok(PingResult { reachable: false, latency_ms: None, os: None });
+    // Through a proxy, "reachable" means the proxy connected to the host.
+    let reached = match &config.proxy {
+        Some(proxy) => crate::proxy::open_stream(proxy, &config.host, config.port, &config.username, timeout).await.is_ok(),
+        None => {
+            let addr = resolve_addr(&config.host, config.port).await?;
+            matches!(tokio::time::timeout(timeout, tokio::net::TcpStream::connect(addr)).await, Ok(Ok(_)))
         }
+    };
+    if !reached {
+        return Ok(PingResult { reachable: false, latency_ms: None, os: None, not_checked: false });
     }
     let latency_ms = start.elapsed().as_millis() as u64;
     let os = if config.detect_os {
@@ -1572,7 +1596,7 @@ pub async fn ping_host_saved(
     if let Some(ref os_val) = os {
         let _ = crate::db::update_host_os(&db, &host_id, os_val);
     }
-    Ok(PingResult { reachable: true, latency_ms: Some(latency_ms), os })
+    Ok(PingResult { reachable: true, latency_ms: Some(latency_ms), os, not_checked: false })
 }
 
 fn load_startup(
@@ -1669,6 +1693,8 @@ pub fn load_host_config_as(
             .as_ref()
             .and_then(|login| login.totp_secret.as_deref())
             .and_then(|secret| crate::totp::parse(secret).ok()),
+        // Set by resolve_saved_route_as on the route's first hop only.
+        proxy: None,
     };
     if let Some(key_id) = effective.key_id.as_deref() {
         let decrypt = |key_row: &crate::db::SyncRow| -> Result<serde_json::Value, String> {
