@@ -259,8 +259,12 @@ pub(crate) fn set_certificate(
                 .get("privateKey")
                 .and_then(Value::as_str)
                 .unwrap_or("");
-            // An encrypted OpenSSH key still carries its public key in the clear.
-            let key = PrivateKey::from_openssh(pem).map_err(|_| "key not readable".to_string())?;
+            // An encrypted OpenSSH key still carries its public key in the clear;
+            // PEM/PKCS#8 keys (which login also accepts) need the saved passphrase.
+            let passphrase = payload.get("passphrase").and_then(Value::as_str);
+            let key = PrivateKey::from_openssh(pem)
+                .or_else(|_| russh::keys::decode_secret_key(pem, passphrase))
+                .map_err(|_| "key not readable".to_string())?;
             if cert.public_key() != key.public_key().key_data() {
                 return Err("This certificate is for a different key".into());
             }
@@ -354,6 +358,17 @@ pub(crate) mod tests {
             .to_openssh(russh::keys::ssh_key::LineEnding::LF)
             .unwrap()
             .to_string();
+        key_row_pem(db, crypto, id, vault, &pem);
+    }
+
+    /// A saved key row whose encrypted payload holds `pem` as-is.
+    fn key_row_pem(
+        db: &crate::db::LocalDb,
+        crypto: &crate::CryptoState,
+        id: &str,
+        vault: &str,
+        pem: &str,
+    ) {
         let payload = serde_json::json!({ "privateKey": pem }).to_string();
         let data = crate::crypto::encrypt_secret(&payload, "keys", &crypto.session.lock().unwrap())
             .unwrap();
@@ -400,6 +415,25 @@ pub(crate) mod tests {
             super::set_certificate(&db, &crypto, "k1", Some(&openssh(&cert)), DEVICE).unwrap_err(),
             "This certificate is for a different key"
         );
+    }
+
+    /// A throwaway P-256 key in the older SEC1 PEM format (`ssh-keygen -m PEM`).
+    const EC_PEM: &str = "-----BEGIN EC PRIVATE KEY-----
+MHcCAQEEINFF24z/LkB2b3EcxJ9BZ/1oVtF/YL7DCNSppI0mB4XcoAoGCCqGSM49
+AwEHoUQDQgAE6t2UtuheT/uKrdQw77MLqzsQUvhEptVO9PXCyqRiFXac3IiHz+q/
+2/iKptZnfozMqAsShyb5dnWFrDDVmdHf2g==
+-----END EC PRIVATE KEY-----
+";
+
+    #[test]
+    fn set_accepts_a_certificate_for_a_pem_key() {
+        let (db, crypto, vault) = crate::ssh_route::tests::fixture();
+        key_row_pem(&db, &crypto, "k1", &vault, EC_PEM);
+        let key = russh::keys::decode_secret_key(EC_PEM, None).unwrap();
+        let ca = random_key(russh::keys::Algorithm::Ed25519);
+        let cert = sign_cert(&key, &ca, CertType::User, 0, u64::MAX);
+        super::set_certificate(&db, &crypto, "k1", Some(&openssh(&cert)), DEVICE).unwrap();
+        assert!(super::view_for_key(&db, &crypto, "k1", 2_000).is_some());
     }
 
     #[test]

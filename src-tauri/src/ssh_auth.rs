@@ -218,17 +218,19 @@ where
         last_error = "authentication required — add a password or SSH key".to_string();
     }
 
-    let mut saved_key_tried = false;
+    // Server tries used by the saved key (and its certificate) before the agent.
+    let mut saved_tries = 0usize;
     if let Some(pem) = config.private_key.as_deref() {
         match russh::keys::decode_secret_key(pem, config.passphrase.as_deref()) {
             Ok(key) => {
-                saved_key_tried = true;
+                saved_tries = 1;
                 // A currently valid certificate goes first; a rejected one falls back to the key.
                 let cert = config.certificate.as_deref().and_then(|text| crate::keys::parse_certificate(text).ok());
                 if let Some(cert) = cert {
                     match certificate_skip_note(&cert, crate::keys::now_secs()) {
                         Some(note) => *cert_note = Some(note),
                         None => {
+                            saved_tries += 1;
                             let auth = session
                                 .authenticate_openssh_cert(user.clone(), Arc::new(key.clone()), cert)
                                 .await
@@ -265,7 +267,7 @@ where
                 AGENT_CAP_WITH_PASSWORD
             } else if ctx.prompter.is_some() && allows(&allowed, MethodKind::Password) {
                 // A rejected saved key used one of the server's tries too.
-                AGENT_CAP_BEFORE_PROMPT - usize::from(saved_key_tried)
+                AGENT_CAP_BEFORE_PROMPT - saved_tries
             } else {
                 usize::MAX
             };
@@ -1231,6 +1233,27 @@ mod tests {
         within(run(srv, with_cert(&key, &cert), None, None)).await.unwrap();
         assert_eq!(count(&log, "cert:deploy"), 1);
         assert_eq!(count(&log, &fp(key.public_key())), 1);
+    }
+
+    #[tokio::test]
+    async fn rejected_certificate_counts_against_the_agent_cap() {
+        // Certificate + key + 3 agent keys leaves one of OpenSSH's 6 default tries for the prompt.
+        let (ca, key) = (random_key(), random_key());
+        let cert = sign_cert(&key, &ca, CertType::User, 0, u64::MAX);
+        let agent_keys: Vec<_> = (0..6).map(|_| random_key()).collect();
+        let agent = agent_with(&agent_keys).await;
+        let srv = Srv { password: Some("pw"), ..Default::default() };
+        let log = srv.log.clone();
+        let prompted = log.clone();
+        let prompter: Prompter = Arc::new(move |_| {
+            prompted.lock().unwrap().push("prompt".into());
+            Box::pin(async { Some(vec!["pw".to_string()]) })
+        });
+        within(run(srv, with_cert(&key, &cert), Some(agent), Some(prompter))).await.unwrap();
+        let log = log.lock().unwrap().clone();
+        let publickey_attempts = log.iter().take_while(|e| *e != "prompt").count();
+        assert_eq!(publickey_attempts, 5, "{log:?}");
+        assert_eq!(log[5..], ["prompt".to_string(), "password".to_string()], "{log:?}");
     }
 
     #[tokio::test]
