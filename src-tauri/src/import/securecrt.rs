@@ -42,6 +42,7 @@ fn session(name: &str, folder: Vec<String>, values: &HashMap<String, String>, po
         user: get("Username").map(String::from),
         key: key.map(|k| super::describe_key(Path::new(&k))),
         jump: None,
+        proxy_command: None,
         folder,
         tags: Vec::new(),
     });

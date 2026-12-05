@@ -5,6 +5,7 @@ import {
   type ImportKey,
   type ImportPreview,
   planImport,
+  proxyNames,
   runImport,
 } from "./hostImport";
 
@@ -65,6 +66,9 @@ function makeDeps(over: Partial<ImportDeps> = {}) {
     importKey,
     createHost,
     newId: () => `id${++n}`,
+    createProxy: vi.fn(async (p: { name: string }) => ({
+      id: `proxy-${p.name}`,
+    })),
     ...over,
   };
   return { deps, createHost, importKey };
@@ -331,16 +335,13 @@ describe("runSshImport", () => {
       [],
     );
     const s = await runSshImport(rows, {}, deps);
-    const a = createHost.mock.calls
-      .map((c) => c[0])
-      .find((h) => h.name === "a");
-    // The note promises no jump host, so a group's chain mustn't take over.
-    expect(a?.jumpChain).toEqual([]);
+    // Without its jump host it would connect directly (or through a group's proxy): skipped.
+    expect(createHost.mock.calls.map((c) => c[0].name)).not.toContain("a");
     expect(s.problems).toContainEqual({
       alias: "a",
-      message: "Jump host b couldn't be imported; imported without a jump host",
+      message: "Jump host b couldn't be imported; host not imported",
     });
-    expect(s.hostsImported).toBe(1);
+    expect(s.hostsImported).toBe(0);
   });
 
   it("notes_and_skipped_rows_reach_problems", async () => {
@@ -609,5 +610,114 @@ describe("folders, groups and other sources", () => {
       alias: "a",
       message: "Wrong passphrase; imported without a key",
     });
+  });
+});
+
+describe("proxy commands", () => {
+  const cf = "cloudflared access ssh --hostname %h";
+
+  it("proxy_commands_become_saved_proxies", async () => {
+    const { deps, createHost } = makeDeps();
+    const rows = planSshImport(
+      preview([
+        host("a", { proxyCommand: cf }),
+        host("b", { proxyCommand: cf }),
+        host("plain"),
+      ]),
+      [],
+    );
+    await runSshImport(rows, {}, deps);
+    expect(deps.createProxy).toHaveBeenCalledTimes(1);
+    expect(deps.createProxy).toHaveBeenCalledWith({
+      name: "cloudflared",
+      command: cf,
+    });
+    const by = (n: string) =>
+      createHost.mock.calls.map((c) => c[0]).find((c) => c.name === n);
+    expect(by("a")?.proxy).toEqual({ id: "proxy-cloudflared" });
+    expect(by("b")?.proxy).toEqual({ id: "proxy-cloudflared" });
+    expect(by("plain")?.proxy).toBeUndefined();
+  });
+
+  it("proxy_command_none_means_no_proxy", async () => {
+    const { deps, createHost } = makeDeps();
+    const rows = planSshImport(
+      preview([host("a", { proxyCommand: "none" })]),
+      [],
+    );
+    await runSshImport(rows, {}, deps);
+    expect(deps.createProxy).not.toHaveBeenCalled();
+    expect(createHost.mock.calls[0][0].proxy).toEqual({ none: true });
+  });
+
+  it("a host whose proxy can't be saved is not imported", async () => {
+    // It would otherwise connect directly, bypassing the proxy it needs.
+    const { deps, createHost } = makeDeps({
+      createProxy: vi.fn(async () => null),
+    });
+    const rows = planSshImport(
+      preview([host("a", { proxyCommand: cf }), host("plain")]),
+      [],
+    );
+    const summary = await runSshImport(rows, {}, deps);
+    expect(createHost.mock.calls.map((c) => c[0].name)).toEqual(["plain"]);
+    expect(summary.problems).toContainEqual({
+      alias: "a",
+      message: "Couldn't save proxy cloudflared; host not imported",
+    });
+  });
+
+  it("ProxyCommand NONE in any case means no proxy", async () => {
+    const { deps, createHost } = makeDeps();
+    const rows = planSshImport(
+      preview([host("a", { proxyCommand: "NONE" })]),
+      [],
+    );
+    await runSshImport(rows, {}, deps);
+    expect(deps.createProxy).not.toHaveBeenCalled();
+    expect(createHost.mock.calls[0][0].proxy).toEqual({ none: true });
+  });
+
+  it("names never carry leading environment assignments", () => {
+    const names = proxyNames([
+      "SSHPASS=hunter2 sshpass -e ssh -W %h:%p bastion",
+      'SSHPASS="top secret" sshpass -e ssh -W %h:%p bastion',
+      "SSHPASS=top\\ secret sshpass",
+    ]);
+    // Any command that starts with an assignment gets a neutral name.
+    expect([...names.values()]).toEqual(["proxy", "proxy 2", "proxy 3"]);
+  });
+
+  it("dependents of a host whose proxy couldn't be saved are skipped too", async () => {
+    const { deps, createHost } = makeDeps({
+      createProxy: vi.fn(async () => null),
+    });
+    const rows = planSshImport(
+      preview([
+        host("inner", { jump: "edge" }),
+        host("edge", { proxyCommand: cf }),
+      ]),
+      [],
+    );
+    const summary = await runSshImport(rows, {}, deps);
+    expect(createHost).not.toHaveBeenCalled();
+    expect(summary.problems).toContainEqual({
+      alias: "inner",
+      message: "Jump host edge couldn't be imported; host not imported",
+    });
+  });
+
+  it("same_first_word_gets_a_number", () => {
+    const names = proxyNames([
+      "/usr/local/bin/cloudflared access ssh --hostname %h",
+      "cloudflared access tcp --hostname %h",
+      "/usr/local/bin/cloudflared access ssh --hostname %h",
+      '"C:\\Program Files\\nc.exe" %h %p',
+    ]);
+    expect([...names.values()]).toEqual([
+      "cloudflared",
+      "cloudflared 2",
+      "nc.exe",
+    ]);
   });
 });

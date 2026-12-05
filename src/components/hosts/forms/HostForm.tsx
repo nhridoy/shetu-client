@@ -26,10 +26,15 @@ import {
   hostFormSchema,
   isBlank,
   jumpChainFromForm,
+  proxyFromForm,
 } from "@/lib/schema/hosts/hostFormSchema";
 import { parseTags } from "@/lib/snippets/parseTags";
 import { recordAgentForwarding } from "@/lib/terminal/agentForwarding";
-import { type Startup, useHostStore } from "@/stores/hosts/hostStore";
+import {
+  type HostProxy,
+  type Startup,
+  useHostStore,
+} from "@/stores/hosts/hostStore";
 import { useKeyStore } from "@/stores/keys/keyStore";
 import { useSnippetStore } from "@/stores/snippets/snippetStore";
 import { useUnsavedChanges } from "@/stores/ui/unsavedChangesStore";
@@ -40,6 +45,7 @@ import ConnectionOptionsFields, {
 } from "./ConnectionOptionsFields";
 import CredentialsFields from "./CredentialsFields";
 import { JumpHostsField } from "./JumpChainEditor";
+import { ProxyField } from "./ProxyField";
 import { useCardSummaries } from "./useCardSummaries";
 
 export interface HostData {
@@ -53,6 +59,7 @@ export interface HostData {
   password?: string;
   keyId?: string | null;
   jumpChain?: string[] | null;
+  proxy?: HostProxy;
   color?: string;
   groupId?: string;
   tags?: string[];
@@ -80,6 +87,13 @@ function startupFromForm(data: HostFormValues): HostData["startup"] {
 const FORWARD = { inherit: null, on: true, off: false } as const;
 
 const CREDENTIAL_FIELDS = ["password", "keyId", "identityId"] as const;
+
+/** The proxy the host would use from its groups. */
+function inheritedProxyLine(i: InheritedDefaults | undefined): string {
+  if (!i?.proxyFrom) return "No group sets a proxy";
+  const name = i.proxyId ? (i.proxyName ?? "missing proxy") : "no proxy";
+  return `From group "${i.proxyFrom}": ${name}`;
+}
 
 /** What the host inherits; a chain through this host stops before it. */
 function inheritedJumpLine(
@@ -143,6 +157,12 @@ export default function HostForm({
         : // Inherit even without a group: [] would opt out of a group chain set later.
           "inherit",
       jumpChain: host?.jumpChain ?? [],
+      proxyMode: !host?.proxy
+        ? "inherit"
+        : "none" in host.proxy
+          ? "none"
+          : "saved",
+      proxyId: host?.proxy && "id" in host.proxy ? host.proxy.id : "",
       color: host?.color || hostFormDefaultValues.color,
       groupId: initialGroupId,
       tags: host?.tags ? parseTags(host.tags) : hostFormDefaultValues.tags,
@@ -250,6 +270,7 @@ export default function HostForm({
       // Unused secrets are cleared, so a removed password or key really goes.
       keyId: authType === "key" || authType === "both" ? data.keyId : null,
       jumpChain: jumpChainFromForm(data),
+      proxy: proxyFromForm(data),
       password:
         authType === "password" || authType === "both" ? data.password : "",
       color: data.color,
@@ -432,6 +453,12 @@ export default function HostForm({
               inheritedLine={inheritedJumpLine(inherited, hostNames, host?.id)}
               candidates={jumpCandidates}
               target="this host"
+            />
+            <ProxyField
+              control={control}
+              inheritLabel="From group"
+              inheritedLine={inheritedProxyLine(inherited)}
+              vaultId={currentVaultId}
             />
 
             <ConnectionOptionsFields

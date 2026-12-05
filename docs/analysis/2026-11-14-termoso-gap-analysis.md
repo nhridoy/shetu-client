@@ -50,7 +50,7 @@ Termius-style client notice it.
 | Env vars + startup command / startup snippet per host | S | high |
 | Identities (reusable username + key/password, used by many hosts) | M | high |
 | Jump-host chains (multi-hop) — **done** (2026-11-30, `feat/jump-chains`) | M | med |
-| HTTP/SOCKS proxy + ProxyCommand | M | med |
+| HTTP/SOCKS proxy + ProxyCommand — **done** (2026-12-01, `feat/proxies`) | M | med |
 | SSH certificates (user certs) | M | med |
 | FIDO2 / security-key (sk-ed25519/ecdsa) | L | med |
 | PuTTY `.ppk` import | S | med |

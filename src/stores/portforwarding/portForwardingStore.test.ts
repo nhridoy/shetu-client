@@ -22,6 +22,10 @@ vi.mock("@/stores/hosts/hostStore", () => ({
     getState: () => ({ hosts: [{ id: "host-1", vaultId: "v1" }] }),
   },
 }));
+// Proxy questions are covered in portForwardingStore.proxy.test.ts.
+vi.mock("@/lib/terminal/agentForwarding", () => ({
+  confirmProxyCommand: async () => {},
+}));
 vi.mock("@/lib/common/device", () => ({
   getDeviceId: async () => "00000000-0000-4000-8000-000000000001",
 }));

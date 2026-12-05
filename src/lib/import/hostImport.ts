@@ -19,6 +19,8 @@ export type ImportedHost = {
   user: string | null;
   key: ImportKey | null;
   jump: string | null;
+  /** ssh_config `ProxyCommand` (`"none"` turns an inherited proxy off). */
+  proxyCommand?: string | null;
   folder: string[];
   tags: string[];
 };
@@ -43,6 +45,7 @@ export type ImportRow = {
   /** Jump hosts in order, each another row's id or an existing Shetu host's name. */
   jumpChainAliases: string[] | null;
   jumpNote?: string;
+  proxyCommand: string | null;
   folder: string[];
   tags: string[];
   existing: boolean;
@@ -70,6 +73,10 @@ export type ImportDeps = {
     parentId: string | null;
   }): Promise<{ id: string } | null>;
   createHost(h: Partial<Host>): Promise<Host | null>;
+  /** Saves a command proxy; null when it couldn't be saved. */
+  createProxy?(p: { name: string; command: string }): Promise<{
+    id: string;
+  } | null>;
   newId(): string;
 };
 
@@ -78,6 +85,30 @@ export type ImportSummary = {
   keysImported: number;
   problems: { alias: string; message: string }[];
 };
+
+/** A saved proxy's name for each distinct command: its program's file name, numbered on clashes. */
+export function proxyNames(commands: string[]): Map<string, string> {
+  const names = new Map<string, string>();
+  const used = new Set<string>();
+  for (const command of commands) {
+    if (names.has(command)) continue;
+    // A leading `NAME=value` can hold a secret (quoted, with spaces), and names are stored
+    // unencrypted: such commands get a neutral name.
+    const program = /^[A-Za-z_]\w*=/.test(command.trim())
+      ? ""
+      : (command
+          .trim()
+          .match(/^"([^"]*)"|^'([^']*)'|^(\S+)/)
+          ?.slice(1)
+          .find(Boolean) ?? "");
+    const base = program.split(/[\\/]/).pop() || "proxy";
+    let name = base;
+    for (let n = 2; used.has(name); n++) name = `${base} ${n}`;
+    used.add(name);
+    names.set(command, name);
+  }
+  return names;
+}
 
 const MAX_JUMPS = 8;
 const LOOP_NOTE =
@@ -162,6 +193,10 @@ export function planImport(
       port: h.port,
       key: h.key,
       jumpChainAliases: null,
+      // OpenSSH reads "none" in any case.
+      proxyCommand: /^none$/i.test(h.proxyCommand?.trim() ?? "")
+        ? "none"
+        : h.proxyCommand?.trim() || null,
       folder: h.folder,
       tags: h.tags,
       // A folder group that doesn't exist yet can't hold a duplicate.
@@ -320,6 +355,30 @@ export async function runImport(
     return created.has(ref) ? ids.get(ref) : undefined;
   };
 
+  // One saved proxy per distinct command; "none" is "no proxy", not a command.
+  const names = proxyNames(
+    toCreate.flatMap((r) =>
+      r.proxyCommand && r.proxyCommand !== "none" ? [r.proxyCommand] : [],
+    ),
+  );
+  const proxyIds = new Map<string, string | null>();
+  for (const [command, name] of names) {
+    const saved = await deps.createProxy?.({ name, command }).catch(() => null);
+    proxyIds.set(command, saved?.id ?? null);
+  }
+  // "skip": the proxy couldn't be saved, and the host must not connect without it.
+  const proxyFor = (r: ImportRow): Host["proxy"] | undefined | "skip" => {
+    if (!r.proxyCommand) return undefined;
+    if (r.proxyCommand === "none") return { none: true };
+    const id = proxyIds.get(r.proxyCommand);
+    if (id) return { id };
+    summary.problems.push({
+      alias: r.alias,
+      message: `Couldn't save proxy ${names.get(r.proxyCommand)}; host not imported`,
+    });
+    return "skip";
+  };
+
   // A host comes after every hop of its chain; planImport refused loops.
   const ordered: ImportRow[] = [];
   const placed = new Set<string>();
@@ -339,6 +398,8 @@ export async function runImport(
     }
   }
   for (const r of ordered) {
+    const proxy = proxyFor(r);
+    if (proxy === "skip") continue;
     for (const message of [r.keyNote, r.jumpNote])
       if (message) summary.problems.push({ alias: r.alias, message });
     const outcome = r.key ? keys.get(r.key.path) : undefined;
@@ -347,12 +408,14 @@ export async function runImport(
     const keyId = outcome?.keyId;
     const hopIds = r.jumpChainAliases?.map(jumpId);
     const lost = r.jumpChainAliases?.find((_, i) => !hopIds?.[i]);
+    // Without its jump host it would connect directly (or through a group's proxy): skip it.
     if (lost) {
       const name = rows.find((x) => x.id === lost)?.alias ?? lost;
       summary.problems.push({
         alias: r.alias,
-        message: `Jump host ${name} couldn't be imported; imported without a jump host`,
+        message: `Jump host ${name} couldn't be imported; host not imported`,
       });
+      continue;
     }
     try {
       const host = await deps.createHost({
@@ -366,7 +429,8 @@ export async function runImport(
         authType: keyId ? "key" : "password",
         keyId,
         // A refused chain saves "no jump host", as its note says; a group's chain mustn't apply.
-        jumpChain: lost || r.jumpNote ? [] : (hopIds as string[] | undefined),
+        jumpChain: r.jumpNote ? [] : (hopIds as string[] | undefined),
+        proxy,
         groupId: targets.get(r.id) ?? deps.groupId,
         ...(r.tags.length ? { tags: r.tags } : {}),
       });

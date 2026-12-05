@@ -42,6 +42,20 @@ export const jumpChainFromForm = (d: {
   jumpChain: string[];
 }): string[] | null =>
   d.jumpMode === "custom" ? d.jumpChain : d.jumpMode === "none" ? [] : null;
+export const proxyModeSchema = z.enum(["inherit", "none", "saved"]);
+export const proxySet = (d: { proxyMode: string; proxyId: string }): boolean =>
+  d.proxyMode !== "saved" || !!d.proxyId;
+export const PROXY_ERROR = { error: "Choose a proxy", path: ["proxyId"] };
+/** null inherits, `{ none: true }` is "no proxy". */
+export const proxyFromForm = (d: {
+  proxyMode: "inherit" | "none" | "saved";
+  proxyId: string;
+}): null | { none: true } | { id: string } =>
+  d.proxyMode === "saved"
+    ? { id: d.proxyId }
+    : d.proxyMode === "none"
+      ? { none: true }
+      : null;
 export const JUMP_CHAIN_ERROR = {
   error: "Add a jump host or choose another option",
   path: ["jumpChain"],
@@ -70,6 +84,8 @@ export const hostFormSchema = z
     keyId: z.string().optional(),
     jumpMode: jumpModeSchema,
     jumpChain: jumpChainSchema,
+    proxyMode: proxyModeSchema,
+    proxyId: z.string(),
     color: z.string().optional(),
     groupId: z.string().optional(),
     tags: z.string().optional(),
@@ -86,7 +102,8 @@ export const hostFormSchema = z
     error: "Select a snippet",
     path: ["startupSnippetId"],
   })
-  .refine(jumpChainSet, JUMP_CHAIN_ERROR);
+  .refine(jumpChainSet, JUMP_CHAIN_ERROR)
+  .refine(proxySet, PROXY_ERROR);
 
 export type HostFormSchema = z.infer<typeof hostFormSchema>;
 export type HostFormValues = z.input<typeof hostFormSchema>;
@@ -101,6 +118,8 @@ export const hostFormDefaultValues: HostFormSchema = {
   keyId: "",
   jumpMode: "inherit",
   jumpChain: [],
+  proxyMode: "inherit",
+  proxyId: "",
   color: "#64748b",
   groupId: "",
   tags: "",

@@ -65,6 +65,7 @@ pub(crate) fn parse_csv(text: &str, origin: &str) -> Result<ImportPreview, Strin
             user: field(user).map(String::from),
             key: None,
             jump: None,
+            proxy_command: None,
             folder: split(field(group), &['/']),
             tags: split(field(tags), &[',', ';']),
         });

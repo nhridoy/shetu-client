@@ -10,6 +10,7 @@ import {
   rememberCredentials,
   stopSavingCredentials,
 } from "./pendingCredentials";
+import { proxyCommandAllowed } from "./proxyCommand";
 
 export const AGENT_FORWARD_HELP =
   "Lets this server use your local SSH keys while you're connected. Anyone with root on the server can use them too. Only enable for servers you trust.";
@@ -92,6 +93,12 @@ async function agentForwardingAllowed(hostId: string): Promise<boolean> {
 /** The user cancelled a question the connect needed; retrying would only ask again. */
 export class ConnectCancelled extends Error {}
 
+/** Every saved-host connect asks here first when its route runs a proxy command. */
+export async function confirmProxyCommand(hostId: string) {
+  if (!(await proxyCommandAllowed(hostId)))
+    throw new ConnectCancelled("Connection cancelled: proxy command not run.");
+}
+
 /** Opens a terminal to a saved host; every terminal connect and reconnect goes through here.
  * `isCancelled` is checked after the consent question, so a closed pane opens no session. */
 export async function connectSavedTerminal(
@@ -114,6 +121,8 @@ export async function connectSavedTerminal(
   if (isCancelled()) return;
   if (username === null)
     throw new ConnectCancelled("Connection cancelled: no username.");
+  await confirmProxyCommand(args.hostId);
+  if (isCancelled()) return;
   const allowAgentForwarding = await agentForwardingAllowed(args.hostId);
   if (isCancelled()) return;
   await invoke("connect_saved", { ...args, username, allowAgentForwarding });

@@ -15,6 +15,7 @@ vi.mock("@/lib/storage/certTrust", async (orig) => ({
   requestCertTrust: vi.fn(async () => true),
 }));
 vi.mock("@/lib/terminal/agentForwarding", () => ({
+  confirmProxyCommand: async () => {},
   resolveUsernameOrAsk: mocks.resolveUsernameOrAsk,
   ConnectCancelled: mocks.ConnectCancelled,
 }));
@@ -65,6 +66,40 @@ it("cancelling the username question stops quietly, without the connection error
   expect(thrown).toBeInstanceOf(mocks.ConnectCancelled);
   expect(ops.connectionErrorModal.open).toBe(false);
   expect(ops.connectionError).toBeNull();
+  act(() => root.unmount());
+});
+
+it("a pane closed during the login question never opens a session", async () => {
+  let answer!: (name: string) => void;
+  mocks.resolveUsernameOrAsk.mockImplementationOnce(
+    () => new Promise<string>((r) => (answer = r)),
+  );
+  useSftpStore.setState({
+    edits: [],
+    root: {
+      type: "leaf",
+      id: "p1",
+      connectionType: "host",
+      size: 100,
+    } as never,
+  });
+  const root = createRoot(document.createElement("div"));
+  await act(async () => root.render(<Probe />));
+  let pending!: Promise<unknown>;
+  await act(async () => {
+    pending = ops.ensureProvider().catch((e) => e);
+  });
+  await act(async () => {
+    await ops.disconnect();
+  });
+  await act(async () => {
+    answer("typed");
+    expect(await pending).toBeInstanceOf(mocks.ConnectCancelled);
+  });
+  expect(mocks.invoke).not.toHaveBeenCalledWith(
+    "sftp_connect_saved",
+    expect.anything(),
+  );
   act(() => root.unmount());
 });
 

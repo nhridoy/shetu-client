@@ -17,7 +17,11 @@ import {
   groupFormDefaultValues,
   groupFormSchema,
 } from "@/lib/schema/hosts/groupFormSchema";
-import { isBlank, jumpChainFromForm } from "@/lib/schema/hosts/hostFormSchema";
+import {
+  isBlank,
+  jumpChainFromForm,
+  proxyFromForm,
+} from "@/lib/schema/hosts/hostFormSchema";
 import {
   type Group as StoredGroup,
   useHostStore,
@@ -32,6 +36,7 @@ import ConnectionOptionsFields, {
 } from "./ConnectionOptionsFields";
 import CredentialsFields from "./CredentialsFields";
 import { JumpHostsField } from "./JumpChainEditor";
+import { ProxyField } from "./ProxyField";
 import { useCardSummaries } from "./useCardSummaries";
 
 interface Group {
@@ -63,6 +68,8 @@ function valuesFromGroup(g: StoredGroup): GroupFormValues {
     jumpMode:
       g.jumpChain == null ? "inherit" : g.jumpChain.length ? "custom" : "none",
     jumpChain: g.jumpChain ?? [],
+    proxyMode: !g.proxy ? "inherit" : "none" in g.proxy ? "none" : "saved",
+    proxyId: g.proxy && "id" in g.proxy ? g.proxy.id : "",
     env: g.env ?? [],
     startupMode:
       startup && "snippetId" in startup
@@ -103,6 +110,7 @@ function payloadFromForm(
     forwardAgent:
       d.forwardAgent === "on" ? true : d.forwardAgent === "off" ? false : unset,
     jumpChain: jumpChainFromForm(d) ?? unset,
+    proxy: proxyFromForm(d) ?? unset,
     env: env.length || unset === null ? env : undefined,
     startup:
       d.startupMode === "snippet" && d.startupSnippetId
@@ -271,6 +279,11 @@ export default function GroupForm({
                   .filter((h) => h.vaultId === currentVaultId)
                   .map((h) => ({ id: h.id, name: h.name }))}
                 target="hosts in this group"
+              />
+              <ProxyField
+                control={control}
+                inheritLabel="Inherit from parent"
+                vaultId={currentVaultId}
               />
               <ConnectionOptionsFields
                 control={control}

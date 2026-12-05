@@ -37,6 +37,7 @@ export interface Host {
   keyId?: string | null;
   /** null: inherit from the groups; []: no jump host. */
   jumpChain?: string[] | null;
+  proxy?: HostProxy;
   keepaliveSecs?: number | null;
   forwardAgent?: boolean | null;
   env?: { name: string; value: string }[];
@@ -44,6 +45,9 @@ export interface Host {
   /** @internal encrypted payload blob — kept for on-demand decrypt, never render */
   data?: string;
 }
+
+/** null: inherit from the groups; `{ none: true }`: no proxy; `{ id }`: a saved proxy. */
+export type HostProxy = null | { none: true } | { id: string };
 
 export interface Group {
   id: string;
@@ -64,6 +68,7 @@ export interface Group {
   startup?: Startup;
   forwardAgent?: boolean | null;
   jumpChain?: string[] | null;
+  proxy?: HostProxy;
 }
 
 interface HostState {
@@ -110,6 +115,7 @@ interface HostPayload {
   identityId?: string | null;
   /** null: inherit from the groups; []: no jump host. */
   jumpChain?: string[] | null;
+  proxy?: HostProxy;
   keepaliveSecs?: number | null;
   forwardAgent?: boolean | null;
   env?: { name: string; value: string }[];
@@ -129,6 +135,7 @@ type GroupFields = Pick<
   | "startup"
   | "forwardAgent"
   | "jumpChain"
+  | "proxy"
 >;
 const GROUP_KEYS: (keyof GroupFields)[] = [
   "username",
@@ -142,6 +149,7 @@ const GROUP_KEYS: (keyof GroupFields)[] = [
   "startup",
   "forwardAgent",
   "jumpChain",
+  "proxy",
 ];
 
 function parseTags(tags: string | null | undefined): string[] {
@@ -217,6 +225,7 @@ function hostFieldsFromPayload(
   | "password"
   | "identityId"
   | "jumpChain"
+  | "proxy"
   | "keepaliveSecs"
   | "forwardAgent"
   | "env"
@@ -230,6 +239,7 @@ function hostFieldsFromPayload(
     password: payload.password,
     identityId: typeof p.identityId === "string" ? p.identityId : null,
     jumpChain: jumpChainOf(p),
+    proxy: cleanProxy(p.proxy),
     keepaliveSecs: cleanKeepalive(p.keepaliveSecs),
     forwardAgent: cleanForward(p.forwardAgent),
     env: cleanEnv(p.env),
@@ -238,6 +248,13 @@ function hostFieldsFromPayload(
 }
 
 const str = (v: unknown): string | null => (typeof v === "string" ? v : null);
+
+function cleanProxy(v: unknown): HostProxy {
+  if (!v || typeof v !== "object") return null;
+  const o = v as Record<string, unknown>;
+  if (o.none === true) return { none: true };
+  return typeof o.id === "string" && o.id ? { id: o.id } : null;
+}
 
 /** A stored chain, or a legacy single jump host as a one-hop chain; null means inherit. */
 function jumpChainOf(p: Record<string, unknown>): string[] | null {
@@ -277,6 +294,7 @@ function groupFieldsFromPayload(p: Record<string, unknown>): GroupFields {
     startup: cleanStartup(p.startup),
     forwardAgent: cleanForward(p.forwardAgent),
     jumpChain: p.jumpChain == null ? null : jumpChainOf(p),
+    proxy: cleanProxy(p.proxy),
   };
 }
 
@@ -417,6 +435,7 @@ export const useHostStore = create<HostState>((set, get) => ({
             password: host.password,
             identityId: host.identityId ?? null,
             jumpChain: host.jumpChain ?? null,
+            proxy: host.proxy ?? null,
             keepaliveSecs: host.keepaliveSecs ?? null,
             forwardAgent: host.forwardAgent ?? null,
             env: host.env ?? [],
@@ -474,6 +493,7 @@ export const useHostStore = create<HostState>((set, get) => ({
         if (patch.password !== undefined) sensitive.password = patch.password;
         if (patch.identityId !== undefined)
           sensitive.identityId = patch.identityId;
+        if (patch.proxy !== undefined) sensitive.proxy = patch.proxy;
         if (patch.jumpChain !== undefined) {
           sensitive.jumpChain = patch.jumpChain;
           // The chain replaces the legacy single jump host.

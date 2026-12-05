@@ -24,6 +24,10 @@ export interface InheritedDefaults {
   /** The nearest group's chain ([] = that group says "no jump host"). */
   jumpChain?: string[];
   jumpChainFrom?: string;
+  /** The nearest group's proxy (`null` id: that group says "no proxy"). */
+  proxyId?: string | null;
+  proxyName?: string | null;
+  proxyFrom?: string;
 }
 
 export function fetchInheritedDefaults(

@@ -91,7 +91,7 @@ pub(crate) struct IdentityLogin {
     pub totp_secret: Option<String>,
 }
 
-fn decrypt_payload(db: &LocalDb, crypto: &CryptoState, row: &db::SyncRow, record_type: &str) -> Option<Value> {
+pub(crate) fn decrypt_payload(db: &LocalDb, crypto: &CryptoState, row: &db::SyncRow, record_type: &str) -> Option<Value> {
     let session = crypto.session.lock().ok()?;
     let plain = crate::team_keys::decrypt_row_secret(db, &session, &row.data, record_type, &row.vault_id).ok()?;
     serde_json::from_str(&plain).ok()
@@ -295,6 +295,19 @@ pub(crate) fn defaults(db: &LocalDb, crypto: &CryptoState, group_id: Option<&str
     }) {
         out["jumpChain"] = json!(ids);
         out["jumpChainFrom"] = json!(group);
+    }
+    // The nearest group's proxy ({none: true} = that group says "no proxy").
+    if let Some((pick, group)) =
+        chain.iter().find_map(|g| g.payload.get("proxy").filter(|v| !v.is_null()).map(|v| (v.clone(), g.name.clone())))
+    {
+        let id = pick.get("id").and_then(Value::as_str);
+        let name = id
+            .and_then(|id| db::get_sync_row(db, Table::Proxies, id).ok().flatten())
+            .filter(|r| r.deleted_at.is_none() && r.vault_id == vault_id)
+            .and_then(|r| r.name);
+        out["proxyId"] = json!(id);
+        out["proxyName"] = json!(name);
+        out["proxyFrom"] = json!(group);
     }
     out
 }

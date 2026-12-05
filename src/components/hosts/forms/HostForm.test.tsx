@@ -34,6 +34,7 @@ import type { InheritedDefaults } from "@/lib/hosts/inherited";
 import { useHostStore } from "@/stores/hosts/hostStore";
 import { useIdentityStore } from "@/stores/identities/identityStore";
 import { useKeyStore } from "@/stores/keys/keyStore";
+import { useProxyStore } from "@/stores/proxies/proxyStore";
 import { useSettingsStore } from "@/stores/settings/settingsStore";
 import { useSnippetStore } from "@/stores/snippets/snippetStore";
 import { useVaultStore } from "@/stores/vault/vaultStore";
@@ -1341,6 +1342,60 @@ describe("HostForm inherits from its group", () => {
       pick("jumpMode", "Custom");
       click(document.querySelector("[data-jump-add] button") ?? undefined);
       expect(options()).toEqual(["bastion", "jump2"]);
+    });
+  });
+  describe("proxy", () => {
+    const CORP = {
+      id: "p1",
+      name: "corp",
+      vaultId: "v1",
+      sortOrder: 0,
+      createdAt: "1",
+    };
+    beforeEach(() => {
+      useProxyStore.setState({
+        proxies: [CORP],
+        fetchProxies: vi.fn(async () => {}),
+      });
+    });
+
+    it("shows the group's proxy by default and saves inherit", async () => {
+      const { createHost } = await mount({
+        defaultGroupId: "g1",
+        inherited: {
+          ...EMPTY,
+          proxyId: "p1",
+          proxyName: "corp",
+          proxyFrom: "Prod",
+        },
+      });
+      await act(async () => {});
+      expect(card("Connection")?.textContent).toContain(
+        'From group "Prod": corp',
+      );
+      await submit();
+      expect(createHost.mock.calls[0][0]).toMatchObject({ proxy: null });
+    });
+
+    it("No proxy saves none; a saved proxy saves its id", async () => {
+      const { updateHost } = await mount({ host: existing({}) });
+      pick("proxyMode", "No proxy");
+      await submit();
+      expect(updateHost.mock.calls[0][1]).toMatchObject({
+        proxy: { none: true },
+      });
+      pick("proxyMode", "corp");
+      await submit();
+      expect(updateHost.mock.calls[1][1]).toMatchObject({
+        proxy: { id: "p1" },
+      });
+    });
+
+    it("a host with a proxy opens with it selected", async () => {
+      await mount({ host: existing({ proxy: { id: "p1" } }) });
+      expect(document.getElementById("proxyMode")?.textContent).toContain(
+        "corp",
+      );
     });
   });
 });

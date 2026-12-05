@@ -22,6 +22,7 @@ const mockResolveUsername = vi.hoisted(() =>
   vi.fn(async (): Promise<string | undefined> => undefined),
 );
 vi.mock("@/lib/terminal/agentForwarding", () => ({
+  confirmProxyCommand: async () => {},
   resolveUsernameOrAsk: mockResolveUsername,
 }));
 

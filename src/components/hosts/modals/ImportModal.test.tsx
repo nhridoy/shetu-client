@@ -342,6 +342,30 @@ describe("ImportModal", () => {
     expect(text()).toContain("· via alpha → b");
   });
 
+  it("previews a proxy command", async () => {
+    await mount(
+      pv([
+        host("web", null, {
+          proxyCommand: "cloudflared access ssh --hostname %h",
+        }),
+      ]),
+    );
+    expect(text()).toContain("· proxy cloudflared");
+  });
+
+  it("names previewed proxies from the hosts that will be imported", async () => {
+    h.hosts = [{ id: "e1", name: "old", groupId: "g1" }];
+    await mount(
+      pv([
+        host("old", null, { proxyCommand: "cloudflared access ssh" }),
+        host("web", null, { proxyCommand: "cloudflared access tcp" }),
+      ]),
+    );
+    // "old" is already in Shetu and gets no proxy, so web's is the first "cloudflared".
+    expect(text()).toContain("· proxy cloudflared");
+    expect(text()).not.toContain("cloudflared 2");
+  });
+
   it("shows the target folder and creates it before the host", async () => {
     await mount(
       pv([host("web", null, { folder: ["Prod", "Web"] })], [], "winscp"),

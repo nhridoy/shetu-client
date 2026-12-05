@@ -1,7 +1,12 @@
 import { create } from "zustand";
 import { useHostStore } from "./hostStore";
 
-export type PingStatus = "pinging" | "reachable" | "unreachable";
+export type PingStatus =
+  | "pinging"
+  | "reachable"
+  | "unreachable"
+  // Reached through a command proxy, which background checks never run.
+  | "not_checked";
 
 export interface PingState {
   status: PingStatus;
@@ -28,8 +33,13 @@ export const useHostPingStore = create<HostPingState>((set) => ({
         reachable: boolean;
         latency_ms: number | null;
         os: string | null;
+        not_checked?: boolean;
       }>("ping_host_saved", { hostId, detectOs: !hostOs });
-      if (result.reachable) {
+      if (result.not_checked) {
+        set((s) => ({
+          pings: { ...s.pings, [hostId]: { status: "not_checked" } },
+        }));
+      } else if (result.reachable) {
         if (result.os) {
           void useHostStore.getState().updateHostOs(hostId, result.os);
         }

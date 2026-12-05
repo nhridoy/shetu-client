@@ -288,6 +288,100 @@ pub fn effective_jump_chain(db: &LocalDb, crypto: &CryptoState, host_id: &str) -
     Ok(chain)
 }
 
+fn load_proxy(db: &LocalDb, crypto: &CryptoState, id: &str, vault: &str) -> Result<crate::proxy::ResolvedProxy, String> {
+    use serde_json::Value;
+    let row = db::get_sync_row(db, Table::Proxies, id).ok().flatten();
+    let name = row.as_ref().and_then(|r| r.name.clone()).filter(|n| !n.is_empty()).unwrap_or_else(|| id.to_string());
+    let unavailable = || format!("Proxy \"{name}\" is unavailable");
+    row.filter(|r| r.deleted_at.is_none() && r.vault_id == vault).ok_or_else(unavailable)?;
+    let (_, payload) = crate::proxies::live_payload(db, crypto, id).ok_or_else(unavailable)?;
+    let payload = Value::Object(payload);
+    crate::proxies::validate(&payload).map_err(|_| unavailable())?;
+    let text = |key: &str| payload.get(key).and_then(Value::as_str).unwrap_or("").to_string();
+    let port = crate::proxies::port_of(&payload).ok_or_else(unavailable)?;
+    let dial = match text("kind").as_str() {
+        "socks5" => crate::proxy::ProxyDial::Socks5 { host: text("host"), port, username: text("username"), password: text("password") },
+        "http" => crate::proxy::ProxyDial::Http { host: text("host"), port, username: text("username"), password: text("password") },
+        _ => crate::proxy::ProxyDial::Command { command: text("command") },
+    };
+    Ok(crate::proxy::ResolvedProxy { id: id.to_string(), name, dial })
+}
+
+/// The proxy a host is reached through: its own `proxy`, else its nearest group's. A set but
+/// unusable proxy fails rather than quietly connecting without it.
+pub fn effective_proxy(db: &LocalDb, crypto: &CryptoState, host_id: &str) -> Result<Option<crate::proxy::ResolvedProxy>, String> {
+    use serde_json::Value;
+    let row = db::get_sync_row(db, Table::Hosts, host_id)?
+        .filter(|row| row.deleted_at.is_none())
+        .ok_or("host unavailable")?;
+    let own = host_payload(db, crypto, &row)?.get("proxy").filter(|v| !v.is_null()).cloned();
+    let pick = match own {
+        Some(pick) => pick,
+        None => {
+            let (groups, stopped) = crate::host_inherit::group_walk(db, crypto, &row.vault_id, row.group_id.as_deref());
+            match groups.iter().find_map(|g| g.payload.get("proxy").filter(|v| !v.is_null()).cloned()) {
+                Some(pick) => pick,
+                None => {
+                    return match stopped {
+                        Some(group) => Err(format!("Couldn't read the proxy set on group {group}")),
+                        None => Ok(None),
+                    }
+                }
+            }
+        }
+    };
+    if pick.get("none") == Some(&Value::Bool(true)) {
+        return Ok(None);
+    }
+    let id = pick.get("id").and_then(Value::as_str).filter(|id| !id.is_empty()).ok_or("invalid proxy setting")?;
+    load_proxy(db, crypto, id, &row.vault_id).map(Some)
+}
+
+/// The proxy that carries a route's first connection (the destination, or its first jump host).
+pub(crate) fn first_hop_proxy(route: &SavedRoute) -> Option<&crate::proxy::ResolvedProxy> {
+    match route.jumps.first() {
+        Some(jump) => jump.config.proxy.as_ref(),
+        None => route.target.proxy.as_ref(),
+    }
+}
+
+/// True when connecting would run a local command (never done by background checks).
+pub(crate) fn runs_a_command(proxy: Option<&crate::proxy::ResolvedProxy>) -> bool {
+    matches!(proxy.map(|p| &p.dial), Some(crate::proxy::ProxyDial::Command { .. }))
+}
+
+/// What the web needs to ask before a connect: the first hop's proxy.
+#[derive(Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProxyInfo {
+    pub id: String,
+    pub name: String,
+    pub kind: String,
+    pub command: Option<String>,
+}
+
+pub(crate) fn first_hop_proxy_info(db: &LocalDb, crypto: &CryptoState, host_id: &str) -> Result<Option<ProxyInfo>, String> {
+    let chain = effective_jump_chain(db, crypto, host_id)?;
+    let first = chain.first().map_or(host_id, String::as_str);
+    Ok(effective_proxy(db, crypto, first)?.map(|p| {
+        let (kind, command) = match p.dial {
+            crate::proxy::ProxyDial::Socks5 { .. } => ("socks5", None),
+            crate::proxy::ProxyDial::Http { .. } => ("http", None),
+            crate::proxy::ProxyDial::Command { command } => ("command", Some(command)),
+        };
+        ProxyInfo { id: p.id, name: p.name, kind: kind.into(), command }
+    }))
+}
+
+#[tauri::command]
+pub fn effective_proxy_for_host(
+    host_id: String,
+    db: tauri::State<'_, LocalDb>,
+    crypto: tauri::State<'_, CryptoState>,
+) -> Result<Option<ProxyInfo>, String> {
+    first_hop_proxy_info(&db, &crypto, &host_id)
+}
+
 pub fn resolve_saved_route(
     db: &LocalDb,
     crypto: &CryptoState,
@@ -318,6 +412,14 @@ pub fn resolve_saved_route_as(
         let name = hop.name.clone().unwrap_or_else(|| id.clone());
         let config = ssh::load_host_config(db, crypto, &id).map_err(|e| format!("{at} ({name}): {e}"))?;
         jumps.push(RouteJump { id, name, config });
+    }
+    // Only the first connection goes through a proxy: that host's own.
+    let mut target = target;
+    match jumps.first_mut() {
+        Some(first) => {
+            first.config.proxy = effective_proxy(db, crypto, &first.id).map_err(|e| format!("Jump 1 of {count} ({}): {e}", first.name))?
+        }
+        None => target.proxy = effective_proxy(db, crypto, host_id)?,
     }
     Ok(SavedRoute {
         target_id: host_id.into(),
@@ -1142,5 +1244,132 @@ pub(crate) mod tests {
         assert_eq!(direct["jumpChainFrom"], "Direct");
         let none = crate::host_inherit::defaults(&db, &crypto, None, &vault);
         assert!(none.get("jumpChain").is_none());
+    }
+
+    pub(crate) fn proxy_row(db: &db::LocalDb, crypto: &CryptoState, id: &str, vault: &str, name: &str, payload: serde_json::Value, deleted: bool) {
+        let data = crypto::encrypt_secret(&payload.to_string(), "proxies", &crypto.session.lock().unwrap()).unwrap();
+        db.conn.lock().unwrap().execute(
+            "INSERT INTO proxies (id, vault_id, name, data, created_at, updated_at, deleted_at) VALUES (?1, ?2, ?3, ?4, '2026-10-02T00:00:00Z', '2026-10-02T00:00:00Z', ?5)",
+            rusqlite::params![id, vault, name, data, deleted.then_some("2026-10-03T00:00:00Z")],
+        ).unwrap();
+    }
+
+    fn socks(port: u16) -> serde_json::Value {
+        serde_json::json!({"kind": "socks5", "host": "127.0.0.1", "port": port})
+    }
+
+    fn proxy_name(db: &db::LocalDb, crypto: &CryptoState, host: &str) -> Option<String> {
+        effective_proxy(db, crypto, host).unwrap().map(|p| p.name)
+    }
+
+    #[test]
+    fn own_proxy_and_group_proxy_resolve() {
+        let (db, crypto, vault) = fixture();
+        proxy_row(&db, &crypto, "p1", &vault, "corp", socks(1080), false);
+        proxy_row(&db, &crypto, "p2", &vault, "group-proxy", socks(1081), false);
+        group_with(&db, &crypto, "g1", &vault, None, serde_json::json!({"proxy": {"id": "p2"}}), false);
+        host_in(&db, &crypto, "a", &vault, "none", None, Some("g1"), with("a", serde_json::json!({"proxy": {"id": "p1"}})));
+        host_in(&db, &crypto, "b", &vault, "none", None, Some("g1"), plain("b"));
+        host_in(&db, &crypto, "c", &vault, "none", None, None, plain("c"));
+        assert_eq!(proxy_name(&db, &crypto, "a").as_deref(), Some("corp"));
+        assert_eq!(proxy_name(&db, &crypto, "b").as_deref(), Some("group-proxy"));
+        assert_eq!(proxy_name(&db, &crypto, "c"), None);
+        let a = effective_proxy(&db, &crypto, "a").unwrap().unwrap();
+        assert_eq!(a.dial, crate::proxy::ProxyDial::Socks5 { host: "127.0.0.1".into(), port: 1080, username: String::new(), password: String::new() });
+    }
+
+    #[test]
+    fn none_overrides_an_inherited_proxy() {
+        let (db, crypto, vault) = fixture();
+        proxy_row(&db, &crypto, "p2", &vault, "group-proxy", socks(1081), false);
+        group_with(&db, &crypto, "g1", &vault, None, serde_json::json!({"proxy": {"id": "p2"}}), false);
+        host_in(&db, &crypto, "a", &vault, "none", None, Some("g1"), with("a", serde_json::json!({"proxy": {"none": true}})));
+        assert_eq!(proxy_name(&db, &crypto, "a"), None);
+    }
+
+    #[test]
+    fn a_deleted_proxy_fails_the_route() {
+        let (db, crypto, vault) = fixture();
+        let other = uuid::Uuid::new_v4().to_string();
+        proxy_row(&db, &crypto, "pd", &vault, "corp", socks(1080), true);
+        proxy_row(&db, &crypto, "px", &other, "far", socks(1080), false);
+        host_in(&db, &crypto, "a", &vault, "none", None, None, with("a", serde_json::json!({"proxy": {"id": "pd"}})));
+        host_in(&db, &crypto, "b", &vault, "none", None, None, with("b", serde_json::json!({"proxy": {"id": "nope"}})));
+        host_in(&db, &crypto, "c", &vault, "none", None, None, with("c", serde_json::json!({"proxy": {"id": "px"}})));
+        assert_eq!(effective_proxy(&db, &crypto, "a").unwrap_err(), "Proxy \"corp\" is unavailable");
+        assert_eq!(effective_proxy(&db, &crypto, "b").unwrap_err(), "Proxy \"nope\" is unavailable");
+        assert_eq!(effective_proxy(&db, &crypto, "c").unwrap_err(), "Proxy \"far\" is unavailable");
+        // Never a direct connection instead.
+        assert!(resolve_saved_route(&db, &crypto, "a").is_err());
+    }
+
+    #[test]
+    fn a_broken_group_walk_fails_proxy_resolution() {
+        let (db, crypto, vault) = fixture();
+        group_with(&db, &crypto, "gone", &vault, None, serde_json::json!({}), true);
+        group_with(&db, &crypto, "child", &vault, Some("gone"), serde_json::json!({}), false);
+        host_in(&db, &crypto, "a", &vault, "none", None, Some("child"), plain("a"));
+        assert!(effective_proxy(&db, &crypto, "a").unwrap_err().contains("gone"));
+    }
+
+    #[test]
+    fn the_first_hops_proxy_carries_the_route() {
+        let (db, crypto, vault) = fixture();
+        proxy_row(&db, &crypto, "pa", &vault, "dest-proxy", socks(1080), false);
+        proxy_row(&db, &crypto, "pb", &vault, "jump-proxy", socks(1081), false);
+        host_in(&db, &crypto, "j", &vault, "none", None, None, with("j", serde_json::json!({"proxy": {"id": "pb"}})));
+        host_in(&db, &crypto, "t", &vault, "none", None, None, with("t", serde_json::json!({"proxy": {"id": "pa"}, "jumpChain": ["j"]})));
+        host_in(&db, &crypto, "u", &vault, "none", None, None, with("u", serde_json::json!({"proxy": {"id": "pa"}})));
+        let routed = resolve_saved_route(&db, &crypto, "t").unwrap();
+        assert_eq!(routed.jumps[0].config.proxy.as_ref().map(|p| p.id.as_str()), Some("pb"));
+        assert!(routed.target.proxy.is_none());
+        assert_eq!(first_hop_proxy(&routed).map(|p| p.id.as_str()), Some("pb"));
+        let direct = resolve_saved_route(&db, &crypto, "u").unwrap();
+        assert_eq!(direct.target.proxy.as_ref().map(|p| p.id.as_str()), Some("pa"));
+        let info = first_hop_proxy_info(&db, &crypto, "t").unwrap().unwrap();
+        assert_eq!((info.id.as_str(), info.name.as_str(), info.kind.as_str(), info.command), ("pb", "jump-proxy", "socks5", None));
+    }
+
+    #[tokio::test]
+    async fn a_changed_command_is_not_approved() {
+        let (db, crypto, vault) = fixture();
+        crate::proxy::approve_for_test("p-changed", "old");
+        proxy_row(&db, &crypto, "p-changed", &vault, "corp-cmd", serde_json::json!({"kind": "command", "command": "new"}), false);
+        host_in(&db, &crypto, "h", &vault, "none", None, None, with("h", serde_json::json!({"proxy": {"id": "p-changed"}})));
+        let p = effective_proxy(&db, &crypto, "h").unwrap().unwrap();
+        let info = first_hop_proxy_info(&db, &crypto, "h").unwrap().unwrap();
+        assert_eq!((info.kind.as_str(), info.command.as_deref()), ("command", Some("new")));
+        let err = crate::proxy::open_stream(&p, "h.internal", 22, "user", std::time::Duration::from_secs(5)).await.err().unwrap();
+        assert_eq!(err, "Proxy \"corp-cmd\": command not approved on this device");
+    }
+
+    #[tokio::test]
+    async fn connects_over_a_socks_proxy() {
+        let jump = jump_server().await;
+        let seen = Arc::new(std::sync::Mutex::new(String::new()));
+        let port = crate::proxy::tests::socks_server(None, 0, jump, seen.clone()).await;
+        let p = crate::proxy::ResolvedProxy {
+            id: "s".into(),
+            name: "corp".into(),
+            dial: crate::proxy::ProxyDial::Socks5 { host: "127.0.0.1".into(), port, username: String::new(), password: String::new() },
+        };
+        let stream = crate::proxy::open_stream(&p, "jump.internal", 22, "u", std::time::Duration::from_secs(5)).await.unwrap();
+        let mut handle = russh::client::connect_stream(Arc::new(russh::client::Config::default()), stream, TestClient).await.unwrap();
+        assert!(handle.authenticate_none("u").await.unwrap().success());
+        assert_eq!(*seen.lock().unwrap(), "jump.internal:22");
+    }
+
+    #[test]
+    fn defaults_report_the_group_proxy() {
+        let (db, crypto, vault) = fixture();
+        proxy_row(&db, &crypto, "p1", &vault, "corp", socks(1080), false);
+        group_with(&db, &crypto, "Prod", &vault, None, serde_json::json!({"proxy": {"id": "p1"}}), false);
+        group_with(&db, &crypto, "Web", &vault, Some("Prod"), serde_json::json!({}), false);
+        group_with(&db, &crypto, "Direct", &vault, Some("Prod"), serde_json::json!({"proxy": {"none": true}}), false);
+        let web = crate::host_inherit::defaults(&db, &crypto, Some("Web"), &vault);
+        assert_eq!((web["proxyId"].as_str(), web["proxyName"].as_str(), web["proxyFrom"].as_str()), (Some("p1"), Some("corp"), Some("Prod")));
+        let direct = crate::host_inherit::defaults(&db, &crypto, Some("Direct"), &vault);
+        assert_eq!((direct["proxyId"].is_null(), direct["proxyFrom"].as_str()), (true, Some("Direct")));
+        assert!(crate::host_inherit::defaults(&db, &crypto, None, &vault).get("proxyFrom").is_none());
     }
 }

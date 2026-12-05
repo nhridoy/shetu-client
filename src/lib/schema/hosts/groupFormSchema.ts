@@ -8,7 +8,10 @@ import {
   KEEPALIVE_ERROR,
   keepaliveOk,
   PORT_ERROR,
+  PROXY_ERROR,
   portOk,
+  proxyModeSchema,
+  proxySet,
 } from "./hostFormSchema";
 
 // Every field except the name is optional: empty means "this group doesn't set it".
@@ -40,6 +43,8 @@ export const groupFormSchema = z
     forwardAgent: z.enum(["unset", "on", "off"]),
     jumpMode: jumpModeSchema,
     jumpChain: jumpChainSchema,
+    proxyMode: proxyModeSchema,
+    proxyId: z.string(),
     env: envRowsSchema,
     startupMode: z.enum(["none", "snippet", "command"]),
     startupSnippetId: z.string().optional(),
@@ -49,7 +54,8 @@ export const groupFormSchema = z
     error: "Select a snippet",
     path: ["startupSnippetId"],
   })
-  .refine(jumpChainSet, JUMP_CHAIN_ERROR);
+  .refine(jumpChainSet, JUMP_CHAIN_ERROR)
+  .refine(proxySet, PROXY_ERROR);
 
 export type GroupFormSchema = z.infer<typeof groupFormSchema>;
 export type GroupFormValues = z.input<typeof groupFormSchema>;
@@ -66,6 +72,8 @@ export const groupFormDefaultValues: GroupFormValues = {
   forwardAgent: "unset",
   jumpMode: "inherit",
   jumpChain: [],
+  proxyMode: "inherit",
+  proxyId: "",
   env: [],
   startupMode: "none",
   startupSnippetId: "",
