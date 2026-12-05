@@ -15,8 +15,9 @@ struct Exported {
     /// The effective jump chain's host names, first hop first.
     jumps: Vec<String>,
     key: Option<String>,
-    /// The host's own effective proxy (ssh_config only).
-    proxy: Option<crate::proxy::ResolvedProxy>,
+    /// The host's own effective proxy (ssh_config only). An unusable one only fails the export
+    /// when a written block uses it.
+    proxy: Result<Option<crate::proxy::ResolvedProxy>, String>,
 }
 
 /// Group names from the root down to `id`, following `parent_id` (cycle- and depth-safe).
@@ -88,7 +89,7 @@ fn hosts(db: &LocalDb, crypto: &CryptoState, vault_id: &str, group_id: Option<&s
                 .key_id
                 .and_then(|id| host_inherit::usable_key(db, &id, &row.vault_id))
                 .and_then(|k| k.name),
-            proxy: None,
+            proxy: Ok(None),
         }
     };
     // ssh_config only; an unusable proxy fails the export, like an unusable jump host.
@@ -119,7 +120,7 @@ fn hosts(db: &LocalDb, crypto: &CryptoState, vault_id: &str, group_id: Option<&s
         let hops = hops_of(row)?;
         needed.extend(hops.iter().cloned());
         let mut exported = build(row, &payload, &hops);
-        exported.proxy = proxy_of(row)?;
+        exported.proxy = proxy_of(row);
         out.push((exported, false));
     }
     out.sort_by(|(a, _), (b, _)| (&a.group, &a.name).cmp(&(&b.group, &b.name)));
@@ -135,7 +136,7 @@ fn hosts(db: &LocalDb, crypto: &CryptoState, vault_id: &str, group_id: Option<&s
         let hops = hops_of(row)?;
         needed.extend(hops.iter().cloned());
         let mut exported = build(row, &payload, &hops);
-        exported.proxy = proxy_of(row)?;
+        exported.proxy = proxy_of(row);
         out.push((exported, true));
     }
     Ok(out)
@@ -209,15 +210,16 @@ fn ssh_config(hosts: &[(Exported, bool)]) -> Result<String, String> {
             }
         }
         // Behind jump hosts the route never uses the host's own proxy.
-        let own_proxy = if h.jumps.is_empty() { h.proxy.as_ref() } else { None };
-        block(&mut out, h, &h.name, (!jumps.is_empty()).then(|| jumps.join(",")).as_deref(), own_proxy);
+        let own_proxy = if h.jumps.is_empty() { h.proxy.clone()? } else { None };
+        block(&mut out, h, &h.name, (!jumps.is_empty()).then(|| jumps.join(",")).as_deref(), own_proxy.as_ref());
     }
     for name in direct {
         out.push_str(&format!("\n# {}, reached directly: Shetu connects a first jump host without its own jump hosts", name.replace(char::is_control, "")));
         // Reached directly through its own proxy; a ProxyCommand replaces `ProxyJump none`.
         let hop = routed[name];
-        let command = matches!(hop.proxy.as_ref().map(|p| &p.dial), Some(crate::proxy::ProxyDial::Command { .. }));
-        block(&mut out, hop, &format!("{name}.no-jump"), (!command).then_some("none"), hop.proxy.as_ref());
+        let proxy = hop.proxy.clone()?;
+        let command = matches!(proxy.as_ref().map(|p| &p.dial), Some(crate::proxy::ProxyDial::Command { .. }));
+        block(&mut out, hop, &format!("{name}.no-jump"), (!command).then_some("none"), proxy.as_ref());
     }
     Ok(out)
 }
@@ -441,6 +443,18 @@ mod tests {
         host_in(&db, &crypto, "sh", &vault, "password", None, None, json!({"address": "s.example.com", "username": "me", "proxy": {"id": "ps"}}));
         let out = export(&db, &crypto, &vault, None, "ssh_config").unwrap();
         assert!(out.contains("Host sh\n  HostName s.example.com\n  User me\n  Port 22\n  # proxy: corp (socks5 proxy.corp:1080, not exported)\n"), "{out}");
+    }
+
+    #[test]
+    fn an_unused_proxy_does_not_block_the_export() {
+        use crate::ssh_route::tests::proxy_row;
+        let (db, crypto, vault) = vault();
+        proxy_row(&db, &crypto, "pgone", &vault, "gone", json!({"kind": "socks5", "host": "p", "port": 1080}), true);
+        // Behind a jump host its own proxy is never used, so it can't block the export.
+        host_in(&db, &crypto, "behind", &vault, "password", None, None, json!({"address": "b.example.com", "username": "me", "proxy": {"id": "pgone"}, "jumpChain": ["bastion"]}));
+        assert!(export(&db, &crypto, &vault, None, "ssh_config").is_ok());
+        host_in(&db, &crypto, "direct", &vault, "password", None, None, json!({"address": "d.example.com", "username": "me", "proxy": {"id": "pgone"}}));
+        assert_eq!(export(&db, &crypto, &vault, None, "ssh_config").unwrap_err(), "direct: Proxy \"gone\" is unavailable");
     }
 
     #[test]

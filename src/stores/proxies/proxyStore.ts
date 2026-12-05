@@ -6,7 +6,7 @@ import { deleteRow, listRows, notifyLocalMutation } from "@/lib/db/db";
 import { useVaultStore } from "@/stores/vault/vaultStore";
 
 /** List entry: plaintext columns only. The password never lives in store state. */
-export interface Proxy {
+export interface SavedProxy {
   id: string;
   name: string;
   vaultId: string;
@@ -30,7 +30,7 @@ export interface ProxyView {
 export type ProxyPatch = Record<string, string | number | null | undefined>;
 
 interface ProxyState {
-  proxies: Proxy[];
+  proxies: SavedProxy[];
   isLoading: boolean;
   error: string | null;
   fetchProxies: (vaultId?: string) => Promise<void>;
@@ -52,7 +52,7 @@ function errorMessage(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
 
-function fromRow(row: SyncRow): Proxy {
+function fromRow(row: SyncRow): SavedProxy {
   return {
     id: row.id,
     name: row.name ?? "",

@@ -197,6 +197,18 @@ describe("ProxyList", () => {
     expect(text()).toContain("SOCKS5 · proxy.corp:1080");
   });
 
+  it("shows only the current vault's proxies", async () => {
+    useProxyStore.setState({
+      proxies: [
+        proxy,
+        { ...proxy, id: "p2", name: "elsewhere", vaultId: "v2" },
+      ],
+    });
+    await render(<ProxyList />);
+    expect(text()).toContain("corp");
+    expect(text()).not.toContain("elsewhere");
+  });
+
   it("delete warns about hosts and groups that use it", async () => {
     useProxyStore.setState({ proxies: [proxy] });
     proxyUsage.mockResolvedValueOnce({ hosts: 2, groups: 1 });

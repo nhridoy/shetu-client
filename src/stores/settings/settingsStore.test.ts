@@ -199,4 +199,18 @@ describe("proxy command approvals", () => {
       approvals: { p2: "ssh -W %h:%p jump" },
     });
   });
+
+  it("an approval reaches Rust before updateSetting resolves", async () => {
+    let landed = false;
+    mocks.invoke.mockImplementation(async (cmd: string) => {
+      if (cmd === "set_proxy_command_approvals") {
+        await new Promise((r) => setTimeout(r, 20));
+        landed = true;
+      }
+    });
+    await useSettingsStore
+      .getState()
+      .updateSetting("proxyCommandApprovals", { p3: "nc %h %p" });
+    expect(landed).toBe(true);
+  });
 });

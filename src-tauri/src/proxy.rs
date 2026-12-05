@@ -6,7 +6,7 @@ use std::pin::Pin;
 use std::sync::{Arc, LazyLock, Mutex, RwLock};
 use std::task::{Context, Poll};
 use std::time::Duration;
-use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 use tokio::net::TcpStream;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -67,16 +67,29 @@ pub(crate) fn approve_for_test(id: &str, command: &str) {
 }
 
 /// A host name or username that is safe to put in a shell line unquoted (OpenSSH's rule for
-/// `%h`/`%r`, CVE-2023-51385): no leading `-`, only letters, digits and `._:@[]-`.
+/// `%h`/`%r`, CVE-2023-51385): no leading `-`, only letters, digits and `._:@-`. No brackets:
+/// unquoted, `[fe80::1]` is a shell pattern that can expand to a file name.
 pub(crate) fn safe_word(word: &str) -> bool {
     !word.is_empty()
         && !word.starts_with('-')
         && word
             .chars()
-            .all(|c| c.is_ascii_alphanumeric() || "._:@[]-".contains(c))
+            .all(|c| c.is_ascii_alphanumeric() || "._:@-".contains(c))
+}
+
+/// Whether `command` has a `%<token>` that `substitute` expands (`%%` is a literal `%`).
+pub(crate) fn uses_token(command: &str, token: char) -> bool {
+    let mut chars = command.chars();
+    while let Some(c) = chars.next() {
+        if c == '%' && chars.next() == Some(token) {
+            return true;
+        }
+    }
+    false
 }
 
 /// How long a command may take to produce its first byte (a browser sign-in) before giving up.
+/// The caller's connect timeout doesn't apply to commands; this limit does.
 const FIRST_BYTE_LIMIT: Duration = Duration::from_secs(300);
 
 /// `%h` host, `%p` port, `%r` remote user, `%%` a literal `%`; other `%x` stay as written.
@@ -104,7 +117,8 @@ pub fn substitute(command: &str, host: &str, port: u16, user: &str) -> String {
 }
 
 /// A stream to `target_host:target_port` through `proxy`. SOCKS5/HTTP finish within `timeout`;
-/// a command may take as long as it needs to produce its first byte (e.g. a browser sign-in).
+/// a command ignores `timeout` and may take up to `FIRST_BYTE_LIMIT` (5 minutes) to produce its
+/// first byte (e.g. a browser sign-in).
 pub async fn open_stream(
     proxy: &ResolvedProxy,
     target_host: &str,
@@ -147,12 +161,12 @@ pub async fn open_stream(
             }
             // Approval covers the command, not synced host data pasted into it: refuse anything
             // a shell could read as more than one plain word.
-            if command.contains("%h") && !safe_word(target_host) {
+            if uses_token(command, 'h') && !safe_word(target_host) {
                 return Err(named(format!(
                     "the host name \"{target_host}\" can't be used in a command"
                 )));
             }
-            if command.contains("%r") && !safe_word(remote_user) {
+            if uses_token(command, 'r') && !safe_word(remote_user) {
                 return Err(named(format!(
                     "the username \"{remote_user}\" can't be used in a command"
                 )));
@@ -240,6 +254,9 @@ async fn socks5(
     s.write_all(&request).await.map_err(io)?;
     let mut reply = [0u8; 4];
     s.read_exact(&mut reply).await.map_err(io)?;
+    if reply[0] != 5 || reply[2] != 0 {
+        return Err("not a SOCKS5 proxy".into());
+    }
     if reply[1] != 0 {
         let reason = SOCKS_REPLIES
             .get(reply[1] as usize)
@@ -286,23 +303,31 @@ async fn http_connect(
     }
     head.push_str("\r\n");
     s.write_all(head.as_bytes()).await.map_err(io)?;
-    // Byte by byte, so nothing after the header is consumed.
-    let mut answer = Vec::new();
+    // Byte by byte, so nothing after the header is consumed. Informational (1xx) answers come
+    // before the final one; all share one size budget.
+    let mut budget = 16 * 1024;
     let mut byte = [0u8; 1];
-    while !answer.ends_with(b"\r\n\r\n") {
-        if answer.len() > 16 * 1024 {
-            return Err("the proxy's answer is too long".into());
+    loop {
+        let mut answer = Vec::new();
+        while !answer.ends_with(b"\r\n\r\n") {
+            if budget == 0 {
+                return Err("the proxy's answer is too long".into());
+            }
+            budget -= 1;
+            s.read_exact(&mut byte).await.map_err(io)?;
+            answer.push(byte[0]);
         }
-        s.read_exact(&mut byte).await.map_err(io)?;
-        answer.push(byte[0]);
+        let text = String::from_utf8_lossy(&answer);
+        let status = text.lines().next().unwrap_or_default().trim();
+        let code = status.split_whitespace().nth(1).unwrap_or_default();
+        if status.starts_with("HTTP/") && code.len() == 3 && code.starts_with('1') {
+            continue;
+        }
+        if !(status.starts_with("HTTP/") && code.starts_with('2') && code.len() == 3) {
+            return Err(format!("the proxy answered {status}"));
+        }
+        return Ok(Box::new(s));
     }
-    let text = String::from_utf8_lossy(&answer);
-    let status = text.lines().next().unwrap_or_default().trim();
-    let code = status.split_whitespace().nth(1).unwrap_or_default();
-    if !(status.starts_with("HTTP/") && code.starts_with('2') && code.len() == 3) {
-        return Err(format!("the proxy answered {status}"));
-    }
-    Ok(Box::new(s))
 }
 
 /// Keeps the command running for as long as the stream lives.
@@ -338,6 +363,8 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for WithChild<S> {
 }
 
 const STDERR_LINES: usize = 5;
+/// At most this much of the command's error output is kept for the message.
+const STDERR_BYTES: usize = 1024;
 
 async fn command_stream(line: &str) -> Result<ProxyStream, String> {
     command_stream_limited(line, FIRST_BYTE_LIMIT).await
@@ -350,8 +377,9 @@ async fn command_stream_limited(
     #[cfg(windows)]
     let mut cmd = {
         let mut c = tokio::process::Command::new("cmd");
-        // `arg` would escape quotes the C-runtime way, which cmd doesn't understand.
-        c.arg("/C").raw_arg(line);
+        // `arg` would escape quotes the C-runtime way, which cmd doesn't understand. With /S, cmd
+        // strips exactly the outer pair of quotes, so quoted paths and arguments survive.
+        c.raw_arg(format!("/S /C \"{line}\""));
         // No console window flashing up.
         c.creation_flags(0x0800_0000);
         c
@@ -378,17 +406,17 @@ async fn command_stream_limited(
         .take()
         .ok_or("couldn't open the command's output")?;
     // Keep draining stderr (a full pipe would block the command); remember the last lines.
-    let last = Arc::new(Mutex::new(VecDeque::<String>::new()));
-    let stderr_done = child.stderr.take().map(|stderr| {
+    // Raw bytes, so a long line or non-UTF-8 output can't stop the draining or grow memory.
+    let last = Arc::new(Mutex::new(VecDeque::<u8>::new()));
+    let stderr_done = child.stderr.take().map(|mut stderr| {
         let last = Arc::clone(&last);
         tokio::spawn(async move {
-            let mut lines = tokio::io::BufReader::new(stderr).lines();
-            while let Ok(Some(line)) = lines.next_line().await {
+            let mut chunk = [0u8; 4096];
+            while let Ok(n @ 1..) = stderr.read(&mut chunk).await {
                 let mut last = last.lock().unwrap_or_else(|e| e.into_inner());
-                if last.len() == STDERR_LINES {
-                    last.pop_front();
-                }
-                last.push_back(line);
+                last.extend(&chunk[..n]);
+                let extra = last.len().saturating_sub(STDERR_BYTES);
+                last.drain(..extra);
             }
         })
     });
@@ -414,12 +442,19 @@ async fn command_stream_limited(
                 Ok(Ok(s)) => format!(" ({s})"),
                 _ => String::new(),
             };
-            let lines: Vec<String> = last
+            let tail: Vec<u8> = last
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .iter()
-                .cloned()
+                .copied()
                 .collect();
+            let text = String::from_utf8_lossy(&tail);
+            let lines: Vec<&str> = text
+                .lines()
+                .map(str::trim)
+                .filter(|l| !l.is_empty())
+                .collect();
+            let lines = &lines[lines.len().saturating_sub(STDERR_LINES)..];
             Err(if lines.is_empty() {
                 format!("command exited{status} before connecting")
             } else {
@@ -686,6 +721,7 @@ pub(crate) mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn command_proxy_relays_bytes() {
         if std::process::Command::new("python3")
@@ -761,10 +797,113 @@ pub(crate) mod tests {
             err,
             "Proxy \"corp-cmd\": the username \"-oProxyCommand=x\" can't be used in a command"
         );
-        assert!(safe_word("db-1.internal") && safe_word("[fe80::1]") && safe_word("u@corp"));
-        assert!(!safe_word("a b") && !safe_word("a&b") && !safe_word("-x") && !safe_word(""));
+        assert!(safe_word("db-1.internal") && safe_word("fe80::1") && safe_word("u@corp"));
+        // Brackets are a shell pattern: `[fe80::1]` could expand to a file name.
+        assert!(
+            !safe_word("[fe80::1]")
+                && !safe_word("a b")
+                && !safe_word("a&b")
+                && !safe_word("-x")
+                && !safe_word("")
+        );
     }
 
+    #[test]
+    fn escaped_percent_tokens_are_not_checked() {
+        assert!(
+            !uses_token("echo 100%%r", 'r')
+                && uses_token("a %%%r", 'r')
+                && uses_token("nc %h %p", 'h')
+        );
+        assert!(!uses_token("nc %p", 'h'));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn stderr_tail_survives_bad_bytes_and_long_lines() {
+        let err = command_stream_limited(
+            "head -c 100000 /dev/zero | tr '\\0' x >&2; printf '\\n\\377 nope' >&2; exit 3",
+            Duration::from_secs(5),
+        )
+        .await
+        .err()
+        .unwrap();
+        assert!(
+            err.contains("nope") && err.contains("exit status: 3"),
+            "{}",
+            &err[err.len().saturating_sub(200)..]
+        );
+        assert!(err.len() < 4096, "{} bytes", err.len());
+    }
+
+    #[tokio::test]
+    async fn http_skips_informational_responses() {
+        let target = echo_server().await;
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let (mut s, _) = listener.accept().await.unwrap();
+            let mut head = Vec::new();
+            let mut byte = [0u8; 1];
+            while !head.ends_with(b"\r\n\r\n") {
+                s.read_exact(&mut byte).await.unwrap();
+                head.push(byte[0]);
+            }
+            s.write_all(b"HTTP/1.1 103 Early Hints\r\nLink: </x>\r\n\r\nHTTP/1.1 200 OK\r\n\r\n")
+                .await
+                .unwrap();
+            let mut up = TcpStream::connect(("127.0.0.1", target)).await.unwrap();
+            let _ = tokio::io::copy_bidirectional(&mut s, &mut up).await;
+        });
+        let p = proxy(
+            "h3",
+            "squid",
+            ProxyDial::Http {
+                host: "127.0.0.1".into(),
+                port,
+                username: String::new(),
+                password: String::new(),
+            },
+        );
+        ping(open_stream(&p, "db.internal", 22, "me", T).await.unwrap()).await;
+    }
+
+    #[tokio::test]
+    async fn socks5_malformed_reply_is_refused() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let (mut s, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 64];
+            let _ = s.read(&mut buf).await;
+            s.write_all(&[5, 0]).await.unwrap();
+            let _ = s.read(&mut buf).await;
+            // Wrong version in a "success" reply.
+            s.write_all(&[4, 0, 0, 1, 127, 0, 0, 1, 0, 0])
+                .await
+                .unwrap();
+        });
+        let p = proxy(
+            "s4",
+            "corp",
+            ProxyDial::Socks5 {
+                host: "127.0.0.1".into(),
+                port,
+                username: String::new(),
+                password: String::new(),
+            },
+        );
+        let err = open_stream(&p, "db.internal", 22, "me", T)
+            .await
+            .err()
+            .unwrap();
+        assert!(
+            err.starts_with("Proxy \"corp\": ") && err.contains("not a SOCKS5 proxy"),
+            "{err}"
+        );
+    }
+
+    #[cfg(unix)]
     #[tokio::test]
     async fn a_silent_command_gives_up() {
         let err = command_stream_limited("sleep 5", Duration::from_millis(200))
@@ -774,6 +913,7 @@ pub(crate) mod tests {
         assert!(err.contains("produced no output"), "{err}");
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn a_command_that_exits_reports_stderr() {
         let cmd = "echo nope >&2; exit 3";
@@ -790,5 +930,6 @@ pub(crate) mod tests {
             err.starts_with("Proxy \"broken\": command exited") && err.contains("nope"),
             "{err}"
         );
+        assert!(err.contains("exit status: 3"), "{err}");
     }
 }

@@ -3,7 +3,7 @@ import {
   PlusIcon,
   TrashIcon,
 } from "@phosphor-icons/react";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import ProxyModal from "@/components/proxies/ProxyModal";
 import { Button } from "@/components/ui/Button";
 import ConfirmDeleteDialog from "@/components/ui/ConfirmDeleteDialog";
@@ -11,8 +11,8 @@ import { EmptyState } from "@/components/ui/EmptyState";
 import { SectionHeader } from "@/components/ui/SectionHeader";
 import { PROXY_KIND_LABELS } from "@/lib/schema/proxies/proxyFormSchema";
 import {
-  type Proxy,
   type ProxyView,
+  type SavedProxy,
   useProxyStore,
 } from "@/stores/proxies/proxyStore";
 import { useVaultStore } from "@/stores/vault/vaultStore";
@@ -35,12 +35,17 @@ const summary = (view: ProxyView) =>
     : `${PROXY_KIND_LABELS[view.kind]} · ${view.host}:${view.port}`;
 
 export default function ProxyList() {
-  const proxies = useProxyStore((s) => s.proxies);
   const currentVaultId = useVaultStore((s) => s.currentVaultId);
+  // Another vault's rows can linger while this vault's list loads.
+  const all = useProxyStore((s) => s.proxies);
+  const proxies = useMemo(
+    () => all.filter((p) => p.vaultId === currentVaultId),
+    [all, currentVaultId],
+  );
   const [summaries, setSummaries] = useState<Record<string, string>>({});
-  const [editing, setEditing] = useState<Proxy | "new" | null>(null);
+  const [editing, setEditing] = useState<SavedProxy | "new" | null>(null);
   const [deleting, setDeleting] = useState<{
-    proxy: Proxy;
+    proxy: SavedProxy;
     message: string;
   } | null>(null);
 
@@ -64,7 +69,7 @@ export default function ProxyList() {
     };
   }, [proxies]);
 
-  const askDelete = async (proxy: Proxy) => {
+  const askDelete = async (proxy: SavedProxy) => {
     const usage = await useProxyStore
       .getState()
       .proxyUsage(proxy.id, proxy.vaultId)

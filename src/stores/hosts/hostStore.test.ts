@@ -276,10 +276,10 @@ describe("hostStore", () => {
       sort_order: 0,
     } as never);
     await useHostStore.getState().updateHost("h1", { proxy: { id: "p1" } });
+    const call = mockUpsert.mock.calls.at(-1);
+    if (!call) throw new Error("no save recorded");
     expect(
-      JSON.parse(
-        (mockUpsert.mock.calls.at(-1)?.[2] as { plaintext: string }).plaintext,
-      ).proxy,
+      JSON.parse((call[2] as { plaintext: string }).plaintext).proxy,
     ).toEqual({ id: "p1" });
   });
 

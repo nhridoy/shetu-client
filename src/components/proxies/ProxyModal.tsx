@@ -16,8 +16,8 @@ import {
   proxyFormSchema,
 } from "@/lib/schema/proxies/proxyFormSchema";
 import {
-  type Proxy,
   type ProxyPatch,
+  type SavedProxy,
   useProxyStore,
 } from "@/stores/proxies/proxyStore";
 import { useVaultStore } from "@/stores/vault/vaultStore";
@@ -27,7 +27,7 @@ export default function ProxyModal({
   onClose,
   onSaved,
 }: {
-  proxy?: Proxy;
+  proxy?: SavedProxy;
   onClose: () => void;
   onSaved: (id: string) => void;
 }) {

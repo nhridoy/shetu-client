@@ -74,7 +74,7 @@ function pushSshDefaults(s: AppSettings) {
 }
 
 function pushProxyCommandApprovals(approvals: Record<string, string>) {
-  void invoke("set_proxy_command_approvals", { approvals }).catch(() => {});
+  return invoke("set_proxy_command_approvals", { approvals }).catch(() => {});
 }
 
 function mergeSettings(saved: Partial<AppSettings> | null): AppSettings {
@@ -204,7 +204,7 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
     markLoaded();
     pushTrustNewHosts(settings.trustNewHosts);
     pushSshDefaults(settings);
-    pushProxyCommandApprovals(settings.proxyCommandApprovals);
+    void pushProxyCommandApprovals(settings.proxyCommandApprovals);
   },
 
   updateSetting: async (key, value) => {
@@ -212,8 +212,9 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
     set({ settings: next });
     if (key.startsWith("ssh")) pushSshDefaults(next);
     if (key === "trustNewHosts") pushTrustNewHosts(value as boolean);
+    // Awaited: a connect right after an approval must find it already in Rust.
     if (key === "proxyCommandApprovals")
-      pushProxyCommandApprovals(value as Record<string, string>);
+      await pushProxyCommandApprovals(value as Record<string, string>);
     try {
       const store = await load(STORE_KEY, { autoSave: false });
       await store.set(key, value);

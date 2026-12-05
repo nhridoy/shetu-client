@@ -183,7 +183,13 @@ pub(crate) fn parse_hosts(home: &Path) -> Result<(Vec<ParsedHost>, Vec<String>, 
                 .filter(|j| !(j.len() == 1 && j[0].trim().eq_ignore_ascii_case("none")))
                 .map(|j| j.join(",")),
             // The parser keeps quoted words (quotes included) as single words.
-            proxy_command: p.unsupported_fields.get("proxycommand").filter(|args| !args.is_empty()).map(|args| args.join(" ")),
+            // A lone quoted word loses its quotes in the parser; put them back so it stays one word.
+            proxy_command: p.unsupported_fields.get("proxycommand").filter(|args| !args.is_empty()).map(|args| {
+                args.iter()
+                    .map(|a| if a.contains(char::is_whitespace) && !a.starts_with(['"', '\'']) { format!("\"{a}\"") } else { a.clone() })
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            }),
             identity_files: p.identity_file.unwrap_or_default(),
         });
     }
@@ -364,12 +370,14 @@ mod tests {
     fn proxy_command_is_read() {
         let home = temp_home(&[(
             "config",
-            "Host cf\n  HostName cf.internal\n  ProxyCommand cloudflared access ssh --hostname %h\nHost q\n  ProxyCommand sh -c \"nc %h %p\"\nHost off\n  ProxyCommand none\n",
+            "Host cf\n  HostName cf.internal\n  ProxyCommand cloudflared access ssh --hostname %h\nHost q\n  ProxyCommand sh -c \"nc %h %p\"\nHost off\n  ProxyCommand none\nHost sp\n  ProxyCommand \"/opt/Proxy Tools/relay\"\n",
         )]);
         let (hosts, _, _) = parse_hosts(&home).unwrap();
         assert_eq!(find(&hosts, "cf").proxy_command.as_deref(), Some("cloudflared access ssh --hostname %h"));
         assert_eq!(find(&hosts, "q").proxy_command.as_deref(), Some("sh -c \"nc %h %p\""));
         assert_eq!(find(&hosts, "off").proxy_command.as_deref(), Some("none"));
+        // A lone quoted path loses its quotes in the parser; they're put back.
+        assert_eq!(find(&hosts, "sp").proxy_command.as_deref(), Some("\"/opt/Proxy Tools/relay\""));
     }
 
     #[test]

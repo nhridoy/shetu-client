@@ -150,12 +150,23 @@ export function useFileOperations({
               },
             });
           } else {
+            const started = disconnectsRef.current;
             await confirmProxyCommand(hostId);
+            const username = await resolveUsernameOrAsk(paneId, hostId);
+            // Closed while a question was open: don't open a session nobody will use.
+            if (disconnectsRef.current !== started)
+              throw new ConnectCancelled("The pane was closed");
             await invoke("sftp_connect_saved", {
               sessionId: paneId,
               hostId,
-              username: await resolveUsernameOrAsk(paneId, hostId),
+              username,
             });
+            if (disconnectsRef.current !== started) {
+              await invoke("sftp_disconnect", { sessionId: paneId }).catch(
+                () => {},
+              );
+              throw new ConnectCancelled("The pane was closed");
+            }
           }
 
           const provider = new RemoteFileProviderImpl(hostId, paneId);

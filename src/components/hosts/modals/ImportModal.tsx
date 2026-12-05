@@ -173,9 +173,9 @@ export default function ImportModal({
     [preview, hosts, groups, groupId],
   );
   const selected = rows.filter((r) => !r.existing && !unchecked.has(r.id));
-  // The names runImport gives the proxies it saves.
+  // The names runImport will give the proxies it saves: only for hosts it creates.
   const previewProxyNames = proxyNames(
-    rows.flatMap((r) =>
+    selected.flatMap((r) =>
       r.proxyCommand && r.proxyCommand !== "none" ? [r.proxyCommand] : [],
     ),
   );
@@ -360,7 +360,7 @@ export default function ImportModal({
                   {r.hostname}:{r.port}
                   {r.key && ` · ${r.key.path}`}
                   {r.proxyCommand &&
-                    r.proxyCommand !== "none" &&
+                    previewProxyNames.has(r.proxyCommand) &&
                     ` · proxy ${previewProxyNames.get(r.proxyCommand)}`}
                   {r.jumpChainAliases &&
                     ` · via ${r.jumpChainAliases

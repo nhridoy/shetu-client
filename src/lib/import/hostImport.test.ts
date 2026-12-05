@@ -653,17 +653,40 @@ describe("proxy commands", () => {
     expect(createHost.mock.calls[0][0].proxy).toEqual({ none: true });
   });
 
-  it("a proxy that can't be saved leaves the host without one, noted", async () => {
+  it("a host whose proxy can't be saved is not imported", async () => {
+    // It would otherwise connect directly, bypassing the proxy it needs.
     const { deps, createHost } = makeDeps({
       createProxy: vi.fn(async () => null),
     });
-    const rows = planSshImport(preview([host("a", { proxyCommand: cf })]), []);
+    const rows = planSshImport(
+      preview([host("a", { proxyCommand: cf }), host("plain")]),
+      [],
+    );
     const summary = await runSshImport(rows, {}, deps);
-    expect(createHost.mock.calls[0][0].proxy).toEqual({ none: true });
+    expect(createHost.mock.calls.map((c) => c[0].name)).toEqual(["plain"]);
     expect(summary.problems).toContainEqual({
       alias: "a",
-      message: "Couldn't save proxy cloudflared; imported without a proxy",
+      message: "Couldn't save proxy cloudflared; host not imported",
     });
+  });
+
+  it("ProxyCommand NONE in any case means no proxy", async () => {
+    const { deps, createHost } = makeDeps();
+    const rows = planSshImport(
+      preview([host("a", { proxyCommand: "NONE" })]),
+      [],
+    );
+    await runSshImport(rows, {}, deps);
+    expect(deps.createProxy).not.toHaveBeenCalled();
+    expect(createHost.mock.calls[0][0].proxy).toEqual({ none: true });
+  });
+
+  it("names never carry leading environment assignments", () => {
+    const names = proxyNames([
+      "SSHPASS=hunter2 sshpass -e ssh -W %h:%p bastion",
+      "A=1 B=2",
+    ]);
+    expect([...names.values()]).toEqual(["sshpass", "proxy"]);
   });
 
   it("same_first_word_gets_a_number", () => {
