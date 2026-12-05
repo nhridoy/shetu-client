@@ -36,6 +36,8 @@ export interface CertificateView {
   caFingerprint: string;
   expired: boolean;
   notYetValid: boolean;
+  /** The certificate's OpenSSH text (public). */
+  text: string;
 }
 
 interface KeyState {

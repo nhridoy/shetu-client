@@ -181,6 +181,8 @@ pub struct CertificateView {
     pub(crate) ca_fingerprint: String,
     pub(crate) expired: bool,
     pub(crate) not_yet_valid: bool,
+    /// The certificate's OpenSSH text (public), for comparing with another copy.
+    pub(crate) text: String,
 }
 
 pub(crate) fn certificate_view(cert: &Certificate, now: u64) -> CertificateView {
@@ -198,6 +200,7 @@ pub(crate) fn certificate_view(cert: &Certificate, now: u64) -> CertificateView 
             .to_string(),
         expired: !forever && now >= cert.valid_before(),
         not_yet_valid: now < cert.valid_after(),
+        text: cert.to_openssh().unwrap_or_default(),
     }
 }
 
@@ -427,6 +430,8 @@ pub(crate) mod tests {
                 .fingerprint(russh::keys::HashAlg::Sha256)
                 .to_string()
         );
+        // The certificate's own text, for comparing with another copy (imports).
+        assert_eq!(view.text, openssh(&cert));
         // The private key is still in the payload.
         assert!(super::key_payload(&db, &crypto, "k1").unwrap().1["privateKey"].is_string());
         super::set_certificate(&db, &crypto, "k1", None, DEVICE).unwrap();

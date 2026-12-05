@@ -23,6 +23,8 @@ pub struct ImportKey {
     pub status: &'static str,
     pub fingerprint: Option<String>,
     pub key_type: Option<String>,
+    /// The key's OpenSSH user certificate text, when one was found next to it (ssh_config only).
+    pub certificate: Option<String>,
 }
 
 #[derive(Serialize, Debug, Clone, PartialEq)]
@@ -166,6 +168,16 @@ fn windows_1252(bytes: &[u8]) -> String {
         .collect()
 }
 
+/// A user certificate file's text, if it's readable and a valid user certificate.
+pub(crate) fn read_certificate(path: &Path) -> Option<String> {
+    if is_network_path(path) {
+        return None;
+    }
+    let text = read_small_file(path)?;
+    crate::keys::parse_certificate(&text).ok()?;
+    Some(text.trim().to_string())
+}
+
 pub(crate) fn describe_key(path: &Path) -> ImportKey {
     let file_name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let mut key = ImportKey {
@@ -174,6 +186,7 @@ pub(crate) fn describe_key(path: &Path) -> ImportKey {
         status: "unreadable",
         fingerprint: None,
         key_type: None,
+        certificate: None,
     };
     if is_network_path(path) {
         return key;

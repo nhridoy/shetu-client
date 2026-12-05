@@ -151,6 +151,7 @@ pub(crate) struct ParsedHost {
     pub proxy_jump: Option<String>,
     pub proxy_command: Option<String>,
     pub identity_files: Vec<PathBuf>,
+    pub certificate_file: Option<PathBuf>,
 }
 
 pub(crate) fn parse_hosts(home: &Path) -> Result<(Vec<ParsedHost>, Vec<String>, Vec<String>), String> {
@@ -191,6 +192,7 @@ pub(crate) fn parse_hosts(home: &Path) -> Result<(Vec<ParsedHost>, Vec<String>, 
                     .join(" ")
             }),
             identity_files: p.identity_file.unwrap_or_default(),
+            certificate_file: p.certificate_file,
         });
     }
     Ok((hosts, match_files, scoped_files))
@@ -230,7 +232,12 @@ pub(crate) fn to_preview(home: &Path) -> Result<crate::import::ImportPreview, St
             hostname: h.hostname.clone(),
             port: h.port,
             user: h.user.clone(),
-            key: pick_key(h, home),
+            // `CertificateFile`, else OpenSSH's default `<key>-cert.pub` next to the key.
+            key: pick_key(h, home).map(|mut key| {
+                let cert = h.certificate_file.clone().unwrap_or_else(|| PathBuf::from(format!("{}-cert.pub", key.path)));
+                key.certificate = crate::import::read_certificate(&cert);
+                key
+            }),
             jump: h.proxy_jump.clone(),
             proxy_command: h.proxy_command.clone().filter(|_| h.proxy_jump.is_none()),
             folder: Vec::new(),
@@ -423,6 +430,40 @@ mod tests {
         assert_eq!(k.status, "ready");
         assert!(k.fingerprint.unwrap().starts_with("SHA256:"));
         assert_eq!(k.file_name, "work");
+    }
+
+    fn key_and_cert() -> (String, String) {
+        use crate::keys::tests::{random_key, sign_cert};
+        use russh::keys::ssh_key::certificate::CertType;
+        use russh::keys::{ssh_key::LineEnding, Algorithm};
+        let (ca, key) = (random_key(Algorithm::Ed25519), random_key(Algorithm::Ed25519));
+        let cert = sign_cert(&key, &ca, CertType::User, 0, u64::MAX);
+        (key.to_openssh(LineEnding::LF).unwrap().to_string(), cert.to_openssh().unwrap())
+    }
+
+    #[test]
+    fn certificate_file_is_read() {
+        let (pem, cert) = key_and_cert();
+        let home = temp_home(&[
+            ("config", "Host a\n  IdentityFile ~/.ssh/work\n  CertificateFile ~/.ssh/signed.pub\n"),
+            ("work", &pem),
+            ("signed.pub", &format!("{cert}\n")),
+        ]);
+        assert_eq!(only_key(&home).certificate.as_deref(), Some(cert.as_str()));
+    }
+
+    #[test]
+    fn cert_pub_next_to_the_key_is_read() {
+        let (pem, cert) = key_and_cert();
+        let home = temp_home(&[("config", "Host a\n  IdentityFile ~/.ssh/work\n"), ("work", &pem), ("work-cert.pub", &cert)]);
+        assert_eq!(only_key(&home).certificate.as_deref(), Some(cert.as_str()));
+    }
+
+    #[test]
+    fn a_bad_certificate_file_is_left_out() {
+        let (pem, _) = key_and_cert();
+        let home = temp_home(&[("config", "Host a\n  IdentityFile ~/.ssh/work\n"), ("work", &pem), ("work-cert.pub", "junk")]);
+        assert_eq!(only_key(&home).certificate, None);
     }
 
     #[test]
