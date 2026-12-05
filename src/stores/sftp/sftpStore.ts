@@ -25,7 +25,6 @@ import {
   resumeAllTransfers,
   type TransferJob,
 } from "@/lib/sftp/transfers";
-import { confirmProxyCommand } from "@/lib/terminal/agentForwarding";
 import type { FileItem } from "@/types/sftp/sftpTypes";
 
 export interface SftpConnectionState {
@@ -553,6 +552,11 @@ export const useSftpStore = create<SftpState>((set, get) => ({
     try {
       const { invoke } = await import("@tauri-apps/api/core");
       const sessionId = `sftp-${hostId}-${Date.now()}`;
+      // Loaded lazily, like invoke above: a static import pulls the host/auth stores into
+      // every module that imports this store.
+      const { confirmProxyCommand } = await import(
+        "@/lib/terminal/agentForwarding"
+      );
       await confirmProxyCommand(hostId);
       const result = await invoke<SftpConnectResult>("sftp_connect_saved", {
         sessionId,

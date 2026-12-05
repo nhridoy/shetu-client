@@ -23,6 +23,9 @@ vi.mock("@/components/keys/modals/GenerateKeyModal", () => ({
 vi.mock("@/components/keys/modals/ImportKeyModal", () => ({
   default: () => null,
 }));
+vi.mock("@/components/proxies/ProxyList", () => ({
+  default: () => <p>proxies</p>,
+}));
 vi.mock("@/components/identities/IdentityList", () => ({
   default: () => <p>identities</p>,
 }));
