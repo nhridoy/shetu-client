@@ -161,6 +161,48 @@ pub(crate) mod tests {
         PrivateKey,
     };
 
+    use russh::keys::ssh_key::certificate::{Builder, CertType, Certificate};
+
+    /// A certificate for `key` signed by `ca`, valid between the two Unix times.
+    pub(crate) fn sign_cert(
+        key: &PrivateKey,
+        ca: &PrivateKey,
+        cert_type: CertType,
+        valid_after: u64,
+        valid_before: u64,
+    ) -> Certificate {
+        let mut b = Builder::new_with_random_nonce(
+            &mut rand10::rng(),
+            key.public_key().key_data().clone(),
+            valid_after,
+            valid_before,
+        )
+        .unwrap();
+        b.serial(1).unwrap();
+        b.key_id("me").unwrap();
+        b.cert_type(cert_type).unwrap();
+        b.valid_principal("deploy").unwrap();
+        b.sign(ca).unwrap()
+    }
+
+    pub(crate) fn random_key(alg: russh::keys::Algorithm) -> PrivateKey {
+        PrivateKey::random(&mut rand10::rng(), alg).unwrap()
+    }
+
+    #[test]
+    fn rsa_certificate_names_follow_the_signature_hash() {
+        use russh::keys::{Algorithm, HashAlg};
+        let ca = random_key(Algorithm::Ed25519);
+        let rsa = random_key(Algorithm::Rsa { hash: None });
+        let cert = sign_cert(&rsa, &ca, CertType::User, 0, u64::MAX);
+        assert_eq!(russh::certificate_type_name(&cert, Some(HashAlg::Sha512)), "rsa-sha2-512-cert-v01@openssh.com");
+        assert_eq!(russh::certificate_type_name(&cert, Some(HashAlg::Sha256)), "rsa-sha2-256-cert-v01@openssh.com");
+        assert_eq!(russh::certificate_type_name(&cert, None), "ssh-rsa-cert-v01@openssh.com");
+        let ed = random_key(Algorithm::Ed25519);
+        let cert = sign_cert(&ed, &ca, CertType::User, 0, u64::MAX);
+        assert_eq!(russh::certificate_type_name(&cert, Some(HashAlg::Sha512)), "ssh-ed25519-cert-v01@openssh.com");
+    }
+
     #[test]
     fn derives_openssh_public_key_from_private_key() {
         let private = PrivateKey::new(
