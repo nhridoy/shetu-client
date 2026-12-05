@@ -93,3 +93,42 @@ describe("ImportKeyModal PPK", () => {
     expect(onImport).not.toHaveBeenCalled();
   });
 });
+
+describe("ImportKeyModal certificate", () => {
+  it("passes an optional certificate along with the key", async () => {
+    h.invoke.mockResolvedValue("OPENSSH-TEXT");
+    const onImport = vi.fn().mockResolvedValue(undefined);
+    const root = createRoot(
+      document.body.appendChild(document.createElement("div")),
+    );
+    await act(async () =>
+      root.render(<ImportKeyModal onClose={() => {}} onImport={onImport} />),
+    );
+    const paste = [...document.querySelectorAll("button")].find((b) =>
+      b.textContent?.includes("paste key manually"),
+    );
+    await act(async () => paste?.click());
+    await act(async () => {
+      setValue(document.querySelector('input[name="name"]') as Element, "k");
+      setValue(
+        document.querySelector('textarea[name="privateKey"]') as Element,
+        "-----BEGIN OPENSSH PRIVATE KEY-----\nabc\n-----END OPENSSH PRIVATE KEY-----",
+      );
+      setValue(
+        document.querySelector('textarea[name="certificate"]') as Element,
+        "ssh-ed25519-cert-v01@openssh.com AAAA me",
+      );
+    });
+    await act(async () => {
+      (
+        document.getElementById("import-key-form") as HTMLFormElement
+      ).requestSubmit();
+    });
+    await act(async () => {});
+    expect(onImport).toHaveBeenCalledWith(
+      expect.objectContaining({
+        certificate: "ssh-ed25519-cert-v01@openssh.com AAAA me",
+      }),
+    );
+  });
+});

@@ -1,8 +1,15 @@
 import { invoke } from "@tauri-apps/api/core";
 import { create } from "zustand";
+import { getDeviceId } from "@/lib/common/device";
 import { decryptRowData } from "@/lib/crypto/crypto";
 import type { SyncRow } from "@/lib/db/db";
-import { deleteRow, getRow, listRows, upsertRow } from "@/lib/db/db";
+import {
+  deleteRow,
+  getRow,
+  listRows,
+  notifyLocalMutation,
+  upsertRow,
+} from "@/lib/db/db";
 import { useVaultStore } from "@/stores/vault/vaultStore";
 
 interface Key {
@@ -17,6 +24,20 @@ interface Key {
   createdAt: string;
   /** @internal encrypted payload blob — kept for on-demand decrypt, never render */
   data?: string;
+}
+
+/** A saved key's OpenSSH user certificate, as Rust describes it. Times are Unix seconds. */
+export interface CertificateView {
+  keyId: string;
+  principals: string[];
+  validAfter: number;
+  validBefore: number;
+  forever: boolean;
+  caFingerprint: string;
+  expired: boolean;
+  notYetValid: boolean;
+  /** The certificate's OpenSSH text (public). */
+  text: string;
 }
 
 interface KeyState {
@@ -37,12 +58,22 @@ interface KeyState {
   ) => Promise<Key>;
   deleteKey: (id: string) => Promise<void>;
   getCredentialsForKey: (keyId: string) => Promise<string>;
+  getCertificate: (keyId: string) => Promise<CertificateView | null>;
+  /** Saves (or with null, removes) a certificate; resolves to an error message, or null.
+   * `ifAbsent` keeps a different certificate the key already has (imports). */
+  setCertificate: (
+    keyId: string,
+    certificate: string | null,
+    opts?: { ifAbsent?: boolean },
+  ) => Promise<string | null>;
   clearError: () => void;
 }
 
 interface KeyPayload {
   privateKey: string;
   passphrase?: string;
+  /** Written by Rust (`key_certificate_set`), never by the web. */
+  certificate?: string;
 }
 
 interface KeyMetadata {
@@ -279,6 +310,25 @@ export const useKeyStore = create<KeyState>((set, get) => ({
     }
     const payload = ((await decryptRowData(data)) ?? {}) as Partial<KeyPayload>;
     return payload.privateKey ?? "";
+  },
+
+  getCertificate: (keyId) =>
+    invoke<CertificateView | null>("key_certificate_view", { id: keyId }),
+
+  setCertificate: async (keyId, certificate, opts) => {
+    try {
+      await invoke("key_certificate_set", {
+        id: keyId,
+        certificate,
+        ifAbsent: opts?.ifAbsent ?? false,
+        deviceId: await getDeviceId(),
+      });
+      const vaultId = useVaultStore.getState().currentVaultId;
+      if (vaultId) notifyLocalMutation("keys", vaultId);
+      return null;
+    } catch (err) {
+      return errorMessage(err);
+    }
   },
 
   clearError: () => set({ error: null }),

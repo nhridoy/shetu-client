@@ -95,9 +95,16 @@ block2 = "0.6"
 
 [dev-dependencies]
 rand10 = { package = "rand", version = "0.10" }
+# Test-only: a fake SSH agent signs with ssh-key's `Signer` (already in the lock via ssh-key).
+signature = "3.0.0"
 tokio = { version = "1.53.1", features = ["test-util"] }
 # Test-only: hand-build .ppk fixtures (no puttygen available).
 aes = "0.9"
 cbc = "0.2"
 opendal = { version = "0.59", default-features = false, features = ["services-fs", "executors-tokio"] }
 rcgen = "0.14.10"
+
+# Shetu's patched russh: RSA certificates are announced with their SHA-2 names
+# (see vendor/russh/CHANGES.md).
+[patch.crates-io]
+russh = { path = "vendor/russh" }

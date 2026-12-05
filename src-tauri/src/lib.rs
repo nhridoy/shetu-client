@@ -2000,6 +2000,8 @@ pub fn run() {
             ssh::connect,
             keys::derive_public_key,
             keys::inspect_private_key,
+            keys::key_certificate_view,
+            keys::key_certificate_set,
             keys::convert_ppk,
             import::import_detect,
             import::import_preview,

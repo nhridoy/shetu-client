@@ -7,6 +7,8 @@ export type ImportKey = {
   status: "ready" | "encrypted" | "missing" | "unreadable";
   fingerprint: string | null;
   keyType: string | null;
+  /** Its OpenSSH user certificate, when one sits next to it (ssh_config only). */
+  certificate?: string | null;
 };
 
 /** One session from another app (Rust `ImportedHost`). */
@@ -73,6 +75,8 @@ export type ImportDeps = {
     parentId: string | null;
   }): Promise<{ id: string } | null>;
   createHost(h: Partial<Host>): Promise<Host | null>;
+  /** Saves a key's certificate unless it already has another: null on success, else why it was refused. */
+  setKeyCertificate(keyId: string, certificate: string): Promise<string | null>;
   /** Saves a command proxy; null when it couldn't be saved. */
   createProxy?(p: { name: string; command: string }): Promise<{
     id: string;
@@ -344,6 +348,34 @@ export async function runImport(
       const raw = e instanceof Error ? e.message : String(e);
       keys.set(k.path, { problem: PPK_ERRORS[raw] ?? raw });
     }
+  }
+
+  // Certificates: one per key. A key that already has one keeps it.
+  const certified = new Map<string, string>();
+  for (const r of toCreate) {
+    const certificate = r.key?.certificate?.trim();
+    if (!r.key || !certificate) continue;
+    const note = (message: string) =>
+      summary.problems.push({ alias: r.alias, message });
+    const keyId = keys.get(r.key.path)?.keyId;
+    if (!keyId) {
+      note("Certificate not imported: its key isn't imported");
+      continue;
+    }
+    const earlier = certified.get(keyId);
+    if (earlier !== undefined) {
+      if (earlier !== certificate)
+        note("Another certificate for this key was already imported");
+      continue;
+    }
+    const refused = await deps
+      .setKeyCertificate(keyId, certificate)
+      .catch((e: unknown) => (e instanceof Error ? e.message : String(e)));
+    if (refused === "Key already has another certificate")
+      note("Key already has another certificate; kept it");
+    else if (refused) note(`Certificate not imported: ${refused}`);
+    // Only a saved certificate closes the key; Rust settles later candidates.
+    else certified.set(keyId, certificate);
   }
 
   // Only successfully created rows (or existing Shetu hosts) may be linked as jump hosts.

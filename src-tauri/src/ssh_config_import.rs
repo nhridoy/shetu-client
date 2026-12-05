@@ -151,6 +151,7 @@ pub(crate) struct ParsedHost {
     pub proxy_jump: Option<String>,
     pub proxy_command: Option<String>,
     pub identity_files: Vec<PathBuf>,
+    pub certificate_file: Option<PathBuf>,
 }
 
 pub(crate) fn parse_hosts(home: &Path) -> Result<(Vec<ParsedHost>, Vec<String>, Vec<String>), String> {
@@ -191,6 +192,7 @@ pub(crate) fn parse_hosts(home: &Path) -> Result<(Vec<ParsedHost>, Vec<String>, 
                     .join(" ")
             }),
             identity_files: p.identity_file.unwrap_or_default(),
+            certificate_file: p.certificate_file,
         });
     }
     Ok((hosts, match_files, scoped_files))
@@ -222,19 +224,36 @@ pub(crate) fn to_preview(home: &Path) -> Result<crate::import::ImportPreview, St
     // OpenSSH uses whichever of ProxyJump and ProxyCommand comes first; we keep the jump chain.
     let both: Vec<String> =
         parsed.iter().filter(|h| h.proxy_jump.is_some() && h.proxy_command.is_some()).map(|h| h.alias.clone()).collect();
+    let mut cert_notes = Vec::new();
+    let mut cert_note = |name: &str, why: &str| {
+        cert_notes.push(Skipped { name: name.to_string(), reason: format!("Certificate not imported: {why}") })
+    };
     let hosts = parsed
         .iter()
-        .map(|h| ImportedHost {
-            id: h.alias.clone(),
-            name: h.alias.clone(),
-            hostname: h.hostname.clone(),
-            port: h.port,
-            user: h.user.clone(),
-            key: pick_key(h, home),
-            jump: h.proxy_jump.clone(),
-            proxy_command: h.proxy_command.clone().filter(|_| h.proxy_jump.is_none()),
-            folder: Vec::new(),
-            tags: Vec::new(),
+        .map(|h| {
+            // `CertificateFile` (problems noted), else OpenSSH's default `<key>-cert.pub` next to the key.
+            let key = pick_key(h, home).map(|mut key| {
+                key.certificate = match &h.certificate_file {
+                    Some(file) => crate::import::read_certificate(file).map_err(|e| cert_note(&h.alias, &e)).ok(),
+                    None => crate::import::read_certificate(&PathBuf::from(format!("{}-cert.pub", key.path))).ok(),
+                };
+                key
+            });
+            if key.is_none() && h.certificate_file.is_some() {
+                cert_note(&h.alias, "its key isn't imported");
+            }
+            ImportedHost {
+                id: h.alias.clone(),
+                name: h.alias.clone(),
+                hostname: h.hostname.clone(),
+                port: h.port,
+                user: h.user.clone(),
+                key,
+                jump: h.proxy_jump.clone(),
+                proxy_command: h.proxy_command.clone().filter(|_| h.proxy_jump.is_none()),
+                folder: Vec::new(),
+                tags: Vec::new(),
+            }
         })
         .collect();
     let note = |files: Vec<String>, reason: &'static str| {
@@ -249,6 +268,7 @@ pub(crate) fn to_preview(home: &Path) -> Result<crate::import::ImportPreview, St
             both.into_iter()
                 .map(|name| Skipped { name, reason: "ProxyCommand not imported: the host uses ProxyJump".into() }),
         )
+        .chain(cert_notes)
         .collect();
     Ok(ImportPreview {
         source: "ssh_config".into(),
@@ -423,6 +443,74 @@ mod tests {
         assert_eq!(k.status, "ready");
         assert!(k.fingerprint.unwrap().starts_with("SHA256:"));
         assert_eq!(k.file_name, "work");
+    }
+
+    fn key_and_cert() -> (String, String) {
+        use crate::keys::tests::{random_key, sign_cert};
+        use russh::keys::ssh_key::certificate::CertType;
+        use russh::keys::{ssh_key::LineEnding, Algorithm};
+        let (ca, key) = (random_key(Algorithm::Ed25519), random_key(Algorithm::Ed25519));
+        let cert = sign_cert(&key, &ca, CertType::User, 0, u64::MAX);
+        (key.to_openssh(LineEnding::LF).unwrap().to_string(), cert.to_openssh().unwrap())
+    }
+
+    #[test]
+    fn certificate_file_is_read() {
+        let (pem, cert) = key_and_cert();
+        let home = temp_home(&[
+            ("config", "Host a\n  IdentityFile ~/.ssh/work\n  CertificateFile ~/.ssh/signed.pub\n"),
+            ("work", &pem),
+            ("signed.pub", &format!("{cert}\n")),
+        ]);
+        assert_eq!(only_key(&home).certificate.as_deref(), Some(cert.as_str()));
+    }
+
+    #[test]
+    fn cert_pub_next_to_the_key_is_read() {
+        let (pem, cert) = key_and_cert();
+        let home = temp_home(&[("config", "Host a\n  IdentityFile ~/.ssh/work\n"), ("work", &pem), ("work-cert.pub", &cert)]);
+        assert_eq!(only_key(&home).certificate.as_deref(), Some(cert.as_str()));
+    }
+
+    fn reasons(home: &Path) -> Vec<(String, String)> {
+        to_preview(home).unwrap().skipped.into_iter().map(|s| (s.name, s.reason)).collect()
+    }
+
+    #[test]
+    fn a_rejected_certificate_file_is_noted() {
+        use crate::keys::tests::{random_key, sign_cert};
+        use russh::keys::ssh_key::certificate::CertType;
+        use russh::keys::{ssh_key::LineEnding, Algorithm};
+        let (ca, key) = (random_key(Algorithm::Ed25519), random_key(Algorithm::Ed25519));
+        let host_cert = sign_cert(&key, &ca, CertType::Host, 0, u64::MAX).to_openssh().unwrap();
+        let pem = key.to_openssh(LineEnding::LF).unwrap().to_string();
+        let home = temp_home(&[
+            ("config", "Host a\n  IdentityFile ~/.ssh/work\n  CertificateFile ~/.ssh/signed.pub\n"),
+            ("work", &pem),
+            ("signed.pub", &host_cert),
+        ]);
+        assert_eq!(only_key(&home).certificate, None);
+        assert!(reasons(&home).contains(&(
+            "a".to_string(),
+            "Certificate not imported: Host certificates can't be used to log in".to_string()
+        )));
+    }
+
+    #[test]
+    fn a_certificate_file_without_a_key_is_noted() {
+        let (_, cert) = key_and_cert();
+        let home = temp_home(&[("config", "Host a\n  CertificateFile ~/.ssh/signed.pub\n"), ("signed.pub", &cert)]);
+        assert!(reasons(&home).contains(&(
+            "a".to_string(),
+            "Certificate not imported: its key isn't imported".to_string()
+        )));
+    }
+
+    #[test]
+    fn a_bad_certificate_file_is_left_out() {
+        let (pem, _) = key_and_cert();
+        let home = temp_home(&[("config", "Host a\n  IdentityFile ~/.ssh/work\n"), ("work", &pem), ("work-cert.pub", "junk")]);
+        assert_eq!(only_key(&home).certificate, None);
     }
 
     #[test]
