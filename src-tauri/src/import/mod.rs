@@ -168,14 +168,14 @@ fn windows_1252(bytes: &[u8]) -> String {
         .collect()
 }
 
-/// A user certificate file's text, if it's readable and a valid user certificate.
-pub(crate) fn read_certificate(path: &Path) -> Option<String> {
+/// A user certificate file's trimmed text, or why it can't be used.
+pub(crate) fn read_certificate(path: &Path) -> Result<String, String> {
     if is_network_path(path) {
-        return None;
+        return Err("network paths aren't read".into());
     }
-    let text = read_small_file(path)?;
-    crate::keys::parse_certificate(&text).ok()?;
-    Some(text.trim().to_string())
+    let text = read_small_file(path).ok_or("can't read the file")?;
+    crate::keys::parse_certificate(&text)?;
+    Ok(text.trim().to_string())
 }
 
 pub(crate) fn describe_key(path: &Path) -> ImportKey {

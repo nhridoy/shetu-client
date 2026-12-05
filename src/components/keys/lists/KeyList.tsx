@@ -1,5 +1,5 @@
 import { KeyIcon, PlusIcon, TrashIcon, XIcon } from "@phosphor-icons/react";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import CertificateModal from "@/components/keys/modals/CertificateModal";
 import GenerateKeyModal from "@/components/keys/modals/GenerateKeyModal";
@@ -65,22 +65,23 @@ export default function KeyList({
   );
   const [certFor, setCertFor] = useState<string | null>(null);
 
+  // Reads the store's current keys (callers can outlive a render); only the newest load writes.
+  const certsLoad = useRef(0);
   const loadCerts = useCallback(() => {
-    let live = true;
+    const load = ++certsLoad.current;
+    const { keys: current, getCertificate } = useKeyStore.getState();
     void Promise.all(
-      keys.map(async (k) => {
-        const view = await useKeyStore
-          .getState()
-          .getCertificate(k.id)
-          .catch(() => null);
+      current.map(async (k) => {
+        const view = await getCertificate(k.id).catch(() => null);
         return [k.id, view] as const;
       }),
-    ).then((pairs) => live && setCerts(Object.fromEntries(pairs)));
-    return () => {
-      live = false;
-    };
-  }, [keys]);
-  useEffect(() => loadCerts(), [loadCerts]);
+    ).then(
+      (pairs) =>
+        load === certsLoad.current && setCerts(Object.fromEntries(pairs)),
+    );
+  }, []);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: reload when the key list changes
+  useEffect(() => loadCerts(), [keys, loadCerts]);
 
   const removeCertificate = async (id: string) => {
     const failed = await useKeyStore.getState().setCertificate(id, null);

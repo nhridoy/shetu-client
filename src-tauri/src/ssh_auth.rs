@@ -243,18 +243,21 @@ where
                         }
                     }
                 }
-                let key = russh::keys::key::PrivateKeyWithHashAlg::new(
-                    Arc::new(key),
-                    Some(russh::keys::HashAlg::Sha256),
-                );
-                let auth = session
-                    .authenticate_publickey(user.clone(), key)
-                    .await
-                    .map_err(|e| format!("publickey auth: {e}"))?;
-                match record(auth, &mut allowed) {
-                    Step::Success => return Ok(()),
-                    Step::Partial => partial_seen = true,
-                    Step::Rejected => {}
+                // After a certificate partial success the server may no longer allow keys.
+                if allows(&allowed, MethodKind::PublicKey) {
+                    let key = russh::keys::key::PrivateKeyWithHashAlg::new(
+                        Arc::new(key),
+                        Some(russh::keys::HashAlg::Sha256),
+                    );
+                    let auth = session
+                        .authenticate_publickey(user.clone(), key)
+                        .await
+                        .map_err(|e| format!("publickey auth: {e}"))?;
+                    match record(auth, &mut allowed) {
+                        Step::Success => return Ok(()),
+                        Step::Partial => partial_seen = true,
+                        Step::Rejected => {}
+                    }
                 }
             }
             Err(e) => *key_error = Some(format!("decode private key: {e}")),
@@ -450,6 +453,8 @@ mod tests {
         totp: Option<crate::totp::TotpParams>,
         /// Accepts user certificates signed by this CA.
         ca: Option<PublicKey>,
+        /// A trusted certificate gets "partial success, continue with keyboard-interactive".
+        cert_partial: bool,
         log: Arc<Mutex<Vec<String>>>,
     }
 
@@ -467,7 +472,16 @@ mod tests {
             let principal = certificate.valid_principals().first().cloned().unwrap_or_default();
             self.log.lock().unwrap().push(format!("cert:{principal}"));
             let ok = self.ca.as_ref().is_some_and(|ca| certificate.signature_key() == ca.key_data());
-            Ok(if ok { russh::server::Auth::Accept } else { russh::server::Auth::reject() })
+            Ok(if ok && self.cert_partial {
+                russh::server::Auth::Reject {
+                    proceed_with_methods: Some(MethodSet::from(&[MethodKind::KeyboardInteractive][..])),
+                    partial_success: true,
+                }
+            } else if ok {
+                russh::server::Auth::Accept
+            } else {
+                russh::server::Auth::reject()
+            })
         }
         async fn auth_publickey(
             &mut self,
@@ -1254,6 +1268,18 @@ mod tests {
         let publickey_attempts = log.iter().take_while(|e| *e != "prompt").count();
         assert_eq!(publickey_attempts, 5, "{log:?}");
         assert_eq!(log[5..], ["prompt".to_string(), "password".to_string()], "{log:?}");
+    }
+
+    #[tokio::test]
+    async fn no_key_request_after_the_certificate_leaves_only_a_second_factor() {
+        let (ca, key) = (random_key(), random_key());
+        let cert = sign_cert(&key, &ca, CertType::User, 0, u64::MAX);
+        let srv =
+            Srv { ca: Some(ca.public_key().clone()), cert_partial: true, kbd: vec![("Code: ", "1")], ..Default::default() };
+        let log = srv.log.clone();
+        let prompter: Prompter = Arc::new(|_| Box::pin(async { Some(vec!["1".to_string()]) }));
+        within(run(srv, with_cert(&key, &cert), None, Some(prompter))).await.unwrap();
+        assert_eq!(count(&log, &fp(key.public_key())), 0, "{:?}", log.lock().unwrap());
     }
 
     #[tokio::test]

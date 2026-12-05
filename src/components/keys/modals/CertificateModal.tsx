@@ -20,7 +20,13 @@ export default function CertificateModal({
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
+  const edit = (value: string) => {
+    setText(value);
+    setError(null);
+  };
+
   const save = async () => {
+    setError(null);
     setSaving(true);
     const failed = await useKeyStore
       .getState()
@@ -47,7 +53,7 @@ export default function CertificateModal({
           name="certificate"
           aria-label="Certificate"
           value={text}
-          onChange={(e) => setText(e.target.value)}
+          onChange={(e) => edit(e.target.value)}
           rows={4}
           placeholder="ssh-ed25519-cert-v01@openssh.com AAAA…"
           className="w-full px-4 py-3 font-mono text-xs text-white rounded-lg bg-dark-800 focus:outline-none focus:ring-2 focus:ring-primary-500"
@@ -59,7 +65,7 @@ export default function CertificateModal({
           className="text-xs text-dark-300"
           onChange={async (e) => {
             const file = e.target.files?.[0];
-            if (file) setText(await file.text());
+            if (file) edit(await file.text());
           }}
         />
         {error && <p className="text-sm text-red-500">{error}</p>}

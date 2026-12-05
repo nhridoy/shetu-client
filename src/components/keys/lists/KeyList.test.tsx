@@ -9,6 +9,20 @@ vi.mock("@tauri-apps/api/event", () => ({
   listen: vi.fn(async () => () => {}),
 }));
 
+// A stand-in import dialog that imports one key with a certificate.
+vi.mock("@/components/keys/modals/ImportKeyModal", () => ({
+  default: ({ onImport }: { onImport: (k: object) => Promise<void> }) => (
+    <button
+      type="button"
+      onClick={() =>
+        onImport({ name: "new", certificate: "ssh-ed25519-cert-v01 AAAA" })
+      }
+    >
+      do-import
+    </button>
+  ),
+}));
+
 import { useKeyStore } from "@/stores/keys/keyStore";
 import { useVaultStore } from "@/stores/vault/vaultStore";
 import KeyList from "./KeyList";
@@ -110,6 +124,23 @@ describe("KeyList certificates", () => {
     expect(button("Replace certificate…")).toBeDefined();
     await act(async () => button("Remove certificate")?.click());
     expect(setCertificate).toHaveBeenCalledWith("k2", null);
+  });
+
+  it("a key imported with a certificate shows it", async () => {
+    useKeyStore.setState({
+      keys: [key("k4", "plain")],
+      importKey: vi.fn(async (k: { id: string }) =>
+        useKeyStore.setState({ keys: [key("k4", "plain"), key(k.id, "new")] }),
+      ),
+      getCertificate: vi.fn(async (id: string) =>
+        id === "k4" ? null : view(Number.MAX_SAFE_INTEGER, { forever: true }),
+      ),
+    } as never);
+    await render();
+    await act(async () => button("Import")?.click());
+    await act(async () => button("do-import")?.click());
+    await act(async () => {});
+    expect(card("new").textContent).toContain("Certificate · no expiry");
   });
 
   it("a key without a certificate offers to add one", async () => {

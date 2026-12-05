@@ -371,10 +371,12 @@ export async function runImport(
     const refused = await deps
       .setKeyCertificate(keyId, certificate)
       .catch((e: unknown) => (e instanceof Error ? e.message : String(e)));
-    if (refused === "Key already has another certificate")
+    if (refused === "Key already has another certificate") {
       note("Key already has another certificate; kept it");
-    else if (refused) note(`Certificate not imported: ${refused}`);
-    certified.set(keyId, certificate);
+      certified.set(keyId, certificate);
+    } else if (refused) note(`Certificate not imported: ${refused}`);
+    // A refused certificate leaves the key open for the next candidate.
+    else certified.set(keyId, certificate);
   }
 
   // Only successfully created rows (or existing Shetu hosts) may be linked as jump hosts.

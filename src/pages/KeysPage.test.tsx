@@ -9,9 +9,13 @@ vi.mock("@/stores/keys/keyStore", () => {
     keys: [],
     fetchKeys: vi.fn(),
     deleteKey: vi.fn(),
+    getCertificate: vi.fn(async () => null),
   };
   return {
-    useKeyStore: (pick: (s: typeof state) => unknown) => pick(state),
+    useKeyStore: Object.assign(
+      (pick: (s: typeof state) => unknown) => pick(state),
+      { getState: () => state },
+    ),
   };
 });
 vi.mock("@/stores/vault/vaultStore", () => ({

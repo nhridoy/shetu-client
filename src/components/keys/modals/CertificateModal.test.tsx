@@ -88,4 +88,17 @@ describe("CertificateModal", () => {
     );
     expect(onClose).not.toHaveBeenCalled();
   });
+
+  it("editing the certificate clears the last error", async () => {
+    setCertificate.mockResolvedValueOnce("Not an OpenSSH certificate");
+    await open();
+    const area = document.querySelector('textarea[name="certificate"]');
+    await act(async () => setValue(area, "x"));
+    await act(async () => button("Save")?.click());
+    expect(document.body.textContent).toContain("Not an OpenSSH certificate");
+    await act(async () => setValue(area, "y"));
+    expect(document.body.textContent).not.toContain(
+      "Not an OpenSSH certificate",
+    );
+  });
 });

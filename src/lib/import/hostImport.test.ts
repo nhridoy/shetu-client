@@ -797,6 +797,30 @@ describe("certificates", () => {
     });
   });
 
+  it("a refused certificate doesn't block the next one for the key", async () => {
+    const { deps } = makeDeps({
+      existingKeys: [{ id: "k7", fingerprint: "SHA256:/k/a" }],
+      setKeyCertificate: vi
+        .fn()
+        .mockResolvedValueOnce("This certificate is for a different key")
+        .mockResolvedValueOnce(null),
+    });
+    const good = "ssh-ed25519-cert-v01@openssh.com CCCC b";
+    const rows = planSshImport(
+      preview([
+        host("a", { key: withCert("/k/a", CERT) }),
+        host("b", { key: withCert("/k/a", good) }),
+      ]),
+      [],
+    );
+    const summary = await runSshImport(rows, {}, deps);
+    expect(deps.setKeyCertificate).toHaveBeenLastCalledWith("k7", good);
+    expect(summary.problems).not.toContainEqual({
+      alias: "b",
+      message: "Another certificate for this key was already imported",
+    });
+  });
+
   it("certificate_without_its_key_is_noted", async () => {
     const { deps } = makeDeps();
     const rows = planSshImport(
