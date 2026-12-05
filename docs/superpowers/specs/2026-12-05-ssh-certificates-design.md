@@ -1,6 +1,6 @@
 # SSH user certificates — design
 
-Date: 2026-12-05 · Status: draft · Gap doc row: "SSH certificates (user certs)" (connections phase,
+Date: 2026-12-05 · Status: approved · Gap doc row: "SSH certificates (user certs)" (connections phase,
 item 3)
 
 ## Why
