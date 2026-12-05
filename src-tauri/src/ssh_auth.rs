@@ -159,10 +159,32 @@ where
     F: Future<Output = Option<AgentClient<A>>>,
 {
     let mut key_error = None;
-    let result = try_login(session, config, ctx, &mut key_error).await;
+    let mut cert_note = None;
+    let result = try_login(session, config, ctx, &mut key_error, &mut cert_note).await;
+    let result = match (result, cert_note) {
+        (Err(e), Some(note)) if e != CANCELLED => Err(format!("{e}{note}")),
+        (result, _) => result,
+    };
     match (result, key_error) {
         (Err(e), Some(key)) if e != CANCELLED => Err(format!("{key}; then: {e}")),
         (result, _) => result,
+    }
+}
+
+/// Why a saved certificate wasn't offered: `" (the key's certificate expired on <date>)"`.
+fn certificate_skip_note(cert: &russh::keys::Certificate, now: u64) -> Option<String> {
+    let date = |secs: u64| {
+        chrono::DateTime::from_timestamp(secs.min(i64::MAX as u64) as i64, 0)
+            .map(|d| d.format("%Y-%m-%d").to_string())
+            .unwrap_or_default()
+    };
+    let view = crate::keys::certificate_view(cert, now);
+    if view.expired {
+        Some(format!(" (the key's certificate expired on {})", date(view.valid_before)))
+    } else if view.not_yet_valid {
+        Some(format!(" (the key's certificate is not valid until {})", date(view.valid_after)))
+    } else {
+        None
     }
 }
 
@@ -171,6 +193,7 @@ async fn try_login<H, A, F>(
     config: &crate::ssh::SshConfig,
     ctx: LoginContext<F>,
     key_error: &mut Option<String>,
+    cert_note: &mut Option<String>,
 ) -> Result<(), String>
 where
     H: russh::client::Handler,
@@ -200,6 +223,24 @@ where
         match russh::keys::decode_secret_key(pem, config.passphrase.as_deref()) {
             Ok(key) => {
                 saved_key_tried = true;
+                // A currently valid certificate goes first; a rejected one falls back to the key.
+                let cert = config.certificate.as_deref().and_then(|text| crate::keys::parse_certificate(text).ok());
+                if let Some(cert) = cert {
+                    match certificate_skip_note(&cert, crate::keys::now_secs()) {
+                        Some(note) => *cert_note = Some(note),
+                        None => {
+                            let auth = session
+                                .authenticate_openssh_cert(user.clone(), Arc::new(key.clone()), cert)
+                                .await
+                                .map_err(|e| format!("certificate auth: {e}"))?;
+                            match record(auth, &mut allowed) {
+                                Step::Success => return Ok(()),
+                                Step::Partial => partial_seen = true,
+                                Step::Rejected => {}
+                            }
+                        }
+                    }
+                }
                 let key = russh::keys::key::PrivateKeyWithHashAlg::new(
                     Arc::new(key),
                     Some(russh::keys::HashAlg::Sha256),
@@ -230,11 +271,13 @@ where
             };
             // Agent unreachable, erroring or silent ends this step. Signing stays unlimited
             // because confirmation popups are legitimate.
-            let identities = tokio::time::timeout(AGENT_LIST_TIMEOUT, agent.request_identities())
+            let mut identities = tokio::time::timeout(AGENT_LIST_TIMEOUT, agent.request_identities())
                 .await
                 .ok()
                 .and_then(Result::ok)
                 .unwrap_or_default();
+            // `ssh-add` loads a key with its certificate; certificates first so the cap can't drop them.
+            identities.sort_by_key(|i| !matches!(i, russh::keys::agent::AgentIdentity::Certificate { .. }));
             let mut signer = AgentSigner { agent: &mut agent, refused: false, waits: Arc::clone(&ctx.waits) };
             for identity in identities.into_iter().take(cap) {
                 if signer.refused || !allows(&allowed, MethodKind::PublicKey) {
@@ -242,7 +285,13 @@ where
                 }
                 let key = identity.public_key().into_owned();
                 let hash = key.algorithm().is_rsa().then_some(russh::keys::HashAlg::Sha256);
-                match session.authenticate_publickey_with(user.clone(), key, hash, &mut signer).await {
+                let attempt = match identity {
+                    russh::keys::agent::AgentIdentity::Certificate { certificate, .. } => {
+                        session.authenticate_certificate_with(user.clone(), certificate, hash, &mut signer).await
+                    }
+                    _ => session.authenticate_publickey_with(user.clone(), key, hash, &mut signer).await,
+                };
+                match attempt {
                     Ok(auth) => match record(auth, &mut allowed) {
                         Step::Success => return Ok(()),
                         Step::Partial => partial_seen = true,
@@ -397,6 +446,8 @@ mod tests {
         kbd_then_sent: bool,
         /// Expected answer `"<totp>"` accepts this TOTP's current or previous code.
         totp: Option<crate::totp::TotpParams>,
+        /// Accepts user certificates signed by this CA.
+        ca: Option<PublicKey>,
         log: Arc<Mutex<Vec<String>>>,
     }
 
@@ -406,6 +457,16 @@ mod tests {
 
     impl russh::server::Handler for Srv {
         type Error = russh::Error;
+        async fn auth_openssh_certificate(
+            &mut self,
+            _: &str,
+            certificate: &russh::keys::Certificate,
+        ) -> Result<russh::server::Auth, Self::Error> {
+            let principal = certificate.valid_principals().first().cloned().unwrap_or_default();
+            self.log.lock().unwrap().push(format!("cert:{principal}"));
+            let ok = self.ca.as_ref().is_some_and(|ca| certificate.signature_key() == ca.key_data());
+            Ok(if ok { russh::server::Auth::Accept } else { russh::server::Auth::reject() })
+        }
         async fn auth_publickey(
             &mut self,
             _: &str,
@@ -1131,5 +1192,136 @@ mod tests {
             .unwrap();
         assert_eq!(calls.load(Ordering::SeqCst), 1);
         assert_eq!(count(&log, "kbdint"), 2);
+    }
+
+    // ---- user certificates ----
+
+    use crate::keys::tests::sign_cert;
+    use russh::keys::ssh_key::certificate::{CertType, Certificate};
+
+    fn with_cert(key: &PrivateKey, cert: &Certificate) -> SshConfig {
+        SshConfig { certificate: Some(cert.to_openssh().unwrap()), ..config(Some(pem(key)), None) }
+    }
+
+    #[tokio::test]
+    async fn saved_certificate_logs_in_to_a_certificate_only_server() {
+        let (ca, key) = (random_key(), random_key());
+        let cert = sign_cert(&key, &ca, CertType::User, 0, u64::MAX);
+        let srv = Srv { ca: Some(ca.public_key().clone()), ..Default::default() };
+        let log = srv.log.clone();
+        within(run(srv, with_cert(&key, &cert), None, None)).await.unwrap();
+        assert_eq!(count(&log, "cert:deploy"), 1);
+    }
+
+    #[tokio::test]
+    async fn rsa_certificate_logs_in() {
+        let ca = random_key();
+        let key = PrivateKey::random(&mut rand10::rng(), Algorithm::Rsa { hash: None }).unwrap();
+        let cert = sign_cert(&key, &ca, CertType::User, 0, u64::MAX);
+        let srv = Srv { ca: Some(ca.public_key().clone()), ..Default::default() };
+        within(run(srv, with_cert(&key, &cert), None, None)).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn rejected_certificate_falls_back_to_the_key() {
+        let (ca, key) = (random_key(), random_key());
+        let cert = sign_cert(&key, &ca, CertType::User, 0, u64::MAX);
+        let srv = Srv { keys: vec![key.public_key().clone()], ..Default::default() };
+        let log = srv.log.clone();
+        within(run(srv, with_cert(&key, &cert), None, None)).await.unwrap();
+        assert_eq!(count(&log, "cert:deploy"), 1);
+        assert_eq!(count(&log, &fp(key.public_key())), 1);
+    }
+
+    #[tokio::test]
+    async fn expired_certificate_is_skipped() {
+        let (ca, key) = (random_key(), random_key());
+        let cert = sign_cert(&key, &ca, CertType::User, 0, 1_000_000_000);
+        let srv = Srv { keys: vec![key.public_key().clone()], ca: Some(ca.public_key().clone()), ..Default::default() };
+        let log = srv.log.clone();
+        within(run(srv, with_cert(&key, &cert), None, None)).await.unwrap();
+        assert_eq!(count(&log, "cert:deploy"), 0);
+    }
+
+    #[tokio::test]
+    async fn expired_certificate_is_named_when_login_fails() {
+        let (ca, key) = (random_key(), random_key());
+        let cert = sign_cert(&key, &ca, CertType::User, 0, 1_000_000_000);
+        let srv = Srv { ca: Some(ca.public_key().clone()), ..Default::default() };
+        let err = within(run(srv, with_cert(&key, &cert), None, None)).await.unwrap_err();
+        assert!(err.ends_with(" (the key's certificate expired on 2001-09-09)"), "{err}");
+    }
+
+    /// An agent offering `plain` keys and then one certificate (for `cert_key`), signing with them.
+    async fn cert_agent(plain: Vec<PrivateKey>, cert_key: PrivateKey, cert: Certificate) -> Agent {
+        use russh::keys::ssh_key::encoding::Encode;
+        use signature::Signer;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let (mut io, client_io) = tokio::io::duplex(1 << 16);
+        let put = |out: &mut Vec<u8>, bytes: &[u8]| {
+            out.extend_from_slice(&(bytes.len() as u32).to_be_bytes());
+            out.extend_from_slice(bytes);
+        };
+        tokio::spawn(async move {
+            let cert_blob = cert.to_bytes().unwrap();
+            loop {
+                let mut len = [0u8; 4];
+                if io.read_exact(&mut len).await.is_err() {
+                    break;
+                }
+                let mut msg = vec![0u8; u32::from_be_bytes(len) as usize];
+                io.read_exact(&mut msg).await.unwrap();
+                let mut out = Vec::new();
+                match msg[0] {
+                    11 => {
+                        out.push(12);
+                        out.extend_from_slice(&((plain.len() + 1) as u32).to_be_bytes());
+                        for k in &plain {
+                            put(&mut out, &k.public_key().to_bytes().unwrap());
+                            put(&mut out, b"");
+                        }
+                        put(&mut out, &cert_blob);
+                        put(&mut out, b"cert");
+                    }
+                    13 => {
+                        let take = |r: &mut &[u8]| {
+                            let n = u32::from_be_bytes(r[..4].try_into().unwrap()) as usize;
+                            let v = r[4..4 + n].to_vec();
+                            *r = &r[4 + n..];
+                            v
+                        };
+                        let mut r = &msg[1..];
+                        let (blob, data) = (take(&mut r), take(&mut r));
+                        let key = if blob == cert_blob {
+                            &cert_key
+                        } else {
+                            plain.iter().find(|k| k.public_key().to_bytes().unwrap() == blob).unwrap()
+                        };
+                        let sig: russh::keys::ssh_key::Signature = key.try_sign(&data).unwrap();
+                        out.push(14);
+                        put(&mut out, &sig.encode_vec().unwrap());
+                    }
+                    _ => out.push(5),
+                }
+                let mut frame = (out.len() as u32).to_be_bytes().to_vec();
+                frame.extend_from_slice(&out);
+                if io.write_all(&frame).await.is_err() {
+                    break;
+                }
+            }
+        });
+        AgentClient::connect(client_io).dynamic()
+    }
+
+    #[tokio::test]
+    async fn agent_certificate_is_tried_before_plain_keys() {
+        let (ca, cert_key) = (random_key(), random_key());
+        let cert = sign_cert(&cert_key, &ca, CertType::User, 0, u64::MAX);
+        let agent = cert_agent((0..4).map(|_| random_key()).collect(), cert_key, cert).await;
+        // A saved password caps the agent at 3 tries; the certificate comes 5th from the agent.
+        let srv = Srv { ca: Some(ca.public_key().clone()), ..Default::default() };
+        let log = srv.log.clone();
+        within(run(srv, config(None, Some("wrong")), Some(agent), None)).await.unwrap();
+        assert_eq!(log.lock().unwrap().first().map(String::as_str), Some("cert:deploy"));
     }
 }
