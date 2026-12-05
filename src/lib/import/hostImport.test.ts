@@ -821,6 +821,30 @@ describe("certificates", () => {
     });
   });
 
+  it("the key's own certificate is still a no-op after a refused one", async () => {
+    const stored = "ssh-ed25519-cert-v01@openssh.com SSSS stored";
+    const { deps } = makeDeps({
+      existingKeys: [{ id: "k7", fingerprint: "SHA256:/k/a" }],
+      setKeyCertificate: vi.fn(async (_id: string, cert: string) =>
+        cert === stored ? null : "Key already has another certificate",
+      ),
+    });
+    const rows = planSshImport(
+      preview([
+        host("a", { key: withCert("/k/a", CERT) }),
+        host("b", { key: withCert("/k/a", stored) }),
+      ]),
+      [],
+    );
+    const summary = await runSshImport(rows, {}, deps);
+    expect(summary.problems).toContainEqual({
+      alias: "a",
+      message: "Key already has another certificate; kept it",
+    });
+    expect(summary.problems.filter((p) => p.alias === "b")).toEqual([]);
+    expect(deps.setKeyCertificate).toHaveBeenLastCalledWith("k7", stored);
+  });
+
   it("certificate_without_its_key_is_noted", async () => {
     const { deps } = makeDeps();
     const rows = planSshImport(

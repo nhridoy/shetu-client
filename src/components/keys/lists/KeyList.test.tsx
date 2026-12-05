@@ -127,19 +127,31 @@ describe("KeyList certificates", () => {
   });
 
   it("a key imported with a certificate shows it", async () => {
+    // Only a saved certificate is there to load.
+    const saved = new Set<string>();
+    let newId = "";
     useKeyStore.setState({
       keys: [key("k4", "plain")],
-      importKey: vi.fn(async (k: { id: string }) =>
-        useKeyStore.setState({ keys: [key("k4", "plain"), key(k.id, "new")] }),
-      ),
+      importKey: vi.fn(async (k: { id: string }) => {
+        newId = k.id;
+        useKeyStore.setState({ keys: [key("k4", "plain"), key(k.id, "new")] });
+      }),
+      setCertificate: vi.fn(async (id: string) => {
+        saved.add(id);
+        return null;
+      }),
       getCertificate: vi.fn(async (id: string) =>
-        id === "k4" ? null : view(Number.MAX_SAFE_INTEGER, { forever: true }),
+        saved.has(id) ? view(Number.MAX_SAFE_INTEGER, { forever: true }) : null,
       ),
     } as never);
     await render();
     await act(async () => button("Import")?.click());
     await act(async () => button("do-import")?.click());
     await act(async () => {});
+    expect(useKeyStore.getState().setCertificate).toHaveBeenCalledWith(
+      newId,
+      "ssh-ed25519-cert-v01 AAAA",
+    );
     expect(card("new").textContent).toContain("Certificate · no expiry");
   });
 

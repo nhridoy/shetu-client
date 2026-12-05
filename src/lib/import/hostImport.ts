@@ -371,11 +371,10 @@ export async function runImport(
     const refused = await deps
       .setKeyCertificate(keyId, certificate)
       .catch((e: unknown) => (e instanceof Error ? e.message : String(e)));
-    if (refused === "Key already has another certificate") {
+    if (refused === "Key already has another certificate")
       note("Key already has another certificate; kept it");
-      certified.set(keyId, certificate);
-    } else if (refused) note(`Certificate not imported: ${refused}`);
-    // A refused certificate leaves the key open for the next candidate.
+    else if (refused) note(`Certificate not imported: ${refused}`);
+    // Only a saved certificate closes the key; Rust settles later candidates.
     else certified.set(keyId, certificate);
   }
 
