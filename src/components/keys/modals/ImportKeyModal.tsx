@@ -29,6 +29,7 @@ export default function ImportKeyModal({
 }: {
   onClose: () => void;
   onImport: (key: {
+    certificate?: string;
     name: string;
     description: string;
     publicKey: string;
@@ -152,6 +153,7 @@ export default function ImportKeyModal({
       publicKey: data.publicKey || "",
       encryptedPrivateKey: privateKey,
       passphrase: data.passphrase || undefined,
+      certificate: data.certificate?.trim() || undefined,
     });
     onClose();
   };
@@ -229,6 +231,21 @@ export default function ImportKeyModal({
             control={control}
             placeholder="ssh-ed25519 AAAA..."
           />
+          <FormBase
+            name="certificate"
+            label="Certificate (optional)"
+            control={control}
+          >
+            {(field) => (
+              <textarea
+                {...field}
+                className="w-full px-4 py-3 font-mono text-xs text-white rounded-lg bg-dark-800 focus:outline-none focus:ring-2 focus:ring-primary-500"
+                placeholder="ssh-ed25519-cert-v01@openssh.com AAAA…"
+                rows={2}
+                maxLength={65536}
+              />
+            )}
+          </FormBase>
         </form>
       )}
 
