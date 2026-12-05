@@ -335,16 +335,13 @@ describe("runSshImport", () => {
       [],
     );
     const s = await runSshImport(rows, {}, deps);
-    const a = createHost.mock.calls
-      .map((c) => c[0])
-      .find((h) => h.name === "a");
-    // The note promises no jump host, so a group's chain mustn't take over.
-    expect(a?.jumpChain).toEqual([]);
+    // Without its jump host it would connect directly (or through a group's proxy): skipped.
+    expect(createHost.mock.calls.map((c) => c[0].name)).not.toContain("a");
     expect(s.problems).toContainEqual({
       alias: "a",
-      message: "Jump host b couldn't be imported; imported without a jump host",
+      message: "Jump host b couldn't be imported; host not imported",
     });
-    expect(s.hostsImported).toBe(1);
+    expect(s.hostsImported).toBe(0);
   });
 
   it("notes_and_skipped_rows_reach_problems", async () => {
@@ -684,9 +681,30 @@ describe("proxy commands", () => {
   it("names never carry leading environment assignments", () => {
     const names = proxyNames([
       "SSHPASS=hunter2 sshpass -e ssh -W %h:%p bastion",
-      "A=1 B=2",
+      'SSHPASS="top secret" sshpass -e ssh -W %h:%p bastion',
+      "SSHPASS=top\\ secret sshpass",
     ]);
-    expect([...names.values()]).toEqual(["sshpass", "proxy"]);
+    // Any command that starts with an assignment gets a neutral name.
+    expect([...names.values()]).toEqual(["proxy", "proxy 2", "proxy 3"]);
+  });
+
+  it("dependents of a host whose proxy couldn't be saved are skipped too", async () => {
+    const { deps, createHost } = makeDeps({
+      createProxy: vi.fn(async () => null),
+    });
+    const rows = planSshImport(
+      preview([
+        host("inner", { jump: "edge" }),
+        host("edge", { proxyCommand: cf }),
+      ]),
+      [],
+    );
+    const summary = await runSshImport(rows, {}, deps);
+    expect(createHost).not.toHaveBeenCalled();
+    expect(summary.problems).toContainEqual({
+      alias: "inner",
+      message: "Jump host edge couldn't be imported; host not imported",
+    });
   });
 
   it("same_first_word_gets_a_number", () => {

@@ -92,13 +92,15 @@ export function proxyNames(commands: string[]): Map<string, string> {
   const used = new Set<string>();
   for (const command of commands) {
     if (names.has(command)) continue;
-    // Leading `NAME=value` assignments can hold secrets, and names are stored unencrypted.
-    const rest = command.trim().replace(/^(?:[A-Za-z_]\w*=\S*\s*)+/, "");
-    const program =
-      rest
-        .match(/^"([^"]*)"|^'([^']*)'|^(\S+)/)
-        ?.slice(1)
-        .find(Boolean) ?? "";
+    // A leading `NAME=value` can hold a secret (quoted, with spaces), and names are stored
+    // unencrypted: such commands get a neutral name.
+    const program = /^[A-Za-z_]\w*=/.test(command.trim())
+      ? ""
+      : (command
+          .trim()
+          .match(/^"([^"]*)"|^'([^']*)'|^(\S+)/)
+          ?.slice(1)
+          .find(Boolean) ?? "");
     const base = program.split(/[\\/]/).pop() || "proxy";
     let name = base;
     for (let n = 2; used.has(name); n++) name = `${base} ${n}`;
@@ -406,12 +408,14 @@ export async function runImport(
     const keyId = outcome?.keyId;
     const hopIds = r.jumpChainAliases?.map(jumpId);
     const lost = r.jumpChainAliases?.find((_, i) => !hopIds?.[i]);
+    // Without its jump host it would connect directly (or through a group's proxy): skip it.
     if (lost) {
       const name = rows.find((x) => x.id === lost)?.alias ?? lost;
       summary.problems.push({
         alias: r.alias,
-        message: `Jump host ${name} couldn't be imported; imported without a jump host`,
+        message: `Jump host ${name} couldn't be imported; host not imported`,
       });
+      continue;
     }
     try {
       const host = await deps.createHost({
@@ -425,7 +429,7 @@ export async function runImport(
         authType: keyId ? "key" : "password",
         keyId,
         // A refused chain saves "no jump host", as its note says; a group's chain mustn't apply.
-        jumpChain: lost || r.jumpNote ? [] : (hopIds as string[] | undefined),
+        jumpChain: r.jumpNote ? [] : (hopIds as string[] | undefined),
         proxy,
         groupId: targets.get(r.id) ?? deps.groupId,
         ...(r.tags.length ? { tags: r.tags } : {}),
