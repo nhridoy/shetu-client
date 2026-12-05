@@ -235,10 +235,10 @@ export default function ImportModal({
           createGroup: (g) => createGroup(g),
           importKey,
           createHost: (h) => createHost(h, { probeOs: false }),
-          keyCertificate: async (keyId) =>
-            (await useKeyStore.getState().getCertificate(keyId))?.text ?? null,
           setKeyCertificate: (keyId, certificate) =>
-            useKeyStore.getState().setCertificate(keyId, certificate),
+            useKeyStore
+              .getState()
+              .setCertificate(keyId, certificate, { ifAbsent: true }),
           createProxy: async ({ name, command }) => {
             const vaultId = useVaultStore.getState().currentVaultId;
             if (!vaultId) return null;

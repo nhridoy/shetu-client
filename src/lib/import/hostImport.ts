@@ -75,9 +75,7 @@ export type ImportDeps = {
     parentId: string | null;
   }): Promise<{ id: string } | null>;
   createHost(h: Partial<Host>): Promise<Host | null>;
-  /** A saved key's current certificate text, or null. */
-  keyCertificate(keyId: string): Promise<string | null>;
-  /** Saves a key's certificate: null on success, else why it was refused. */
+  /** Saves a key's certificate unless it already has another: null on success, else why it was refused. */
   setKeyCertificate(keyId: string, certificate: string): Promise<string | null>;
   /** Saves a command proxy; null when it couldn't be saved. */
   createProxy?(p: { name: string; command: string }): Promise<{
@@ -313,10 +311,7 @@ export async function runImport(
     );
 
   // One outcome per distinct key file: a key id, or the reason it was skipped.
-  const keys = new Map<
-    string,
-    { keyId?: string; problem?: string; reused?: boolean }
-  >();
+  const keys = new Map<string, { keyId?: string; problem?: string }>();
   for (const r of toCreate) {
     const k = r.key;
     if (!k || keys.has(k.path)) continue;
@@ -325,7 +320,7 @@ export async function runImport(
       k.fingerprint &&
       deps.existingKeys.find((e) => e.fingerprint === k.fingerprint)?.id;
     if (reused) {
-      keys.set(k.path, { keyId: reused, reused: true });
+      keys.set(k.path, { keyId: reused });
       continue;
     }
     const passphrase = passphrases[k.path];
@@ -373,21 +368,12 @@ export async function runImport(
         note("Another certificate for this key was already imported");
       continue;
     }
-    if (keys.get(r.key.path)?.reused) {
-      const existing = (
-        await deps.keyCertificate(keyId).catch(() => null)
-      )?.trim();
-      if (existing) {
-        certified.set(keyId, existing);
-        if (existing !== certificate)
-          note("Key already has another certificate; kept it");
-        continue;
-      }
-    }
     const refused = await deps
       .setKeyCertificate(keyId, certificate)
       .catch((e: unknown) => (e instanceof Error ? e.message : String(e)));
-    if (refused) note(`Certificate not imported: ${refused}`);
+    if (refused === "Key already has another certificate")
+      note("Key already has another certificate; kept it");
+    else if (refused) note(`Certificate not imported: ${refused}`);
     certified.set(keyId, certificate);
   }
 

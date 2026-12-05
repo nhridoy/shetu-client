@@ -66,7 +66,6 @@ function makeDeps(over: Partial<ImportDeps> = {}) {
     importKey,
     createHost,
     newId: () => `id${++n}`,
-    keyCertificate: vi.fn(async (): Promise<string | null> => null),
     setKeyCertificate: vi.fn(async (): Promise<string | null> => null),
     createProxy: vi.fn(async (p: { name: string }) => ({
       id: `proxy-${p.name}`,
@@ -749,8 +748,9 @@ describe("certificates", () => {
   it("existing_key_keeps_its_certificate", async () => {
     const { deps } = makeDeps({
       existingKeys: [{ id: "k7", fingerprint: "SHA256:/k/a" }],
-      keyCertificate: vi.fn(
-        async () => "ssh-ed25519-cert-v01@openssh.com BBBB other",
+      // Rust checks for an existing certificate in the same write.
+      setKeyCertificate: vi.fn(
+        async () => "Key already has another certificate",
       ),
     });
     const rows = planSshImport(
@@ -758,7 +758,6 @@ describe("certificates", () => {
       [],
     );
     const summary = await runSshImport(rows, {}, deps);
-    expect(deps.setKeyCertificate).not.toHaveBeenCalled();
     expect(summary.problems).toContainEqual({
       alias: "a",
       message: "Key already has another certificate; kept it",

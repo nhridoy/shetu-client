@@ -241,11 +241,13 @@ pub(crate) fn view_for_key(
 }
 
 /// Saves (or with `None`, removes) the key's certificate after checking it belongs to the key.
+/// `if_absent` (imports) keeps a different certificate the key already has, checked in this write.
 pub(crate) fn set_certificate(
     db: &LocalDb,
     crypto: &CryptoState,
     id: &str,
     certificate: Option<&str>,
+    if_absent: bool,
     device_id: &str,
 ) -> Result<(), String> {
     let (mut row, mut payload) = key_payload(db, crypto, id)?;
@@ -254,6 +256,16 @@ pub(crate) fn set_certificate(
             payload.remove("certificate");
         }
         Some(text) => {
+            if let Some(existing) = payload
+                .get("certificate")
+                .and_then(Value::as_str)
+                .filter(|_| if_absent)
+            {
+                if existing.trim() == text.trim() {
+                    return Ok(());
+                }
+                return Err("Key already has another certificate".into());
+            }
             let cert = parse_certificate(text)?;
             let pem = payload
                 .get("privateKey")
@@ -298,11 +310,19 @@ pub fn key_certificate_view(
 pub fn key_certificate_set(
     id: String,
     certificate: Option<String>,
+    if_absent: Option<bool>,
     device_id: String,
     db: tauri::State<'_, LocalDb>,
     crypto: tauri::State<'_, CryptoState>,
 ) -> Result<(), String> {
-    set_certificate(&db, &crypto, &id, certificate.as_deref(), &device_id)
+    set_certificate(
+        &db,
+        &crypto,
+        &id,
+        certificate.as_deref(),
+        if_absent.unwrap_or(false),
+        &device_id,
+    )
 }
 
 #[cfg(test)]
@@ -412,7 +432,8 @@ pub(crate) mod tests {
         key_row(&db, &crypto, "k1", &vault, &key);
         let cert = sign_cert(&other, &ca, CertType::User, 0, u64::MAX);
         assert_eq!(
-            super::set_certificate(&db, &crypto, "k1", Some(&openssh(&cert)), DEVICE).unwrap_err(),
+            super::set_certificate(&db, &crypto, "k1", Some(&openssh(&cert)), false, DEVICE)
+                .unwrap_err(),
             "This certificate is for a different key"
         );
     }
@@ -432,8 +453,34 @@ AwEHoUQDQgAE6t2UtuheT/uKrdQw77MLqzsQUvhEptVO9PXCyqRiFXac3IiHz+q/
         let key = russh::keys::decode_secret_key(EC_PEM, None).unwrap();
         let ca = random_key(russh::keys::Algorithm::Ed25519);
         let cert = sign_cert(&key, &ca, CertType::User, 0, u64::MAX);
-        super::set_certificate(&db, &crypto, "k1", Some(&openssh(&cert)), DEVICE).unwrap();
+        super::set_certificate(&db, &crypto, "k1", Some(&openssh(&cert)), false, DEVICE).unwrap();
         assert!(super::view_for_key(&db, &crypto, "k1", 2_000).is_some());
+    }
+
+    #[test]
+    fn set_if_absent_keeps_another_certificate() {
+        use russh::keys::Algorithm;
+        let (db, crypto, vault) = crate::ssh_route::tests::fixture();
+        let (ca, other_ca, key) = (
+            random_key(Algorithm::Ed25519),
+            random_key(Algorithm::Ed25519),
+            random_key(Algorithm::Ed25519),
+        );
+        key_row(&db, &crypto, "k1", &vault, &key);
+        let first = openssh(&sign_cert(&key, &ca, CertType::User, 0, u64::MAX));
+        let second = openssh(&sign_cert(&key, &other_ca, CertType::User, 0, u64::MAX));
+        super::set_certificate(&db, &crypto, "k1", Some(&first), true, DEVICE).unwrap();
+        assert_eq!(
+            super::set_certificate(&db, &crypto, "k1", Some(&second), true, DEVICE).unwrap_err(),
+            "Key already has another certificate"
+        );
+        // The same certificate again is fine, and an explicit replace still works.
+        super::set_certificate(&db, &crypto, "k1", Some(&first), true, DEVICE).unwrap();
+        super::set_certificate(&db, &crypto, "k1", Some(&second), false, DEVICE).unwrap();
+        assert_eq!(
+            super::view_for_key(&db, &crypto, "k1", 2_000).unwrap().text,
+            second
+        );
     }
 
     #[test]
@@ -446,7 +493,7 @@ AwEHoUQDQgAE6t2UtuheT/uKrdQw77MLqzsQUvhEptVO9PXCyqRiFXac3IiHz+q/
         );
         key_row(&db, &crypto, "k1", &vault, &key);
         let cert = sign_cert(&key, &ca, CertType::User, 1_000, 4_000_000_000);
-        super::set_certificate(&db, &crypto, "k1", Some(&openssh(&cert)), DEVICE).unwrap();
+        super::set_certificate(&db, &crypto, "k1", Some(&openssh(&cert)), false, DEVICE).unwrap();
         let view = super::view_for_key(&db, &crypto, "k1", 2_000).unwrap();
         assert_eq!(
             (
@@ -468,7 +515,7 @@ AwEHoUQDQgAE6t2UtuheT/uKrdQw77MLqzsQUvhEptVO9PXCyqRiFXac3IiHz+q/
         assert_eq!(view.text, openssh(&cert));
         // The private key is still in the payload.
         assert!(super::key_payload(&db, &crypto, "k1").unwrap().1["privateKey"].is_string());
-        super::set_certificate(&db, &crypto, "k1", None, DEVICE).unwrap();
+        super::set_certificate(&db, &crypto, "k1", None, false, DEVICE).unwrap();
         assert!(super::view_for_key(&db, &crypto, "k1", 2_000).is_none());
     }
 

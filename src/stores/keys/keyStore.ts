@@ -59,10 +59,12 @@ interface KeyState {
   deleteKey: (id: string) => Promise<void>;
   getCredentialsForKey: (keyId: string) => Promise<string>;
   getCertificate: (keyId: string) => Promise<CertificateView | null>;
-  /** Saves (or with null, removes) a certificate; resolves to an error message, or null. */
+  /** Saves (or with null, removes) a certificate; resolves to an error message, or null.
+   * `ifAbsent` keeps a different certificate the key already has (imports). */
   setCertificate: (
     keyId: string,
     certificate: string | null,
+    opts?: { ifAbsent?: boolean },
   ) => Promise<string | null>;
   clearError: () => void;
 }
@@ -313,11 +315,12 @@ export const useKeyStore = create<KeyState>((set, get) => ({
   getCertificate: (keyId) =>
     invoke<CertificateView | null>("key_certificate_view", { id: keyId }),
 
-  setCertificate: async (keyId, certificate) => {
+  setCertificate: async (keyId, certificate, opts) => {
     try {
       await invoke("key_certificate_set", {
         id: keyId,
         certificate,
+        ifAbsent: opts?.ifAbsent ?? false,
         deviceId: await getDeviceId(),
       });
       const vaultId = useVaultStore.getState().currentVaultId;
