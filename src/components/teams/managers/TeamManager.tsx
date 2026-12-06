@@ -6,6 +6,7 @@ import InviteMemberForm from "@/components/teams/forms/InviteMemberForm";
 import TeamForm from "@/components/teams/forms/TeamForm";
 import RevokedTeamEditsPanel from "@/components/teams/managers/RevokedTeamEditsPanel";
 import SharedVaultManager from "@/components/teams/managers/SharedVaultManager";
+import TeamActivity from "@/components/teams/managers/TeamActivity";
 import { Button } from "@/components/ui/Button";
 import ConfirmDeleteDialog from "@/components/ui/ConfirmDeleteDialog";
 import Select from "@/components/ui/Select";
@@ -455,6 +456,17 @@ export default function TeamManager() {
                 teamId={selectedTeam.id}
                 canManage={canManage}
               />
+              {canManage && (
+                <div className="mt-6 border-t border-dark-700 pt-6">
+                  <h3 className="mb-3 text-sm font-medium text-white">
+                    Activity
+                  </h3>
+                  <TeamActivity
+                    key={selectedTeam.id}
+                    teamId={selectedTeam.id}
+                  />
+                </div>
+              )}
             </div>
           ) : (
             <div className="h-full flex items-center justify-center text-dark-400">

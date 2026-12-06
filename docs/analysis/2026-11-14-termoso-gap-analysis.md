@@ -111,7 +111,7 @@ Termius-style client notice it.
 ### G. Teams (server + client)
 | Feature | Size | Value |
 |---|---|---|
-| Audit / activity log | M–L | high for teams |
+| Audit / activity log — **done** (2026-12-06, `feat/team-audit-log`) | M–L | high for teams |
 | Presence (who is online/connected) | M | med |
 | Team policies (MFA required, keys-only, mandatory jump host, export ban, port-forward allow-list, IP allow-list) | L | med |
 | Granular roles/permissions | L | med |

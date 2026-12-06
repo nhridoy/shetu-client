@@ -1,0 +1,216 @@
+import { useCallback, useEffect, useState } from "react";
+import { Avatar } from "@/components/common/Avatar";
+import { Button } from "@/components/ui/Button";
+import {
+  type TeamAuditEvent,
+  type TeamAuditPerson,
+  teamsApi,
+} from "@/lib/api/teams";
+import { listRows, type TableName } from "@/lib/db/db";
+import { formatRelativeTime } from "@/lib/format/relativeTime";
+import { useSharedVaultStore } from "@/stores/teams/sharedVaultStore";
+
+/** The server logs ids only; names come from vault data this device has decrypted. */
+export interface AuditNames {
+  vaults: Record<string, string>;
+  items: Record<string, { name: string; deleted: boolean }>;
+}
+
+const KINDS: Partial<Record<string, string>> = {
+  hosts: "host",
+  groups: "group",
+  keys: "key",
+  identities: "identity",
+  snippets: "snippet",
+  port_forwards: "port forward",
+  proxies: "proxy",
+  storage_accounts: "storage account",
+};
+const ITEM_VERBS: Record<string, string> = {
+  item_created: "created",
+  item_updated: "edited",
+  item_deleted: "deleted",
+};
+
+const person = (p: TeamAuditPerson | null) =>
+  p?.name || p?.email || "a deleted account";
+
+/** Plain-language description of an entry, without the actor. */
+export function eventSentence(e: TeamAuditEvent, names: AuditNames): string {
+  const vault = (e.vault_id && names.vaults[e.vault_id]) || "a shared vault";
+  const vaultName = (e.vault_id && names.vaults[e.vault_id]) || "a vault";
+  const who = person(e.subject);
+  switch (e.action) {
+    case "item_created":
+    case "item_updated":
+    case "item_deleted": {
+      const kind = KINDS[e.item_table];
+      const item = e.item_id ? names.items[e.item_id] : undefined;
+      const what = !kind
+        ? "an item"
+        : item?.name
+          ? `${kind} ${item.name}${item.deleted ? " (deleted)" : ""}`
+          : kind;
+      return `${ITEM_VERBS[e.action]} ${what} in ${vault}`;
+    }
+    case "invite_sent":
+      return `invited ${who} as ${e.detail}`;
+    case "invite_revoked":
+      return `cancelled ${who}'s invite`;
+    case "invite_accepted":
+      return "joined the team";
+    case "invite_declined":
+      return "declined the invite";
+    case "member_role_changed":
+      return `made ${who} ${e.detail}`;
+    case "member_removed":
+      return `removed ${who}`;
+    case "member_left":
+      return "left the team";
+    case "vault_created":
+      return `created vault ${vaultName}`;
+    case "vault_renamed":
+      return `renamed vault ${vaultName}`;
+    case "vault_deleted":
+      return `deleted vault ${vaultName}`;
+    case "vault_key_rotated":
+      return `rotated the key of ${vaultName}`;
+    case "team_created":
+      return "created the team";
+    case "team_renamed":
+      return `renamed the team to ${e.detail}`;
+    default:
+      return "Team activity";
+  }
+}
+
+/** Loads item names for every (vault, table) pair on the page that isn't loaded yet. */
+async function loadItemNames(
+  events: TeamAuditEvent[],
+  loaded: Set<string>,
+): Promise<AuditNames["items"]> {
+  const items: AuditNames["items"] = {};
+  const pairs = new Map<string, [TableName, string]>();
+  for (const e of events) {
+    if (!e.vault_id || !KINDS[e.item_table]) continue;
+    const key = `${e.vault_id}/${e.item_table}`;
+    if (!loaded.has(key))
+      pairs.set(key, [e.item_table as TableName, e.vault_id]);
+  }
+  await Promise.all(
+    [...pairs].map(async ([key, [table, vaultId]]) => {
+      loaded.add(key);
+      try {
+        for (const row of await listRows(table, vaultId, true))
+          if (row.name)
+            items[row.id] = { name: row.name, deleted: !!row.deleted_at };
+      } catch {
+        // A vault this device can't read: entries keep the kind word.
+      }
+    }),
+  );
+  return items;
+}
+
+/** Team screen → Activity: the team's audit log, newest first. Owner and admins only. */
+export default function TeamActivity({ teamId }: { teamId: string }) {
+  const sharedVaults = useSharedVaultStore((s) => s.sharedVaults);
+  const [events, setEvents] = useState<TeamAuditEvent[] | null>(null);
+  const [items, setItems] = useState<AuditNames["items"]>({});
+  const [loaded] = useState(() => new Set<string>());
+  const [next, setNext] = useState<number | null>(null);
+  const [error, setError] = useState(false);
+  const [forbidden, setForbidden] = useState(false);
+  const [busy, setBusy] = useState(false);
+
+  const load = useCallback(
+    async (before?: number) => {
+      setBusy(true);
+      setError(false);
+      try {
+        const page = await teamsApi.audit(teamId, before);
+        const found = await loadItemNames(page.events, loaded);
+        setItems((prev) => ({ ...prev, ...found }));
+        setEvents((prev) =>
+          before === undefined
+            ? page.events
+            : [...(prev ?? []), ...page.events],
+        );
+        setNext(page.next);
+      } catch (err) {
+        if ((err as { status?: number }).status === 403) setForbidden(true);
+        else setError(true);
+      } finally {
+        setBusy(false);
+      }
+    },
+    [teamId, loaded],
+  );
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  if (forbidden) return null;
+  if (error && !events) {
+    return (
+      <div className="flex items-center gap-3 text-sm text-dark-400">
+        Couldn't load team activity.
+        <Button size="sm" variant="ghost" onClick={() => void load()}>
+          Retry
+        </Button>
+      </div>
+    );
+  }
+  if (!events) return <p className="text-sm text-dark-400">Loading…</p>;
+
+  const names: AuditNames = {
+    vaults: Object.fromEntries(sharedVaults.map((v) => [v.id, v.name])),
+    items,
+  };
+  return (
+    <div className="space-y-3">
+      {events.length === 0 ? (
+        <p className="text-sm text-dark-400">No activity yet</p>
+      ) : (
+        <ul className="divide-y divide-dark-800 rounded-lg border border-dark-700">
+          {events.map((e) => (
+            <li key={e.id} className="flex items-start gap-3 px-3 py-2">
+              <Avatar
+                id={e.actor.id}
+                name={e.actor.name}
+                email={e.actor.email}
+                avatarUrl={e.actor.avatar_url}
+              />
+              <div className="min-w-0 flex-1 break-words text-sm text-dark-300">
+                <span className="font-medium text-white">
+                  {e.actor.name || e.actor.email || "Deleted account"}
+                </span>{" "}
+                {eventSentence(e, names)}
+                {e.count > 1 && (
+                  <span className="text-dark-500"> ({e.count}×)</span>
+                )}
+              </div>
+              <span className="shrink-0 text-xs text-dark-500">
+                {formatRelativeTime(e.count > 1 ? e.last_at : e.created_at)}
+              </span>
+            </li>
+          ))}
+        </ul>
+      )}
+      {error && (
+        <p className="text-xs text-red-400">Couldn't load team activity.</p>
+      )}
+      {next !== null && (
+        <Button
+          size="sm"
+          variant="ghost"
+          disabled={busy}
+          onClick={() => void load(next)}
+        >
+          Show more
+        </Button>
+      )}
+    </div>
+  );
+}

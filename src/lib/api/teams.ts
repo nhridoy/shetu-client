@@ -97,6 +97,29 @@ export interface RecipientKeyDto {
   fingerprint: string;
 }
 
+/** A person in the team audit log; empty name and email mean the account was deleted. */
+export interface TeamAuditPerson {
+  id: string;
+  name: string;
+  email: string;
+  avatar_url: string;
+}
+
+/** One team audit entry. Vault and item ids only: the client resolves names locally. */
+export interface TeamAuditEvent {
+  id: number;
+  action: string;
+  detail: string;
+  vault_id: string | null;
+  item_table: string;
+  item_id: string | null;
+  count: number;
+  created_at: string;
+  last_at: string;
+  actor: TeamAuditPerson;
+  subject: TeamAuditPerson | null;
+}
+
 export class TeamApiError extends Error {
   constructor(
     public readonly status: number,
@@ -236,4 +259,12 @@ export const teamsApi = {
   deleteTeam: (teamId: string) => request<void>("DELETE", teamPath(teamId)),
   updateTeam: (teamId: string, name: string) =>
     request<TeamDto>("PATCH", teamPath(teamId), { name }),
+  /** Newest first; pass the previous page's `next` to continue. Owner and admins only. */
+  audit: (teamId: string, before?: number) =>
+    request<{ events: TeamAuditEvent[]; next: number | null }>(
+      "GET",
+      before === undefined
+        ? `${teamPath(teamId)}/audit`
+        : `${teamPath(teamId)}/audit?before=${before}`,
+    ),
 };
