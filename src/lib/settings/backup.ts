@@ -1,0 +1,113 @@
+import {
+  type AppSettings,
+  LOCK_IDLE_MINUTES,
+  useSettingsStore,
+} from "@/stores/settings/settingsStore";
+import {
+  sanitizeOverrides,
+  useShortcutStore,
+} from "@/stores/shortcuts/shortcutStore";
+import { type Theme, themes, useThemeStore } from "@/stores/themeStore";
+import {
+  BELL_STYLES,
+  CURSOR_STYLES,
+  connectTimeoutValid,
+  FONT_FAMILIES,
+  FONT_SIZE,
+  keepaliveValid,
+  SCROLLBACK,
+  TERM_TYPES,
+} from "./options";
+
+const oneOf =
+  (list: readonly unknown[]) =>
+  (v: unknown): boolean =>
+    list.includes(v);
+const intIn = (min: number, max: number) => (v: unknown) =>
+  Number.isInteger(v) && (v as number) >= min && (v as number) <= max;
+const bool = (v: unknown) => typeof v === "boolean";
+
+/**
+ * What a settings file may carry, each with its check. Left out on purpose:
+ * per-device approvals (agent forwarding, ProxyCommand, serial ports, open-with
+ * apps), the agent socket path, and trustNewHosts / recordTerminalOutput, which a
+ * file from elsewhere must never switch on silently.
+ */
+const PORTABLE: { [K in keyof AppSettings]?: (v: unknown) => boolean } = {
+  fontFamily: oneOf(FONT_FAMILIES),
+  fontSize: intIn(FONT_SIZE.min, FONT_SIZE.max),
+  cursorStyle: oneOf(CURSOR_STYLES),
+  cursorBlink: bool,
+  scrollback: intIn(SCROLLBACK.min, SCROLLBACK.max),
+  bellStyle: oneOf(BELL_STYLES),
+  sshKeepaliveSecs: (v) => typeof v === "number" && keepaliveValid(v),
+  sshConnectTimeoutSecs: (v) => typeof v === "number" && connectTimeoutValid(v),
+  sshTerminalType: oneOf(TERM_TYPES),
+  lockAfterIdleMinutes: oneOf(LOCK_IDLE_MINUTES),
+  lockOnSystemLock: bool,
+};
+
+export interface SettingsBackup {
+  app: "shetu";
+  version: 1;
+  settings: Partial<AppSettings>;
+  theme: Theme;
+  shortcuts: Record<string, string>;
+}
+
+export function buildBackup(): SettingsBackup {
+  const all = useSettingsStore.getState().settings;
+  const settings: Record<string, unknown> = {};
+  for (const key of Object.keys(PORTABLE) as (keyof AppSettings)[])
+    settings[key] = all[key];
+  return {
+    app: "shetu",
+    version: 1,
+    settings: settings as Partial<AppSettings>,
+    theme: useThemeStore.getState().currentTheme,
+    shortcuts: { ...useShortcutStore.getState().overrides },
+  };
+}
+
+const isObject = (v: unknown): v is Record<string, unknown> =>
+  !!v && typeof v === "object" && !Array.isArray(v);
+
+/** Applies every value that passes its check; anything else is counted and left alone. */
+export async function applyBackup(
+  raw: unknown,
+): Promise<{ applied: number; skipped: number }> {
+  if (!isObject(raw) || raw.app !== "shetu" || raw.version !== 1)
+    throw new Error("Not a Shetu settings file");
+  let applied = 0;
+  let skipped = 0;
+
+  const { updateSetting } = useSettingsStore.getState();
+  if (isObject(raw.settings)) {
+    for (const [key, value] of Object.entries(raw.settings)) {
+      const valid = PORTABLE[key as keyof AppSettings];
+      if (valid?.(value)) {
+        await updateSetting(key as keyof AppSettings, value as never);
+        applied++;
+      } else skipped++;
+    }
+  }
+
+  if (raw.theme !== undefined) {
+    if (typeof raw.theme === "string" && raw.theme in themes) {
+      await useThemeStore.getState().setTheme(raw.theme as Theme);
+      applied++;
+    } else skipped++;
+  }
+
+  if (raw.shortcuts !== undefined) {
+    const given = isObject(raw.shortcuts) ? raw.shortcuts : {};
+    const valid = sanitizeOverrides(given);
+    const shortcuts = useShortcutStore.getState();
+    await shortcuts.resetAll();
+    for (const [id, binding] of Object.entries(valid))
+      await shortcuts.setBinding(id as keyof typeof valid, binding as string);
+    applied += Object.keys(valid).length;
+    skipped += Object.keys(given).length - Object.keys(valid).length;
+  }
+  return { applied, skipped };
+}

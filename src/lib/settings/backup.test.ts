@@ -1,0 +1,122 @@
+// @vitest-environment happy-dom
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+const mocks = vi.hoisted(() => ({ invoke: vi.fn() }));
+vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke }));
+vi.mock("@tauri-apps/plugin-store", () => ({
+  load: async () => ({
+    entries: async () => [],
+    get: async () => undefined,
+    set: async () => {},
+    save: async () => {},
+  }),
+}));
+
+import { useSettingsStore } from "@/stores/settings/settingsStore";
+import { useShortcutStore } from "@/stores/shortcuts/shortcutStore";
+import { useThemeStore } from "@/stores/themeStore";
+import { applyBackup, buildBackup } from "./backup";
+
+const defaults = useSettingsStore.getState().settings;
+beforeEach(() => {
+  mocks.invoke.mockReset().mockResolvedValue(undefined);
+  useSettingsStore.setState({ settings: { ...defaults } });
+  useShortcutStore.setState({ overrides: {} });
+  useThemeStore.setState({ currentTheme: "dark" });
+});
+
+describe("buildBackup", () => {
+  it("carries portable settings, the theme and shortcuts, never device approvals", () => {
+    useSettingsStore.setState({
+      settings: {
+        ...defaults,
+        fontSize: 16,
+        trustNewHosts: true,
+        recordTerminalOutput: true,
+        sshAgentPath: "/tmp/agent.sock",
+        proxyCommandApprovals: { h1: "nc %h %p" },
+        agentForwardingDecisions: { h1: true },
+        serialPortChoices: { h1: "/dev/ttyUSB0" },
+        openWithApps: { txt: "code" },
+      },
+    });
+    useThemeStore.setState({ currentTheme: "nord" });
+    useShortcutStore.setState({ overrides: { "app.lock": "ctrl+alt+l" } });
+    const b = buildBackup();
+    expect(b.app).toBe("shetu");
+    expect(b.version).toBe(1);
+    expect(b.theme).toBe("nord");
+    expect(b.shortcuts).toEqual({ "app.lock": "ctrl+alt+l" });
+    expect(b.settings.fontSize).toBe(16);
+    for (const key of [
+      "trustNewHosts",
+      "recordTerminalOutput",
+      "sshAgentPath",
+      "proxyCommandApprovals",
+      "agentForwardingDecisions",
+      "serialPortChoices",
+      "openWithApps",
+      "theme",
+    ])
+      expect(b.settings).not.toHaveProperty(key);
+  });
+});
+
+describe("applyBackup", () => {
+  it("applies valid values and skips invalid ones", async () => {
+    const result = await applyBackup({
+      app: "shetu",
+      version: 1,
+      theme: "nope",
+      settings: {
+        fontSize: 18,
+        scrollback: 5000,
+        cursorStyle: "x",
+        bellStyle: "visual",
+        sshKeepaliveSecs: 3,
+        trustNewHosts: true,
+      },
+      shortcuts: { "app.lock": "ctrl+alt+l", "no.such": "ctrl+x" },
+    });
+    const s = useSettingsStore.getState().settings;
+    expect(s.fontSize).toBe(18);
+    expect(s.scrollback).toBe(5000);
+    expect(s.bellStyle).toBe("visual");
+    expect(s.cursorStyle).toBe(defaults.cursorStyle);
+    expect(s.sshKeepaliveSecs).toBe(defaults.sshKeepaliveSecs);
+    expect(s.trustNewHosts).toBe(false);
+    expect(useThemeStore.getState().currentTheme).toBe("dark");
+    expect(useShortcutStore.getState().overrides).toEqual({
+      "app.lock": "ctrl+alt+l",
+    });
+    // fontSize, scrollback, bellStyle, 1 shortcut; cursorStyle, keepalive,
+    // trustNewHosts (not portable), theme, unknown shortcut skipped.
+    expect(result).toEqual({ applied: 4, skipped: 5 });
+  });
+
+  it("replaces existing shortcut overrides so the result matches the file", async () => {
+    useShortcutStore.setState({ overrides: { "app.settings": "ctrl+alt+s" } });
+    useThemeStore.setState({ currentTheme: "dark" });
+    await applyBackup({
+      app: "shetu",
+      version: 1,
+      theme: "nord",
+      shortcuts: {},
+    });
+    expect(useShortcutStore.getState().overrides).toEqual({});
+    expect(useThemeStore.getState().currentTheme).toBe("nord");
+  });
+
+  it("rejects anything that isn't a Shetu settings file", async () => {
+    for (const raw of [
+      null,
+      "x",
+      [],
+      { app: "other" },
+      { app: "shetu", version: 2 },
+    ])
+      await expect(applyBackup(raw)).rejects.toThrow(
+        "Not a Shetu settings file",
+      );
+  });
+});

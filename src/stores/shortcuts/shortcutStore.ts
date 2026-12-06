@@ -55,7 +55,7 @@ async function persist(overrides: Overrides): Promise<void> {
 
 /** Keeps only what the Keyboard tab could have saved: known ids, valid bindings, and
  * no bare keys for shortcuts that fire while typing. */
-function sanitize(value: unknown): Overrides {
+export function sanitizeOverrides(value: unknown): Overrides {
   if (!value || typeof value !== "object" || Array.isArray(value)) return {};
   const out: Overrides = {};
   for (const [id, b] of Object.entries(value)) {
@@ -85,7 +85,7 @@ export const useShortcutStore = create<ShortcutState>((set, get) => {
     initShortcuts: async () => {
       try {
         const store = await load(STORE_FILE, { autoSave: false });
-        set({ overrides: sanitize(await store.get(STORE_KEY)) });
+        set({ overrides: sanitizeOverrides(await store.get(STORE_KEY)) });
       } catch {
         set({ overrides: {} });
       }
