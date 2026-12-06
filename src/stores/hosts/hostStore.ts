@@ -42,8 +42,75 @@ export interface Host {
   forwardAgent?: boolean | null;
   env?: { name: string; value: string }[];
   startup?: Startup;
+  /** Absent means SSH. */
+  protocol?: "ssh" | "telnet" | "serial";
+  /** A Serial host's port and line settings. */
+  serial?: SerialSettings;
   /** @internal encrypted payload blob — kept for on-demand decrypt, never render */
   data?: string;
+}
+
+export type HostProtocol = NonNullable<Host["protocol"]>;
+
+export interface SerialSettings {
+  path: string;
+  baud: number;
+  dataBits: 5 | 6 | 7 | 8;
+  parity: "none" | "even" | "odd" | "mark" | "space";
+  stopBits: 1 | 2;
+  flow: "none" | "software" | "hardware";
+}
+
+const PARITIES = ["none", "even", "odd", "mark", "space"] as const;
+const FLOWS = ["none", "software", "hardware"] as const;
+
+/** Stored serial settings with 9600 8N1 defaults; undefined without a port. */
+function cleanSerial(v: unknown): SerialSettings | undefined {
+  if (!v || typeof v !== "object") return undefined;
+  const o = v as Record<string, unknown>;
+  if (typeof o.path !== "string" || !o.path.trim()) return undefined;
+  const pick = <T extends string>(x: unknown, allowed: readonly T[]): T =>
+    allowed.includes(x as T) ? (x as T) : allowed[0];
+  return {
+    path: o.path.trim(),
+    baud:
+      typeof o.baud === "number" && Number.isInteger(o.baud) && o.baud > 0
+        ? o.baud
+        : 9600,
+    dataBits: [5, 6, 7, 8].includes(o.dataBits as number)
+      ? (o.dataBits as SerialSettings["dataBits"])
+      : 8,
+    parity: pick(o.parity, PARITIES),
+    stopBits: o.stopBits === 2 ? 2 : 1,
+    flow: pick(o.flow, FLOWS),
+  };
+}
+export const hostProtocol = (h: Pick<Host, "protocol">): HostProtocol =>
+  h.protocol ?? "ssh";
+
+/** Payload keys only an SSH host uses; a Telnet/Serial save drops them. */
+const SSH_ONLY_KEYS = [
+  "privateKey",
+  "passphrase",
+  "identityId",
+  "jumpChain",
+  "jumpHostId",
+  "proxy",
+  "keepaliveSecs",
+  "forwardAgent",
+  "env",
+  "startup",
+] as const;
+
+function cleanProtocol(v: unknown): HostProtocol {
+  return v === "telnet" || v === "serial" ? v : "ssh";
+}
+
+/** Drop SSH-only keys from a non-SSH payload, in place. */
+function stripSshOnly(p: Record<string, unknown>): Record<string, unknown> {
+  if (cleanProtocol(p.protocol) !== "ssh")
+    for (const k of SSH_ONLY_KEYS) delete p[k];
+  return p;
 }
 
 /** null: inherit from the groups; `{ none: true }`: no proxy; `{ id }`: a saved proxy. */
@@ -120,6 +187,8 @@ interface HostPayload {
   forwardAgent?: boolean | null;
   env?: { name: string; value: string }[];
   startup?: Startup;
+  protocol?: HostProtocol;
+  serial?: SerialSettings;
 }
 
 type GroupFields = Pick<
@@ -230,9 +299,13 @@ function hostFieldsFromPayload(
   | "forwardAgent"
   | "env"
   | "startup"
+  | "protocol"
+  | "serial"
 > {
   const p = payload as Record<string, unknown>;
   return {
+    protocol: cleanProtocol(p.protocol),
+    serial: cleanSerial(p.serial),
     address: payload.address ?? "",
     port: cleanPort(payload.port),
     username: payload.username ?? "root",
@@ -296,6 +369,48 @@ function groupFieldsFromPayload(p: Record<string, unknown>): GroupFields {
     jumpChain: p.jumpChain == null ? null : jumpChainOf(p),
     proxy: cleanProxy(p.proxy),
   };
+}
+
+/**
+ * The list is built from plaintext columns; this fills in the non-secret payload
+ * fields it needs (kind, jump chain) afterwards. Secrets never enter the list.
+ */
+async function loadListFields(rows: SyncRow[]): Promise<void> {
+  const loaded = await Promise.all(
+    rows.map(async (row) => {
+      if (!row.data) return null;
+      try {
+        const p = ((await decryptRowData(row.data)) ?? {}) as Record<
+          string,
+          unknown
+        >;
+        return {
+          id: row.id,
+          data: row.data,
+          protocol: cleanProtocol(p.protocol),
+          jumpChain: jumpChainOf(p),
+          serial: cleanSerial(p.serial),
+        };
+      } catch {
+        return null;
+      }
+    }),
+  );
+  const byId = new Map(loaded.flatMap((f) => (f ? [[f.id, f]] : [])));
+  useHostStore.setState((s) => ({
+    hosts: s.hosts.map((h) => {
+      const f = byId.get(h.id);
+      // A save since the read carries its own values.
+      return f && f.data === h.data
+        ? {
+            ...h,
+            protocol: f.protocol,
+            jumpChain: f.jumpChain,
+            serial: f.serial,
+          }
+        : h;
+    }),
+  }));
 }
 
 /** Full host with decrypted credentials — decrypt on demand. */
@@ -368,6 +483,7 @@ export const useHostStore = create<HostState>((set, get) => ({
       const rows = await listRows("hosts", vid);
       const hosts = rows.map((row) => hostFromRow(row));
       set({ hosts, isLoading: false });
+      void loadListFields(rows);
     } catch (err) {
       set({ isLoading: false, error: errorMessage(err) });
     }
@@ -428,19 +544,25 @@ export const useHostStore = create<HostState>((set, get) => ({
             })(),
         },
         {
-          plaintext: JSON.stringify({
-            address: host.address,
-            port: host.port ?? null,
-            username: host.username ?? "root",
-            password: host.password,
-            identityId: host.identityId ?? null,
-            jumpChain: host.jumpChain ?? null,
-            proxy: host.proxy ?? null,
-            keepaliveSecs: host.keepaliveSecs ?? null,
-            forwardAgent: host.forwardAgent ?? null,
-            env: host.env ?? [],
-            startup: host.startup ?? null,
-          }),
+          plaintext: JSON.stringify(
+            stripSshOnly({
+              protocol: hostProtocol(host),
+              ...(host.serial ? { serial: host.serial } : {}),
+              address: host.address,
+              port: host.port ?? null,
+              // A Telnet login with no username auto-fills nothing.
+              username:
+                host.username ?? (hostProtocol(host) === "ssh" ? "root" : ""),
+              password: host.password,
+              identityId: host.identityId ?? null,
+              jumpChain: host.jumpChain ?? null,
+              proxy: host.proxy ?? null,
+              keepaliveSecs: host.keepaliveSecs ?? null,
+              forwardAgent: host.forwardAgent ?? null,
+              env: host.env ?? [],
+              startup: host.startup ?? null,
+            }),
+          ),
           recordType: "hosts",
         },
       );
@@ -462,10 +584,13 @@ export const useHostStore = create<HostState>((set, get) => ({
         password: undefined,
         keyId: host.keyId ?? undefined,
         jumpChain: host.jumpChain ?? null,
+        protocol: hostProtocol(host),
+        serial: host.serial,
         data: row.data,
       };
       set({ hosts: [created, ...get().hosts], isLoading: false });
-      if (opts?.probeOs !== false) void probeHostOs(created.id);
+      if (opts?.probeOs !== false && created.protocol === "ssh")
+        void probeHostOs(created.id);
       return created;
     } catch (err) {
       set({ isLoading: false, error: errorMessage(err) });
@@ -505,6 +630,10 @@ export const useHostStore = create<HostState>((set, get) => ({
           sensitive.forwardAgent = patch.forwardAgent;
         if (patch.env !== undefined) sensitive.env = patch.env;
         if (patch.startup !== undefined) sensitive.startup = patch.startup;
+        if (patch.protocol !== undefined) sensitive.protocol = patch.protocol;
+        if (patch.serial !== undefined) sensitive.serial = patch.serial;
+        const payload = stripSshOnly({ ...existing, ...sensitive });
+        const ssh = cleanProtocol(payload.protocol) === "ssh";
         const saved = await upsertRow(
           "hosts",
           {
@@ -514,13 +643,17 @@ export const useHostStore = create<HostState>((set, get) => ({
             os: patch.os !== undefined ? patch.os : (row.os ?? null),
             // passwordAuth: derived from the row read inside this queued save, so a
             // concurrent auth change can't be overwritten; a key in use stays in play.
-            auth_type: opts?.passwordAuth
-              ? row.auth_type === "key" || row.auth_type === "both"
-                ? "both"
-                : "password"
-              : patch.authType !== undefined
-                ? patch.authType
-                : (row.auth_type ?? "password"),
+            auth_type: !ssh
+              ? payload.password
+                ? "password"
+                : "none"
+              : opts?.passwordAuth
+                ? row.auth_type === "key" || row.auth_type === "both"
+                  ? "both"
+                  : "password"
+                : patch.authType !== undefined
+                  ? patch.authType
+                  : (row.auth_type ?? "password"),
             tags:
               patch.tags !== undefined
                 ? JSON.stringify(patch.tags)
@@ -531,12 +664,15 @@ export const useHostStore = create<HostState>((set, get) => ({
               patch.groupId !== undefined
                 ? patch.groupId
                 : (row.group_id ?? null),
-            key_id:
-              patch.keyId !== undefined ? patch.keyId : (row.key_id ?? null),
+            key_id: !ssh
+              ? null
+              : patch.keyId !== undefined
+                ? patch.keyId
+                : (row.key_id ?? null),
             sort_order: patch.sortOrder ?? row.sort_order,
           },
           {
-            plaintext: JSON.stringify({ ...existing, ...sensitive }),
+            plaintext: JSON.stringify(payload),
             recordType: "hosts",
           },
         );
@@ -547,13 +683,20 @@ export const useHostStore = create<HostState>((set, get) => ({
                   ...h,
                   ...patch,
                   authType: (saved.auth_type ?? h.authType) as Host["authType"],
+                  ...(ssh ? {} : { keyId: null }),
+                  protocol: cleanProtocol(payload.protocol),
                   data: saved.data,
                 }
               : h,
           ),
           isLoading: false,
         });
-        void probeHostOs(id);
+        if (ssh) void probeHostOs(id);
+        // Telnet/Serial hosts aren't pinged; an old SSH result would read as current.
+        else
+          void import("@/stores/hosts/hostPingStore").then(
+            ({ useHostPingStore }) => useHostPingStore.getState().clear(id),
+          );
         return true;
       } catch (err) {
         set({ isLoading: false, error: errorMessage(err) });

@@ -400,6 +400,9 @@ pub fn resolve_saved_route_as(
     let row = db::get_sync_row(db, Table::Hosts, host_id)?
         .filter(|row| row.deleted_at.is_none())
         .ok_or("destination host unavailable")?;
+    if host_payload(db, crypto, &row).is_ok_and(|p| crate::host_inherit::protocol(&p) != "ssh") {
+        return Err(format!("\"{}\" isn't an SSH host", row.name.as_deref().unwrap_or(host_id)));
+    }
     let target = ssh::load_host_config_as(db, crypto, host_id, username)?;
     let chain = effective_jump_chain(db, crypto, host_id)?;
     let count = chain.len();
@@ -410,6 +413,11 @@ pub fn resolve_saved_route_as(
             .filter(|hop| hop.deleted_at.is_none() && hop.vault_id == row.vault_id)
             .ok_or_else(|| format!("{at}: the jump host is unavailable"))?;
         let name = hop.name.clone().unwrap_or_else(|| id.clone());
+        match host_payload(db, crypto, &hop).ok().as_ref().map(crate::host_inherit::protocol) {
+            Some("telnet") => return Err(format!("Jump host \"{name}\" is a Telnet host")),
+            Some("serial") => return Err(format!("Jump host \"{name}\" is a Serial host")),
+            _ => {}
+        }
         let config = ssh::load_host_config(db, crypto, &id).map_err(|e| format!("{at} ({name}): {e}"))?;
         jumps.push(RouteJump { id, name, config });
     }
@@ -810,6 +818,25 @@ pub(crate) mod tests {
     }
 
     #[allow(clippy::too_many_arguments)]
+    #[test]
+    fn jump_through_a_telnet_host_is_refused() {
+        let (db, crypto, vault) = fixture();
+        host_in(&db, &crypto, "j", &vault, "none", None, None, with("j", serde_json::json!({"protocol": "telnet"})));
+        host_in(&db, &crypto, "s", &vault, "none", None, None, with("s", serde_json::json!({"protocol": "serial"})));
+        host_in(&db, &crypto, "t", &vault, "none", None, None, with("t", serde_json::json!({"jumpChain": ["j"]})));
+        host_in(&db, &crypto, "u", &vault, "none", None, None, with("u", serde_json::json!({"jumpChain": ["s"]})));
+        assert_eq!(resolve_saved_route(&db, &crypto, "t").err().as_deref(), Some("Jump host \"j\" is a Telnet host"));
+        assert_eq!(resolve_saved_route(&db, &crypto, "u").err().as_deref(), Some("Jump host \"s\" is a Serial host"));
+    }
+
+    /// Forwards (runtime `prepare`) and SFTP resolve through this same route.
+    #[test]
+    fn connecting_ssh_to_a_telnet_host_is_refused() {
+        let (db, crypto, vault) = fixture();
+        host_in(&db, &crypto, "t", &vault, "none", None, None, with("t", serde_json::json!({"protocol": "telnet"})));
+        assert_eq!(resolve_saved_route(&db, &crypto, "t").err().as_deref(), Some("\"t\" isn't an SSH host"));
+    }
+
     pub(crate) fn host_in(db: &db::LocalDb, crypto: &CryptoState, id: &str, vault: &str, auth: &str, key_id: Option<&str>, group: Option<&str>, payload: serde_json::Value) {
         let data = crypto::encrypt_secret(&payload.to_string(), "hosts", &crypto.session.lock().unwrap()).unwrap();
         db.conn.lock().unwrap().execute(

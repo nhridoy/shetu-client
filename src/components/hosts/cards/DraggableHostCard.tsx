@@ -2,6 +2,7 @@ import { useSortable } from "@dnd-kit/react/sortable";
 import {
   CircleNotchIcon,
   PencilSimpleIcon,
+  PlugIcon,
   TrashIcon,
   WifiHighIcon,
 } from "@phosphor-icons/react";
@@ -13,8 +14,11 @@ import { useModal } from "@/hooks/useModal";
 import { accessibleClickHandler } from "@/lib/common/accessibleClickHandler";
 import { osMeta } from "@/lib/constants/os";
 import { formatRelativeTime } from "@/lib/format/relativeTime";
-import { useHostPingStore } from "@/stores/hosts/hostPingStore";
-import type { Host } from "@/stores/hosts/hostStore";
+import { changeSerialPort } from "@/lib/terminal/serialPortAsk";
+import { pingOf, useHostPingStore } from "@/stores/hosts/hostPingStore";
+import { type Host, hostProtocol } from "@/stores/hosts/hostStore";
+
+const PROTOCOL_LABEL = { ssh: "SSH", telnet: "Telnet", serial: "Serial" };
 
 export function DraggableHostCard({
   host,
@@ -35,7 +39,7 @@ export function DraggableHostCard({
     data: { type: "host", hostId: host.id },
   });
 
-  const pingState = useHostPingStore((s) => s.pings[host.id]);
+  const pingState = useHostPingStore((s) => pingOf(s.pings, host));
   const ping = useHostPingStore((s) => s.ping);
 
   const deleteDialog = useModal();
@@ -43,6 +47,7 @@ export function DraggableHostCard({
   const initial = host.name?.charAt(0)?.toUpperCase() || "?";
   const hostColor = host.color || "#64748b";
   const age = formatRelativeTime(host.createdAt);
+  const ssh = hostProtocol(host) === "ssh";
 
   return (
     <>
@@ -80,7 +85,15 @@ export function DraggableHostCard({
         <p className="relative z-10 flex items-center gap-1.5 text-dark-500 text-xs mt-1.5">
           <span className="capitalize">{osMeta(host.os).name}</span>
           <span className="text-dark-600">•</span>
-          <span>SSH</span>
+          <span>{PROTOCOL_LABEL[hostProtocol(host)]}</span>
+          {host.serial && hostProtocol(host) === "serial" && (
+            <>
+              <span className="text-dark-600">•</span>
+              <span className="truncate font-mono">
+                {host.serial.path} · {host.serial.baud}
+              </span>
+            </>
+          )}
           {age && (
             <>
               <span className="text-dark-600">•</span>
@@ -139,19 +152,36 @@ export function DraggableHostCard({
         </div>
 
         <div className="absolute flex items-center gap-0.5 transition-opacity opacity-0 top-1.5 right-1.5 group-hover:opacity-100 z-20">
-          <Button
-            type="button"
-            onClick={(e) => {
-              e.stopPropagation();
-              void ping(host.id);
-            }}
-            variant="ghost"
-            size="icon-xs"
-            className="hover:text-primary-500"
-            title="Ping host"
-          >
-            <WifiHighIcon className="w-3 h-3" weight="bold" />
-          </Button>
+          {hostProtocol(host) === "serial" && (
+            <Button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                void changeSerialPort(host.id, host.name);
+              }}
+              variant="ghost"
+              size="icon-xs"
+              className="hover:text-primary-500"
+              title="Change serial port…"
+            >
+              <PlugIcon className="w-3 h-3" weight="bold" />
+            </Button>
+          )}
+          {ssh && (
+            <Button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                void ping(host.id);
+              }}
+              variant="ghost"
+              size="icon-xs"
+              className="hover:text-primary-500"
+              title="Ping host"
+            >
+              <WifiHighIcon className="w-3 h-3" weight="bold" />
+            </Button>
+          )}
           <Button
             type="button"
             onClick={(e) => {

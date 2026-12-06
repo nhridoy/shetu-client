@@ -102,7 +102,7 @@ pub fn start_attempt(
     recording: bool,
 ) -> Result<(), String> {
     uuid::Uuid::parse_str(attempt_id).map_err(|_| "invalid attempt ID")?;
-    if !matches!(connection_type, "ssh" | "local") {
+    if !matches!(connection_type, "ssh" | "local" | "telnet" | "serial") {
         return Err("invalid connection type".into());
     }
     if db::get_sync_row(db, Table::SessionHistory, attempt_id)?.is_some() {
@@ -480,6 +480,29 @@ mod tests {
         bytes[6] = (bytes[6] & 0x0f) | 0x50;
         bytes[8] = (bytes[8] & 0x3f) | 0x80;
         uuid::Uuid::from_bytes(bytes).to_string()
+    }
+
+    #[test]
+    fn history_accepts_telnet_and_serial() {
+        let db = crate::db::open(":memory:").unwrap();
+        let vault_id = uuid::Uuid::new_v4().to_string();
+        let device_id = uuid::Uuid::new_v4().to_string();
+        let owner_id = uuid::Uuid::new_v4().to_string();
+        {
+            let conn = db.conn.lock().unwrap();
+            conn.execute("INSERT INTO vaults (id, owner_id, kind, name, is_default, created_at, updated_at) VALUES (?1, ?2, 'personal', 'Personal', 1, '2026-10-02T00:00:00.000Z', '2026-10-02T00:00:00.000Z')", rusqlite::params![vault_id, owner_id]).unwrap();
+        }
+        let mut keys = crate::crypto::KeySession::new();
+        crate::crypto::generate_account_material(&mut keys).unwrap();
+        for kind in ["telnet", "serial"] {
+            let attempt_id = uuid::Uuid::new_v4().to_string();
+            start_attempt(&db, &keys, &device_id, &vault_id, &attempt_id, "h", "Router", kind, false).unwrap();
+        }
+        let attempt_id = uuid::Uuid::new_v4().to_string();
+        assert_eq!(
+            start_attempt(&db, &keys, &device_id, &vault_id, &attempt_id, "h", "Router", "ftp", false).unwrap_err(),
+            "invalid connection type"
+        );
     }
 
     #[test]

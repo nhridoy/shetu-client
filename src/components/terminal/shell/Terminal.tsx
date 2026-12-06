@@ -15,6 +15,7 @@ import {
   getOrCreateSession,
   getSession,
   type Session,
+  sendBreak,
 } from "@/lib/terminal/sessionManager";
 import { terminalContextMenuItems } from "@/lib/terminal/terminalContextMenu";
 import { useHostStore } from "@/stores/hosts/hostStore";
@@ -42,6 +43,8 @@ const SSH_STEPS = [
 ];
 
 const LOCAL_STEPS = ["Starting shell..."];
+const TELNET_STEPS = ["Connecting..."];
+const SERIAL_STEPS = ["Opening serial port..."];
 
 interface TerminalProps {
   hostId: string;
@@ -53,8 +56,9 @@ interface TerminalProps {
   hostUsername?: string;
   authType?: "inherit" | "password" | "key" | "both" | "none" | "identity";
   keyId?: string;
-  connectionType?: "ssh" | "local";
+  connectionType?: "ssh" | "local" | "telnet" | "serial";
   shell?: string;
+  automatic?: boolean;
   isActive?: boolean;
 }
 
@@ -70,6 +74,7 @@ export default function Terminal({
   keyId,
   connectionType,
   shell,
+  automatic,
   isActive,
 }: TerminalProps) {
   const containerRef = useRef<HTMLDivElement>(null);
@@ -142,6 +147,8 @@ export default function Terminal({
         "ssh-progress",
         (e) => {
           if (e.payload.sessionId !== paneId) return;
+          // Telnet/Serial: open, and the login exchange must be visible.
+          if (e.payload.step === "opened") return setConnStep(null);
           const idx = SSH_PROGRESS_STEP[e.payload.step];
           if (idx !== undefined) setConnStep(idx);
         },
@@ -193,6 +200,7 @@ export default function Terminal({
       keyId,
       connectionType,
       shell,
+      automatic,
     });
     attachSession(session, el);
 
@@ -215,6 +223,7 @@ export default function Terminal({
     keyId,
     connectionType,
     shell,
+    automatic,
   ]);
 
   useEffect(() => {
@@ -230,6 +239,7 @@ export default function Terminal({
       keyId,
       connectionType,
       shell,
+      automatic,
     });
     session.params.tabId = tabId;
     if (isActive) {
@@ -249,9 +259,17 @@ export default function Terminal({
     keyId,
     connectionType,
     shell,
+    automatic,
   ]);
 
-  const steps = connectionType === "local" ? LOCAL_STEPS : SSH_STEPS;
+  const steps =
+    connectionType === "local"
+      ? LOCAL_STEPS
+      : connectionType === "telnet"
+        ? TELNET_STEPS
+        : connectionType === "serial"
+          ? SERIAL_STEPS
+          : SSH_STEPS;
 
   return (
     <div ref={containerRef} className="w-full h-full relative">
@@ -279,6 +297,9 @@ export default function Terminal({
                         .tabs.find((t) => t.id === tabId)?.broadcast,
                       toggle: () => toggleTabBroadcast(tabId),
                     },
+                    session.params.connectionType === "serial"
+                      ? () => void sendBreak(session)
+                      : undefined,
                   )
                 : [];
             })()}
@@ -303,9 +324,11 @@ export default function Terminal({
             <span className="text-xs font-medium text-dark-400 mb-1">
               {connectionType === "local"
                 ? hostName || "Local"
-                : hostAddress
-                  ? `${hostAddress}:${hostPort || 22}`
-                  : hostName}
+                : connectionType === "serial"
+                  ? hostAddress || hostName
+                  : hostAddress
+                    ? `${hostAddress}:${hostPort || (connectionType === "telnet" ? 23 : 22)}`
+                    : hostName}
             </span>
             {steps.map((text, i) => (
               <div
@@ -371,6 +394,17 @@ export default function Terminal({
                   useTerminalStore
                     .getState()
                     .updatePaneConnectionStatus(tabId, paneId, "connecting");
+                  // Telnet/Serial reconnect their own kind of session.
+                  if (session.reconnect) {
+                    await session
+                      .reconnect()
+                      .catch(() =>
+                        useTerminalStore
+                          .getState()
+                          .updatePaneConnectionStatus(tabId, paneId, "failed"),
+                      );
+                    return;
+                  }
                   session.cancelReconnect?.();
                   const { invoke } = await import("@tauri-apps/api/core");
                   const savedHost = useHostStore

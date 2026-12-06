@@ -61,8 +61,17 @@ export const JUMP_CHAIN_ERROR = {
   path: ["jumpChain"],
 };
 
+export const hostProtocolSchema = z.enum(["ssh", "telnet", "serial"]);
+
+/** SSH-only checks don't apply to a Telnet/Serial host: those fields are hidden and not saved. */
+const sshOnly =
+  <T>(check: (d: T) => boolean) =>
+  (d: T & { protocol: string }) =>
+    d.protocol !== "ssh" || check(d);
+
 export const hostFormSchema = z
   .object({
+    protocol: hostProtocolSchema,
     name: z
       .string()
       .trim()
@@ -70,7 +79,6 @@ export const hostFormSchema = z
     address: z
       .string()
       .trim()
-      .min(1, { error: "Address is required" })
       .max(255, { error: "Address must be at most 255 characters" }),
     port: numberField.refine(portOk, { error: PORT_ERROR }),
     username: z
@@ -97,18 +105,40 @@ export const hostFormSchema = z
     startupMode: z.enum(["inherit", "none", "snippet", "command"]),
     startupSnippetId: z.string().optional(),
     startupCommand: z.string().optional(),
+    serialPath: z.string().trim().max(255),
+    serialBaud: numberField.refine(
+      (v) => isBlank(v) || (Number.isInteger(Number(v)) && Number(v) > 0),
+      { error: "Baud must be a whole number" },
+    ),
+    serialDataBits: z.enum(["5", "6", "7", "8"]),
+    serialParity: z.enum(["none", "even", "odd", "mark", "space"]),
+    serialStopBits: z.enum(["1", "2"]),
+    serialFlow: z.enum(["none", "software", "hardware"]),
   })
-  .refine((d) => d.startupMode !== "snippet" || !!d.startupSnippetId, {
-    error: "Select a snippet",
-    path: ["startupSnippetId"],
+  // A Serial host's address is its port path, filled in on save.
+  .refine((d) => d.protocol === "serial" || d.address.length > 0, {
+    error: "Address is required",
+    path: ["address"],
   })
-  .refine(jumpChainSet, JUMP_CHAIN_ERROR)
-  .refine(proxySet, PROXY_ERROR);
+  .refine((d) => d.protocol !== "serial" || d.serialPath.length > 0, {
+    error: "Choose a serial port",
+    path: ["serialPath"],
+  })
+  .refine(
+    sshOnly(
+      (d: { startupMode: string; startupSnippetId?: string }) =>
+        d.startupMode !== "snippet" || !!d.startupSnippetId,
+    ),
+    { error: "Select a snippet", path: ["startupSnippetId"] },
+  )
+  .refine(sshOnly(jumpChainSet), JUMP_CHAIN_ERROR)
+  .refine(sshOnly(proxySet), PROXY_ERROR);
 
 export type HostFormSchema = z.infer<typeof hostFormSchema>;
 export type HostFormValues = z.input<typeof hostFormSchema>;
 
 export const hostFormDefaultValues: HostFormSchema = {
+  protocol: "ssh",
   name: "",
   address: "",
   port: "",
@@ -129,4 +159,10 @@ export const hostFormDefaultValues: HostFormSchema = {
   startupMode: "none",
   startupSnippetId: "",
   startupCommand: "",
+  serialPath: "",
+  serialBaud: "",
+  serialDataBits: "8",
+  serialParity: "none",
+  serialStopBits: "1",
+  serialFlow: "none",
 };

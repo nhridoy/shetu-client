@@ -184,3 +184,25 @@ describe("terminalContextMenuItems", () => {
     expect(shortcuts("Linux x86_64")["Split Right"]).toBeUndefined();
   });
 });
+
+describe("Send break", () => {
+  it("Send break appears only for serial panes and calls stream_break", () => {
+    const labels = (items: ContextMenuItem[]) =>
+      items.flatMap((i) => ("label" in i ? [i.label] : []));
+    const term = terminal();
+    expect(
+      labels(terminalContextMenuItems(term, vi.fn(), vi.fn())),
+    ).not.toContain("Send break");
+    const sendBreak = vi.fn();
+    const items = terminalContextMenuItems(
+      term,
+      vi.fn(),
+      vi.fn(),
+      undefined,
+      undefined,
+      sendBreak,
+    );
+    item(items, "Send break").onClick?.();
+    expect(sendBreak).toHaveBeenCalledTimes(1);
+  });
+});

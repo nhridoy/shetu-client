@@ -106,6 +106,8 @@ pub(crate) fn parse_profiles(profiles: &[serde_json::Value], origin: &str) -> Im
         let Some(t) = parse_ssh_command(command) else { continue };
         let name = text("Name").unwrap_or(&t.host).to_string();
         out.hosts.push(ImportedHost {
+            protocol: None,
+            serial: None,
             id: text("Guid").map_or_else(|| name.clone(), String::from),
             name,
             hostname: t.host,

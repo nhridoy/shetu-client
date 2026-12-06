@@ -188,6 +188,29 @@ describe("planSshImport", () => {
     expect(rows[0].jumpChainAliases).toEqual(["fixed", "a"]);
   });
 
+  it("a_telnet_host_is_never_a_jump_host", () => {
+    const rows = planImport(preview([host("A", { jump: "router" })]), {
+      rootGroupId: "g1",
+      groups: [],
+      hosts: [{ name: "router", groupId: "g1", protocol: "telnet" }],
+    });
+    expect(rows[0].jumpChainAliases).toBeNull();
+    expect(rows[0].jumpNote).toBe(
+      "Jump host router isn't an SSH host; imported without a jump host",
+    );
+  });
+
+  it("existing_telnet_host_isnt_linked_as_jump_host", async () => {
+    const { deps, createHost } = makeDeps({
+      existingHosts: [{ id: "t1", name: "router", protocol: "telnet" }],
+    });
+    const rows = planSshImport(preview([host("a", { jump: "router" })]), [
+      "router",
+    ]);
+    await runSshImport(rows, {}, deps);
+    expect(createHost.mock.calls[0]?.[0]?.jumpChain ?? []).not.toContain("t1");
+  });
+
   it("unknown_jump_target_noted", () => {
     const rows = planSshImport(preview([host("A", { jump: "zzz" })]), []);
     expect(rows[0].jumpChainAliases).toBeNull();
@@ -876,6 +899,86 @@ describe("certificates", () => {
       alias: "a",
       message:
         "Certificate not imported: This certificate is for a different key",
+    });
+  });
+});
+
+describe("telnet sessions", () => {
+  it("telnet import creates a telnet host without a key", async () => {
+    const rows = planImport(
+      preview(
+        [host("switch", { port: 2323, user: "admin", protocol: "telnet" })],
+        "putty",
+      ),
+      { rootGroupId: null, groups: [], hosts: [] },
+    );
+    const { deps, createHost } = makeDeps({ groupId: null });
+    await runImport(rows, {}, { ...deps, source: "putty" });
+    const created = createHost.mock.calls[0][0];
+    expect(created).toMatchObject({
+      name: "switch",
+      port: 2323,
+      username: "admin",
+      protocol: "telnet",
+      authType: "none",
+    });
+    expect(created.keyId).toBeUndefined();
+    expect(created.jumpChain).toBeUndefined();
+    expect(created.proxy).toBeUndefined();
+  });
+
+  it("an SSH import saves protocol ssh", async () => {
+    const rows = planImport(preview([host("web")], "putty"), {
+      rootGroupId: null,
+      groups: [],
+      hosts: [],
+    });
+    const { deps, createHost } = makeDeps({ groupId: null });
+    await runImport(rows, {}, { ...deps, source: "putty" });
+    expect(createHost.mock.calls[0][0].protocol).toBe("ssh");
+  });
+});
+
+describe("serial sessions", () => {
+  it("serial import creates a serial host", async () => {
+    const rows = planImport(
+      preview(
+        [
+          host("console", {
+            hostname: "COM3",
+            port: 0,
+            user: null,
+            protocol: "serial",
+            serial: {
+              line: "COM3",
+              speed: 115200,
+              dataBits: 8,
+              parity: "none",
+              stopBits: 1,
+              flow: "hardware",
+            },
+          }),
+        ],
+        "putty",
+      ),
+      { rootGroupId: null, groups: [], hosts: [] },
+    );
+    const { deps, createHost } = makeDeps({ groupId: null });
+    await runImport(rows, {}, { ...deps, source: "putty" });
+    expect(createHost.mock.calls[0][0]).toMatchObject({
+      name: "console",
+      address: "COM3",
+      port: null,
+      protocol: "serial",
+      authType: "none",
+      serial: {
+        path: "COM3",
+        baud: 115200,
+        dataBits: 8,
+        parity: "none",
+        stopBits: 1,
+        flow: "hardware",
+      },
     });
   });
 });

@@ -20,7 +20,7 @@ import {
   getChildren,
   tagCounts,
 } from "@/lib/hosts/helpers";
-import { useHostPingStore } from "@/stores/hosts/hostPingStore";
+import { pingOf, useHostPingStore } from "@/stores/hosts/hostPingStore";
 import { type Group, type Host, useHostStore } from "@/stores/hosts/hostStore";
 
 interface HostsPanelProps {
@@ -63,7 +63,8 @@ export default function HostsPanel({
     : hosts;
 
   const reachable = useHostPingStore(
-    (st) => hosts.filter((h) => st.pings[h.id]?.status === "reachable").length,
+    (st) =>
+      hosts.filter((h) => pingOf(st.pings, h)?.status === "reachable").length,
   );
   const [query, setQuery] = useState("");
   const [selectedTags, setSelectedTags] = useState<ReadonlySet<string>>(

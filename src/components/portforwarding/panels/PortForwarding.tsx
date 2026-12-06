@@ -9,6 +9,7 @@ import { EmptyState } from "@/components/ui/EmptyState";
 import { SectionHeader } from "@/components/ui/SectionHeader";
 import Spinner from "@/components/ui/Spinner";
 import type { PortForwardFormSchema } from "@/lib/schema/portforwarding/portForwardFormSchema";
+import { hostProtocol, useHostStore } from "@/stores/hosts/hostStore";
 import {
   type PortForward,
   toForwardInput,
@@ -36,6 +37,7 @@ export default function PortForwarding({
     startForward,
     stopForward,
   } = usePortForwardingStore();
+  const savedHost = useHostStore((s) => s.hosts.find((h) => h.id === hostId));
   const [formOpen, setFormOpen] = useState(false);
   const [editTarget, setEditTarget] = useState<PortForward | null>(null);
   const [deleteTargetId, setDeleteTargetId] = useState<string | null>(null);
@@ -97,6 +99,18 @@ export default function PortForwarding({
     return (
       <div className="p-4 text-sm text-dark-400">
         Select a saved SSH host to manage port forwards.
+      </div>
+    );
+  }
+  // A forward started before the host stopped being SSH must stay stoppable.
+  if (
+    savedHost &&
+    hostProtocol(savedHost) !== "ssh" &&
+    hostForwards.every((f) => f.status.state === "stopped")
+  ) {
+    return (
+      <div className="p-4 text-sm text-dark-400">
+        Port forwards need an SSH host
       </div>
     );
   }

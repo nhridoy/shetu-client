@@ -44,6 +44,8 @@ export function terminalContextMenuItems(
   openSnippets: () => void,
   openFind?: () => void,
   broadcast?: { on: boolean; toggle: () => void },
+  /** Serial panes only. */
+  sendBreak?: () => void,
 ): ContextMenuItem[] {
   const then = (action: () => void) => () => {
     action();
@@ -90,6 +92,7 @@ export function terminalContextMenuItems(
     },
     { type: "separator" },
     { label: "Clear", onClick: then(() => term.clear()) },
+    ...(sendBreak ? [{ label: "Send break", onClick: then(sendBreak) }] : []),
     { type: "separator" },
     {
       label: "Split Right",

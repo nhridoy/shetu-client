@@ -52,7 +52,28 @@ pub(crate) fn parse(text: &str, origin: &str) -> Result<ImportPreview, String> {
     for profile in doc["profiles"].as_vec().into_iter().flatten() {
         let name = text_of(&profile["name"]).unwrap_or_default();
         let kind = text_of(&profile["type"]).unwrap_or_default();
-        if kind != "ssh" {
+        let telnet = kind == "telnet";
+        if kind == "serial" {
+            let options = &profile["options"];
+            let Some(line) = text_of(&options["port"]) else {
+                out.skipped.push(Skipped { name, reason: "No serial line".into() });
+                continue;
+            };
+            let num = |k: &str| options[k].as_i64().and_then(|v| u32::try_from(v).ok());
+            let flow = if options["rtscts"].as_bool() == Some(true) {
+                "hardware"
+            } else if options["xon"].as_bool() == Some(true) {
+                "software"
+            } else {
+                "none"
+            };
+            let parity = text_of(&options["parity"]);
+            let serial = super::ImportSerial::new(&line, num("baudrate"), num("databits"), parity.as_deref(), num("stopbits"), Some(flow));
+            let group = text_of(&profile["group"]).map(|g| groups.iter().find(|(id, _)| *id == g).map_or(g.clone(), |(_, n)| n.clone()));
+            out.hosts.push(serial.host(text_of(&profile["id"]).unwrap_or_else(|| name.clone()), name, group.into_iter().collect()));
+            continue;
+        }
+        if kind != "ssh" && !telnet {
             if !BUILT_IN.contains(&kind.as_str()) {
                 out.skipped.push(Skipped { name, reason: format!("{kind} profile") });
             }
@@ -64,18 +85,20 @@ pub(crate) fn parse(text: &str, origin: &str) -> Result<ImportPreview, String> {
             continue;
         };
         let group = text_of(&profile["group"]).map(|g| groups.iter().find(|(id, _)| *id == g).map_or(g.clone(), |(_, n)| n.clone()));
-        let key = options["privateKeys"].as_vec().and_then(|keys| keys.first()).and_then(text_of).map(|k| {
+        let key = options["privateKeys"].as_vec().filter(|_| !telnet).and_then(|keys| keys.first()).and_then(text_of).map(|k| {
             let path = k.strip_prefix("file://").unwrap_or(&k);
             super::encoding::percent_decode(path)
         });
         out.hosts.push(ImportedHost {
+            protocol: telnet.then(|| "telnet".into()),
+            serial: None,
             id: text_of(&profile["id"]).unwrap_or_else(|| name.clone()),
             name,
             hostname,
-            port: options["port"].as_i64().and_then(|p| u16::try_from(p).ok()).filter(|p| *p != 0).unwrap_or(22),
+            port: options["port"].as_i64().and_then(|p| u16::try_from(p).ok()).filter(|p| *p != 0).unwrap_or(if telnet { 23 } else { 22 }),
             user: text_of(&options["user"]),
             key: key.map(|k| super::describe_key(Path::new(&k))),
-            jump: text_of(&options["jumpHost"]),
+            jump: text_of(&options["jumpHost"]).filter(|_| !telnet),
             proxy_command: None,
             folder: group.into_iter().collect(),
             tags: Vec::new(),
@@ -127,7 +150,7 @@ profiles:
       jumpHost: ssh:custom:gone:9999
   - type: serial
     name: console
-    options: {port: /dev/ttyUSB0}
+    options: {port: /dev/ttyUSB0, baudrate: 115200, databits: 7, stopbits: 2, parity: even, rtscts: true}
   - type: local
     name: zsh
 groups:
@@ -170,9 +193,8 @@ groups:
     #[test]
     fn non_ssh_skipped() {
         let p = parse(CONFIG, "f").unwrap();
-        assert!(p.skipped.contains(&Skipped { name: "console".into(), reason: "serial profile".into() }));
         assert!(p.skipped.iter().all(|s| s.name != "zsh"));
-        assert_eq!(p.hosts.len(), 4);
+        assert_eq!(p.hosts.len(), 5); // includes the serial console
     }
 
     #[test]
@@ -189,5 +211,26 @@ groups:
     fn malformed_yaml_errors() {
         assert!(parse("profiles: [ {type: ssh", "f").is_err());
         assert!(parse("just: text", "f").unwrap().hosts.is_empty());
+    }
+
+    #[test]
+    fn tabby_imports_telnet_profiles() {
+        let p = parse("profiles:\n  - type: telnet\n    name: switch\n    id: telnet:custom:switch:1\n    options: {host: 10.9.9.9, port: 2323}\n  - type: telnet\n    name: bare\n    options: {host: 10.9.9.8}\n", "f").unwrap();
+        let switch = host(&p, "switch");
+        assert_eq!(switch.protocol.as_deref(), Some("telnet"));
+        assert_eq!((switch.hostname.as_str(), switch.port), ("10.9.9.9", 2323));
+        assert_eq!(host(&p, "bare").port, 23);
+    }
+
+    #[test]
+    fn tabby_imports_serial_profiles() {
+        let p = parse(CONFIG, "f").unwrap();
+        let console = host(&p, "console");
+        assert_eq!(console.protocol.as_deref(), Some("serial"));
+        assert_eq!(console.hostname, "/dev/ttyUSB0");
+        assert_eq!(
+            console.serial,
+            Some(super::super::ImportSerial { line: "/dev/ttyUSB0".into(), speed: 115200, data_bits: 7, parity: "even".into(), stop_bits: 2, flow: "hardware".into() })
+        );
     }
 }

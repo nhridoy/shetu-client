@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import { useHostStore } from "./hostStore";
+import { type Host, hostProtocol, useHostStore } from "./hostStore";
 
 export type PingStatus =
   | "pinging"
@@ -14,6 +14,13 @@ export interface PingState {
   os?: string;
 }
 
+/** A host's ping result to show; none for Telnet/Serial, where a late SSH result is stale. */
+export const pingOf = (
+  pings: Record<string, PingState>,
+  host: Pick<Host, "id" | "protocol">,
+): PingState | undefined =>
+  hostProtocol(host) === "ssh" ? pings[host.id] : undefined;
+
 interface HostPingState {
   pings: Record<string, PingState>;
   ping: (hostId: string) => Promise<void>;
@@ -23,6 +30,9 @@ interface HostPingState {
 export const useHostPingStore = create<HostPingState>((set) => ({
   pings: {},
   ping: async (hostId) => {
+    const host = useHostStore.getState().hosts.find((h) => h.id === hostId);
+    // Telnet/Serial hosts have no SSH port to check.
+    if (host?.protocol && host.protocol !== "ssh") return;
     set((s) => ({ pings: { ...s.pings, [hostId]: { status: "pinging" } } }));
     try {
       const { invoke } = await import("@tauri-apps/api/core");

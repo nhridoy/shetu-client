@@ -13,10 +13,30 @@ fn key_path(raw: &str, home: &Path) -> String {
 }
 
 fn session(name: &str, value: &str, folder: &[String], home: &Path, out: &mut ImportPreview) {
-    // `#<icon>#<type>%host%port%user%…#<terminal settings>#…`; type 0 is SSH (the icon can be changed).
+    // `#<icon>#<type>%host%port%user%…#<terminal settings>#…`; type 0 is SSH, 1 Telnet (the icon can be changed).
     let fields: Vec<&str> = value.split('#').nth(2).unwrap_or("").split('%').collect();
     let field = |i: usize| fields.get(i).map(|v| v.trim()).filter(|v| !v.is_empty());
-    if fields.first() != Some(&"0") {
+    let telnet = fields.first() == Some(&"1");
+    if fields.first() == Some(&"8") {
+        // `8%<?>%speed%data bits (0 = 5 … 3 = 8)%parity%stop bits (0 = 1, 2 = 2)%…%port (description)%…`
+        let Some(line) = field(8).and_then(|p| p.split_whitespace().next()) else {
+            out.skipped.push(Skipped { name: name.into(), reason: "No serial line".into() });
+            return;
+        };
+        let num = |i: usize| field(i).and_then(|v| v.parse::<u32>().ok());
+        let serial = super::ImportSerial::new(
+            line,
+            num(2),
+            num(3).filter(|b| *b <= 3).map(|b| b + 5),
+            num(4).and_then(|p| super::PARITY_BY_INDEX.get(p as usize).copied()),
+            num(5),
+            None,
+        );
+        let id = folder.iter().map(String::as_str).chain([name]).collect::<Vec<_>>().join("/");
+        out.hosts.push(serial.host(id, name.into(), folder.to_vec()));
+        return;
+    }
+    if fields.first() != Some(&"0") && !telnet {
         out.skipped.push(Skipped { name: name.into(), reason: "Not an SSH session".into() });
         return;
     }
@@ -24,17 +44,19 @@ fn session(name: &str, value: &str, folder: &[String], home: &Path, out: &mut Im
         out.skipped.push(Skipped { name: name.into(), reason: "No host name".into() });
         return;
     };
-    if field(8).is_some() {
+    if !telnet && field(8).is_some() {
         out.skipped.push(Skipped { name: name.into(), reason: "SSH gateway not imported".into() });
     }
     let id = folder.iter().map(String::as_str).chain([name]).collect::<Vec<_>>().join("/");
     out.hosts.push(ImportedHost {
+        protocol: telnet.then(|| "telnet".into()),
+        serial: None,
         id,
         name: name.into(),
         hostname: hostname.into(),
-        port: field(2).and_then(|p| p.parse().ok()).unwrap_or(22),
+        port: field(2).and_then(|p| p.parse().ok()).unwrap_or(if telnet { 23 } else { 22 }),
         user: field(3).map(String::from),
-        key: field(14).map(|k| super::describe_key(Path::new(&key_path(k, home)))),
+        key: field(14).filter(|_| !telnet).map(|k| super::describe_key(Path::new(&key_path(k, home)))),
         jump: None,
         proxy_command: None,
         folder: folder.to_vec(),
@@ -136,5 +158,30 @@ mod tests {
         let p = parse(&sample(), "f", Path::new("/home/u"));
         let key = host(&p, "profile").key.as_ref().unwrap().path.clone();
         assert!(key.starts_with("/home/u") && key.ends_with("id_ed25519"), "{key}");
+    }
+
+    #[test]
+    fn mobaxterm_imports_telnet_sessions() {
+        // Session type 1 is Telnet: `#<icon>#1%host%port%user%…`.
+        let p = parse("[Bookmarks]\nSubRep=\nImgNum=42\nswitch=#98#1%10.9.9.9%2323%admin%%#MobaFont%10#0# #-1\nbare=#98#1%10.9.9.8%%%%#MobaFont%10#0# #-1\n", "f", Path::new("/home/u"));
+        let switch = host(&p, "switch");
+        assert_eq!(switch.protocol.as_deref(), Some("telnet"));
+        assert_eq!((switch.hostname.as_str(), switch.port), ("10.9.9.9", 2323));
+        assert_eq!(switch.user.as_deref(), Some("admin"));
+        assert!(switch.key.is_none());
+        assert_eq!(host(&p, "bare").port, 23);
+    }
+
+    #[test]
+    fn mobaxterm_imports_serial_sessions() {
+        // Session type 8 is Serial: `8%<?>%speed%data bits (0=5 … 3=8)%parity%stop bits%…%port (description)%…`.
+        let p = parse("[Bookmarks]\nSubRep=\nImgNum=42\nconsole=#131#8%-1%115200%3%0%0%0%2%COM3  (USB Serial Port (COM3))%0%0%%#MobaFont%10#0# #-1\n", "f", Path::new("/home/u"));
+        let console = host(&p, "console");
+        assert_eq!(console.protocol.as_deref(), Some("serial"));
+        assert_eq!(console.hostname, "COM3");
+        assert_eq!(
+            console.serial,
+            Some(super::super::ImportSerial { line: "COM3".into(), speed: 115200, data_bits: 8, parity: "none".into(), stop_bits: 1, flow: "none".into() })
+        );
     }
 }

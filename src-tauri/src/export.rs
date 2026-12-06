@@ -18,6 +18,8 @@ struct Exported {
     /// The host's own effective proxy (ssh_config only). An unusable one only fails the export
     /// when a written block uses it.
     proxy: Result<Option<crate::proxy::ResolvedProxy>, String>,
+    /// `ssh`, `telnet` or `serial`.
+    protocol: String,
 }
 
 /// Group names from the root down to `id`, following `parent_id` (cycle- and depth-safe).
@@ -69,6 +71,22 @@ fn hosts(db: &LocalDb, crypto: &CryptoState, vault_id: &str, group_id: Option<&s
             .ok_or_else(|| format!("Couldn't decrypt host {}", row.name.as_deref().unwrap_or(&row.id)))
     };
     let build = |row: &db::SyncRow, payload: &serde_json::Value, hops: &[String]| {
+        let protocol = host_inherit::protocol(payload).to_string();
+        if protocol != "ssh" {
+            // Only the host's own address, port and username: nothing inherits or routes.
+            return Exported {
+                name: row.name.clone().unwrap_or_default(),
+                address: payload["address"].as_str().unwrap_or_default().to_string(),
+                port: payload["port"].as_u64().and_then(|p| u16::try_from(p).ok()).filter(|p| *p != 0).unwrap_or(23),
+                user: payload["username"].as_str().map(str::trim).filter(|u| !u.is_empty()).map(String::from),
+                group: group_path(&groups, row.group_id.as_deref()),
+                tags: row.tags.as_deref().and_then(|t| serde_json::from_str(t).ok()).unwrap_or_default(),
+                jumps: Vec::new(),
+                key: None,
+                proxy: Ok(None),
+                protocol,
+            };
+        }
         let chain = host_inherit::group_chain(db, crypto, &row.vault_id, row.group_id.as_deref());
         let effective = host_inherit::resolve_with(
             payload,
@@ -90,6 +108,7 @@ fn hosts(db: &LocalDb, crypto: &CryptoState, vault_id: &str, group_id: Option<&s
                 .and_then(|id| host_inherit::usable_key(db, &id, &row.vault_id))
                 .and_then(|k| k.name),
             proxy: Ok(None),
+            protocol,
         }
     };
     // ssh_config only; an unusable proxy fails the export, like an unusable jump host.
@@ -111,12 +130,26 @@ fn hosts(db: &LocalDb, crypto: &CryptoState, vault_id: &str, group_id: Option<&s
         if let Some(i) = hops.iter().position(|id| !names.contains_key(id.as_str())) {
             return Err(format!("{host}: Jump {} of {}: the jump host is unavailable", i + 1, hops.len()));
         }
+        // A Telnet/Serial hop gets no Host block, so its ProxyJump would point nowhere.
+        for (i, id) in hops.iter().enumerate() {
+            let Some(hop) = rows.iter().find(|r| r.id == *id) else { continue };
+            let kind = match host_inherit::protocol(&decrypt(hop)?) {
+                "ssh" => continue,
+                "telnet" => "Telnet",
+                _ => "Serial",
+            };
+            return Err(format!("{host}: Jump {} of {}: \"{}\" is a {kind} host", i + 1, hops.len(), names[id.as_str()]));
+        }
         Ok(hops)
     };
     let mut out = Vec::new();
     let mut needed: Vec<String> = Vec::new();
     for row in rows.iter().filter(|r| in_subtree(r.group_id.clone())) {
         let payload = decrypt(row)?;
+        if host_inherit::protocol(&payload) != "ssh" {
+            out.push((build(row, &payload, &[]), false));
+            continue;
+        }
         let hops = hops_of(row)?;
         needed.extend(hops.iter().cloned());
         let mut exported = build(row, &payload, &hops);
@@ -194,6 +227,11 @@ fn ssh_config(hosts: &[(Exported, bool)]) -> Result<String, String> {
     };
     let mut out = String::from("# Exported from Shetu. Keys stay in your Shetu vault.\n");
     for (h, outside) in hosts {
+        if h.protocol != "ssh" {
+            let kind = if h.protocol == "telnet" { "Telnet" } else { "Serial" };
+            out.push_str(&format!("\n# Skipped \"{}\": {kind} host\n", h.name.replace(char::is_control, "")));
+            continue;
+        }
         if *outside {
             out.push_str("\n# Jump host from outside this group");
         }
@@ -237,7 +275,7 @@ fn cell(s: &str) -> String {
 
 fn csv(hosts: &[(Exported, bool)]) -> Result<String, String> {
     let mut w = csv::Writer::from_writer(Vec::new());
-    w.write_record(["label", "address", "port", "username", "group", "tags"]).map_err(|e| e.to_string())?;
+    w.write_record(["label", "address", "port", "username", "group", "tags", "protocol"]).map_err(|e| e.to_string())?;
     for (h, _) in hosts.iter().filter(|(_, outside)| !outside) {
         w.write_record([
             cell(&h.name),
@@ -246,6 +284,8 @@ fn csv(hosts: &[(Exported, bool)]) -> Result<String, String> {
             cell(h.user.as_deref().unwrap_or("")),
             cell(&h.group.join("/")),
             cell(&h.tags.join(";")),
+            // A synced payload can carry any string here.
+            cell(&h.protocol),
         ])
         .map_err(|e| e.to_string())?;
     }
@@ -304,7 +344,7 @@ mod tests {
     fn export_csv_round_trips() {
         let (db, crypto, vault) = vault();
         let out = export(&db, &crypto, &vault, None, "csv").unwrap();
-        assert!(out.starts_with("label,address,port,username,group,tags\n"), "{out}");
+        assert!(out.starts_with("label,address,port,username,group,tags,protocol\n"), "{out}");
         let back = crate::import::termius_csv::parse_csv(&out, "export.csv").unwrap();
         let web = back.hosts.iter().find(|h| h.name == "my web").unwrap();
         assert_eq!((web.hostname.as_str(), web.port, web.user.as_deref()), ("10.0.0.4", 2222, Some("deploy")));
@@ -481,6 +521,51 @@ mod tests {
         host_in(&db, &crypto, "deep", &vault, "password", None, None, json!({"address": "d.example.com", "username": "me", "jumpChain": ["gone"]}));
         let out = export(&db, &crypto, &vault, None, "csv").unwrap();
         assert!(out.contains("deep") && !out.contains("gone"), "{out}");
-        assert!(out.starts_with("label,address,port,username,group,tags\n"), "{out}");
+        assert!(out.starts_with("label,address,port,username,group,tags,protocol\n"), "{out}");
+    }
+
+    fn with_telnet() -> (LocalDb, CryptoState, String) {
+        let (db, crypto, vault) = vault();
+        // In Prod, whose username a Telnet host doesn't inherit.
+        host_in(&db, &crypto, "switch", &vault, "password", None, Some("Prod"), json!({"address": "10.9.9.9", "username": "admin", "password": "pw", "protocol": "telnet"}));
+        (db, crypto, vault)
+    }
+
+    #[test]
+    fn ssh_config_export_skips_telnet_hosts() {
+        let (db, crypto, vault) = with_telnet();
+        let out = export(&db, &crypto, &vault, None, "ssh_config").unwrap();
+        assert!(out.contains("\n# Skipped \"switch\": Telnet host\n"), "{out}");
+        assert!(!out.contains("Host switch") && !out.contains("10.9.9.9"), "{out}");
+        assert!(out.contains("Host bastion\n"), "{out}");
+    }
+
+    #[test]
+    fn csv_export_round_trips_protocol() {
+        let (db, crypto, vault) = with_telnet();
+        let out = export(&db, &crypto, &vault, None, "csv").unwrap();
+        assert!(out.starts_with("label,address,port,username,group,tags,protocol\n"), "{out}");
+        let p = crate::import::termius_csv::parse_csv(&out, "f").unwrap();
+        let switch = p.hosts.iter().find(|h| h.name == "switch").unwrap();
+        assert_eq!(switch.protocol.as_deref(), Some("telnet"));
+        assert_eq!((switch.port, switch.user.as_deref()), (23, Some("admin")));
+        let bastion = p.hosts.iter().find(|h| h.name == "bastion").unwrap();
+        assert_eq!(bastion.protocol, None);
+    }
+
+    #[test]
+    fn csv_export_escapes_protocol() {
+        let (db, crypto, vault) = vault();
+        host_in(&db, &crypto, "odd", &vault, "password", None, None, json!({"address": "10.1.1.1", "protocol": "=1+1"}));
+        let out = export(&db, &crypto, &vault, None, "csv").unwrap();
+        assert!(out.contains(",'=1+1\n"), "{out}");
+    }
+
+    #[test]
+    fn ssh_config_export_refuses_a_chain_through_a_telnet_host() {
+        let (db, crypto, vault) = with_telnet();
+        host_in(&db, &crypto, "inner", &vault, "password", None, None, json!({"address": "i.example.com", "username": "me", "jumpChain": ["switch"]}));
+        let err = export(&db, &crypto, &vault, None, "ssh_config").unwrap_err();
+        assert_eq!(err, "inner: Jump 1 of 1: \"switch\" is a Telnet host");
     }
 }
