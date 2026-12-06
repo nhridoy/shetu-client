@@ -63,7 +63,7 @@ uploaded, and the server can vouch for every entry.
 
 | Action | Where (both the REST route and its `/teams/sync` twin) | Fields |
 |---|---|---|
-| `team_created` | POST /teams | — |
+| `team_created` | POST /teams | Detail = initial name |
 | `team_renamed` | PATCH /teams/:id | Detail = new name (team names are already plaintext on the server) |
 | `invite_sent` | POST /teams/:id/invites | SubjectUserID = recipient, Detail = role |
 | `invite_revoked` | DELETE /teams/:id/invites/:inviteId | SubjectUserID = recipient |
@@ -89,9 +89,10 @@ uploaded, and the server can vouch for every entry.
 - `duplicate` and `superseded` pushes log nothing.
 - An offline edit replayed later is stamped with the time the server applied it.
 
-**Coalescing (call):** an `item_updated` by the same actor on the same item within 10 min of
-that row's `LastAt` bumps `Count` and `LastAt` instead of adding a row. This follows
-the security-event grouping. Nothing else coalesces.
+**Coalescing (call):** an `item_updated` by the same actor on the same item (same table and
+vault) within 10 min of that row's `LastAt` replaces the row with one carrying `Count+1`, the
+original `CreatedAt` and a new id. The new id keeps the merged row at its latest edit in the
+newest-first log. This follows the security-event grouping. Nothing else coalesces.
 
 **Read:** `GET /teams/:id/audit?before=<id>&limit=<n>`:
 - owner/admin only;
@@ -102,7 +103,8 @@ Each event carries:
 - `actor` and `subject` as `{id, name, email, avatar_url}`, joined from users at read time.
   A deleted account shows `null` name and email, keeping only the id.
 
-**Retention (call):** 365 days, purged by the existing purge loop next to security events.
+**Retention (call):** 365 days since an entry's latest activity (`LastAt`, compared in UTC),
+purged by the existing purge loop next to security events.
 Rows go when their team is hard-deleted. A deleted user's rows stay, as "Deleted account"
 (the team's history is the team's).
 
@@ -125,7 +127,8 @@ import teams. Both import `audit`.
       snippets, port forwards, proxies, storage accounts — whatever already exists);
     - unresolvable (deleted or not loaded) → "a host" / "a key" plus "(deleted)" when the
       log has a later `item_deleted` for it.
-- Unknown actions from a newer server → "Team activity".
+- Unknown actions from a newer server → "made a change". It follows the actor's name, so it
+  has to read as part of a sentence.
 - Error and loading states like RecentActivity; 403 → the section is hidden.
 
 ## Left to the builder

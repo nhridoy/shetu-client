@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useState } from "react";
 import { Avatar } from "@/components/common/Avatar";
 import { Button } from "@/components/ui/Button";
 import {
@@ -13,10 +13,14 @@ import { useSharedVaultStore } from "@/stores/teams/sharedVaultStore";
 /** The server logs ids only; names come from vault data this device has decrypted. */
 export interface AuditNames {
   vaults: Record<string, string>;
+  /** Keyed by itemKey: ids are only unique per table and vault. */
   items: Record<string, { name: string; deleted: boolean }>;
-  /** Items the loaded log shows as deleted, for entries with no local row. */
-  gone?: Set<string>;
+  /** itemKey → id of the newest item_deleted entry in the loaded log. */
+  deletedAt?: Record<string, number>;
 }
+
+const itemKey = (vaultId: string, table: string, id: string) =>
+  `${vaultId}/${table}/${id}`;
 
 const KINDS: Partial<Record<string, string>> = {
   hosts: "host",
@@ -50,10 +54,15 @@ export function eventSentence(e: TeamAuditEvent, names: AuditNames): string {
     case "item_deleted": {
       const kind = KINDS[e.item_table];
       if (!kind) return `${ITEM_VERBS[e.action]} an item in ${vault}`;
-      const item = e.item_id ? names.items[e.item_id] : undefined;
+      const key =
+        e.vault_id && e.item_id
+          ? itemKey(e.vault_id, e.item_table, e.item_id)
+          : "";
+      const item = names.items[key];
+      // A deletion logged after this entry wins over a local row that hasn't synced it yet.
       const gone =
         e.action !== "item_deleted" &&
-        (item ? item.deleted : !!e.item_id && !!names.gone?.has(e.item_id));
+        (!!item?.deleted || (names.deletedAt?.[key] ?? 0) > e.id);
       const article = /^[aeiou]/.test(kind) ? "an" : "a";
       const what = item?.name ? `${kind} ${item.name}` : `${article} ${kind}`;
       return `${ITEM_VERBS[e.action]} ${what}${gone ? " (deleted)" : ""} in ${vault}`;
@@ -81,7 +90,7 @@ export function eventSentence(e: TeamAuditEvent, names: AuditNames): string {
     case "vault_key_rotated":
       return `rotated the key of ${known ?? "a vault"}`;
     case "team_created":
-      return "created the team";
+      return e.detail ? `created the team ${e.detail}` : "created the team";
     case "team_renamed":
       return `renamed the team to ${e.detail}`;
     default:
@@ -105,17 +114,30 @@ async function loadItemNames(
   }
   await Promise.all(
     [...pairs].map(async ([key, [table, vaultId]]) => {
-      loaded.add(key);
       try {
         for (const row of await listRows(table, vaultId, true))
           if (row.name)
-            items[row.id] = { name: row.name, deleted: !!row.deleted_at };
+            items[itemKey(vaultId, table, row.id)] = {
+              name: row.name,
+              deleted: !!row.deleted_at,
+            };
+        loaded.add(key);
       } catch {
-        // A vault this device can't read: entries keep the kind word.
+        // Not readable now: entries keep the kind word, and the next page tries again.
       }
     }),
   );
   return items;
+}
+
+// The heading lives here so a 403/404 hides the whole section, not just its list.
+function Section({ children }: { children: ReactNode }) {
+  return (
+    <div className="mt-6 space-y-3 border-t border-dark-700 pt-6">
+      <h3 className="text-sm font-medium text-white">Activity</h3>
+      {children}
+    </div>
+  );
 }
 
 /** Team screen → Activity: the team's audit log, newest first. Owner and admins only. */
@@ -162,27 +184,36 @@ export default function TeamActivity({ teamId }: { teamId: string }) {
   if (forbidden) return null;
   if (error && !events) {
     return (
-      <div className="flex items-center gap-3 text-sm text-dark-400">
-        Couldn't load team activity.
-        <Button size="sm" variant="ghost" onClick={() => void load()}>
-          Retry
-        </Button>
-      </div>
+      <Section>
+        <div className="flex items-center gap-3 text-sm text-dark-400">
+          Couldn't load team activity.
+          <Button size="sm" variant="ghost" onClick={() => void load()}>
+            Retry
+          </Button>
+        </div>
+      </Section>
     );
   }
-  if (!events) return <p className="text-sm text-dark-400">Loading…</p>;
+  if (!events)
+    return (
+      <Section>
+        <p className="text-sm text-dark-400">Loading…</p>
+      </Section>
+    );
 
+  const deletedAt: Record<string, number> = {};
+  for (const e of events)
+    if (e.action === "item_deleted" && e.vault_id && e.item_id) {
+      const key = itemKey(e.vault_id, e.item_table, e.item_id);
+      deletedAt[key] = Math.max(deletedAt[key] ?? 0, e.id);
+    }
   const names: AuditNames = {
     vaults: Object.fromEntries(sharedVaults.map((v) => [v.id, v.name])),
     items,
-    gone: new Set(
-      events.flatMap((e) =>
-        e.action === "item_deleted" && e.item_id ? [e.item_id] : [],
-      ),
-    ),
+    deletedAt,
   };
   return (
-    <div className="space-y-3">
+    <Section>
       {events.length === 0 ? (
         <p className="text-sm text-dark-400">No activity yet</p>
       ) : (
@@ -224,6 +255,6 @@ export default function TeamActivity({ teamId }: { teamId: string }) {
           Show more
         </Button>
       )}
-    </div>
+    </Section>
   );
 }

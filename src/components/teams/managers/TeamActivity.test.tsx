@@ -85,6 +85,7 @@ describe("eventSentence", () => {
       [{ action: "vault_deleted" }, "deleted vault Ops"],
       [{ action: "vault_key_rotated" }, "rotated the key of Ops"],
       [{ action: "team_created" }, "created the team"],
+      [{ action: "team_created", detail: "Ops" }, "created the team Ops"],
       [
         { action: "team_renamed", detail: "Platform" },
         "renamed the team to Platform",
@@ -117,15 +118,35 @@ describe("eventSentence", () => {
       eventSentence(ev({}), {
         vaults: { v1: "Ops" },
         items: {},
-        gone: new Set(["h1"]),
+        deletedAt: { "v1/hosts/h1": 5 },
       }),
     ).toBe("edited a host (deleted) in Ops");
     expect(
       eventSentence(ev({ action: "item_deleted" }), {
         vaults: { v1: "Ops" },
-        items: { h1: { name: "prod-db", deleted: true } },
+        items: { "v1/hosts/h1": { name: "prod-db", deleted: true } },
       }),
     ).toBe("deleted host prod-db in Ops");
+  });
+
+  it("trusts a later logged deletion over a stale local row, not an earlier one", () => {
+    const names = {
+      vaults: { v1: "Ops" },
+      items: { "v1/hosts/h1": { name: "prod-db", deleted: false } },
+    };
+    expect(
+      eventSentence(ev({ id: 3 }), {
+        ...names,
+        deletedAt: { "v1/hosts/h1": 8 },
+      }),
+    ).toBe("edited host prod-db (deleted) in Ops");
+    // Deleted, then recreated with the same id: the edit came after the deletion.
+    expect(
+      eventSentence(ev({ id: 9 }), {
+        ...names,
+        deletedAt: { "v1/hosts/h1": 8 },
+      }),
+    ).toBe("edited host prod-db in Ops");
   });
 
   it("falls back for unknown actions and missing items", () => {
@@ -149,9 +170,44 @@ describe("TeamActivity", () => {
     ]);
     await setup();
     expect(db.listRows).toHaveBeenCalledWith("hosts", "v1", true);
+    expect(text()).toContain("Activity");
     expect(text()).toContain("Alice");
     expect(text()).toContain("edited host prod-db in Ops");
     expect(text()).toContain("(3×)");
+  });
+
+  it("keeps same-id items in different tables apart", async () => {
+    api.audit.mockResolvedValue({
+      events: [ev({ id: 2 }), ev({ id: 1, item_table: "snippets" })],
+      next: null,
+    });
+    db.listRows.mockImplementation(async (table: string) => [
+      {
+        id: "h1",
+        name: table === "hosts" ? "prod-db" : "deploy",
+        deleted_at: null,
+      },
+    ]);
+    await setup();
+    expect(text()).toContain("edited host prod-db in Ops");
+    expect(text()).toContain("edited snippet deploy in Ops");
+  });
+
+  it("retries a name lookup that failed", async () => {
+    api.audit
+      .mockResolvedValueOnce({ events: [ev({ id: 9 })], next: 7 })
+      .mockResolvedValueOnce({ events: [ev({ id: 6 })], next: null });
+    db.listRows
+      .mockRejectedValueOnce(new Error("busy"))
+      .mockResolvedValue([{ id: "h1", name: "prod-db", deleted_at: null }]);
+    await setup();
+    expect(text()).toContain("edited a host in Ops");
+    const more = [...document.querySelectorAll("button")].find(
+      (b) => b.textContent === "Show more",
+    ) as HTMLButtonElement;
+    await act(async () => more.click());
+    expect(db.listRows).toHaveBeenCalledTimes(2);
+    expect(text()).toContain("edited host prod-db in Ops");
   });
 
   it("marks deleted items", async () => {

@@ -457,15 +457,7 @@ export default function TeamManager() {
                 canManage={canManage}
               />
               {canManage && (
-                <div className="mt-6 border-t border-dark-700 pt-6">
-                  <h3 className="mb-3 text-sm font-medium text-white">
-                    Activity
-                  </h3>
-                  <TeamActivity
-                    key={selectedTeam.id}
-                    teamId={selectedTeam.id}
-                  />
-                </div>
+                <TeamActivity key={selectedTeam.id} teamId={selectedTeam.id} />
               )}
             </div>
           ) : (
