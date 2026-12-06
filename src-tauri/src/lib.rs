@@ -30,6 +30,7 @@ mod ssh_auth;
 mod ssh_config_import;
 mod ssh_options;
 mod ssh_route;
+mod stream_session;
 mod sync;
 mod system_lock;
 mod team_keys;
@@ -1889,6 +1890,7 @@ pub fn run() {
         .manage(http::HttpState::new(String::new()))
         .manage(sync::SyncLocks::default())
         .manage(git::GitLock(std::sync::Arc::new(Mutex::new(()))))
+        .manage(stream_session::StreamSessions::default())
         .manage(LocalSessions {
             sessions: Mutex::new(HashMap::new()),
         })
@@ -2009,6 +2011,10 @@ pub fn run() {
             import::import_read_key,
             export::export_hosts,
             keys::generate_ssh_key,
+            stream_session::connect_telnet,
+            stream_session::stream_input,
+            stream_session::stream_resize,
+            stream_session::stream_disconnect,
             ssh::connect_saved,
             ssh::disconnect,
             ssh::send_input,

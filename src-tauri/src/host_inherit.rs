@@ -91,6 +91,11 @@ pub(crate) struct IdentityLogin {
     pub totp_secret: Option<String>,
 }
 
+/// A host's protocol: `"ssh"` (the default for every older host), `"telnet"` or `"serial"`.
+pub(crate) fn protocol(payload: &Value) -> &str {
+    payload.get("protocol").and_then(Value::as_str).unwrap_or("ssh")
+}
+
 pub(crate) fn decrypt_payload(db: &LocalDb, crypto: &CryptoState, row: &db::SyncRow, record_type: &str) -> Option<Value> {
     let session = crypto.session.lock().ok()?;
     let plain = crate::team_keys::decrypt_row_secret(db, &session, &row.data, record_type, &row.vault_id).ok()?;
