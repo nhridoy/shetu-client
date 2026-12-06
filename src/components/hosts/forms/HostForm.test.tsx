@@ -1337,6 +1337,19 @@ describe("HostForm inherits from its group", () => {
       );
     });
 
+    it("jump candidates exclude telnet hosts", async () => {
+      await mount({
+        host: existing({}),
+        hosts: [
+          ...HOSTS,
+          { id: "t", name: "router", vaultId: "v1", protocol: "telnet" },
+        ],
+      });
+      pick("jumpMode", "Custom");
+      click(document.querySelector("[data-jump-add] button") ?? undefined);
+      expect(options()).toEqual(["bastion", "jump2"]);
+    });
+
     it("offers same-vault hosts except itself, chained ones included", async () => {
       await mount({ host: existing({}), hosts: HOSTS });
       pick("jumpMode", "Custom");

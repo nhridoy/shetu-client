@@ -302,7 +302,12 @@ export default function HostForm({
     protocol === "telnet" ? telnetRouteGroup(inherited) : undefined;
 
   const jumpCandidates = hosts
-    .filter((h) => h.vaultId === currentVaultId && h.id !== host?.id)
+    .filter(
+      (h) =>
+        h.vaultId === currentVaultId &&
+        h.id !== host?.id &&
+        hostProtocol(h) === "ssh",
+    )
     .map((h) => ({ id: h.id, name: h.name }));
 
   const colors = [

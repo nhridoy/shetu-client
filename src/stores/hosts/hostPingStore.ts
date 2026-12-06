@@ -23,6 +23,9 @@ interface HostPingState {
 export const useHostPingStore = create<HostPingState>((set) => ({
   pings: {},
   ping: async (hostId) => {
+    const host = useHostStore.getState().hosts.find((h) => h.id === hostId);
+    // Telnet/Serial hosts have no SSH port to check.
+    if (host?.protocol && host.protocol !== "ssh") return;
     set((s) => ({ pings: { ...s.pings, [hostId]: { status: "pinging" } } }));
     try {
       const { invoke } = await import("@tauri-apps/api/core");

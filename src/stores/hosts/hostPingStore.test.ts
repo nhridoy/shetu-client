@@ -27,6 +27,14 @@ describe("hostPingStore", () => {
     useHostPingStore.setState({ pings: {} });
   });
 
+  it("ping skips telnet hosts", async () => {
+    mockHostStore.hosts = [{ id: "h1", protocol: "telnet" }] as never;
+    await useHostPingStore.getState().ping("h1");
+    mockHostStore.hosts = [];
+    expect(mockInvoke).not.toHaveBeenCalled();
+    expect(useHostPingStore.getState().pings.h1).toBeUndefined();
+  });
+
   it("pings via rust-side command with only the host id", async () => {
     mockInvoke.mockResolvedValue({
       reachable: true,

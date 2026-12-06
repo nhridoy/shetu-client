@@ -113,6 +113,15 @@ fn live_host(db: &LocalDb, id: &str) -> Result<SyncRow, String> {
     Ok(host)
 }
 
+/// False for a Telnet/Serial host: there is no SSH session to forward over. A payload this
+/// device can't read counts as SSH, so the start fails visibly instead of vanishing.
+fn ssh_host(db: &LocalDb, session: &KeySession, host: &SyncRow) -> bool {
+    crate::team_keys::decrypt_row_secret(db, session, &host.data, "hosts", &host.vault_id)
+        .ok()
+        .and_then(|p| serde_json::from_str::<serde_json::Value>(&p).ok())
+        .is_none_or(|p| crate::host_inherit::protocol(&p) == "ssh")
+}
+
 /// Convert old plaintext rows only after the account key has been unlocked.
 /// The stable IDs survive; all newly uploaded rows contain only ciphertext.
 pub fn migrate_legacy(db: &LocalDb, session: &KeySession, device_id: &str) -> Result<(), String> {
@@ -247,7 +256,10 @@ pub fn auto_start_candidates(
             continue;
         };
         // A forward of a deleted host, or one this device can't decrypt, never starts.
-        if live_host(db, host_id).is_err() {
+        let Ok(host) = live_host(db, host_id) else {
+            continue;
+        };
+        if !ssh_host(db, session, &host) {
             continue;
         }
         let Ok(def) = definition(db, &row, session) else {
@@ -638,6 +650,21 @@ mod tests {
         };
         assert_eq!(ids(Trigger::Unlock), vec![unlock.id]);
         assert_eq!(ids(Trigger::Terminal("h1".into())), vec![term1.id]);
+    }
+
+    #[test]
+    fn auto_start_skips_telnet_hosts() {
+        let db = crate::db::open(":memory:").unwrap();
+        let session = session();
+        let data = crate::crypto::encrypt_secret(r#"{"address":"r","protocol":"telnet"}"#, "hosts", &session).unwrap();
+        db.conn.lock().unwrap().execute(
+            "INSERT INTO hosts (id, vault_id, created_at, updated_at, name, data) VALUES ('h1', 'v1', 1, 1, 'router', ?1)",
+            [data],
+        ).unwrap();
+        let mut input = ForwardInput::local("h1", "term", 9002, "localhost", 80);
+        input.auto_start = AutoStart::Terminal;
+        create(&db, &session, DEVICE, input).unwrap();
+        assert!(auto_start_candidates(&db, &session, &Trigger::Terminal("h1".into())).unwrap().is_empty());
     }
 
     #[test]

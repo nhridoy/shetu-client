@@ -6,7 +6,11 @@ import {
 import { useEffect, useRef, useState } from "react";
 import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
-import { type Host, useHostStore } from "@/stores/hosts/hostStore";
+import {
+  type Host,
+  hostProtocol,
+  useHostStore,
+} from "@/stores/hosts/hostStore";
 
 interface SftpHostPickerProps {
   onConnect: (host: Host) => void;
@@ -25,8 +29,9 @@ export default function SftpHostPicker({
   const q = query.toLowerCase();
   const filteredHosts = hosts.filter(
     (host) =>
-      host.name.toLowerCase().includes(q) ||
-      host.address.toLowerCase().includes(q),
+      hostProtocol(host) === "ssh" &&
+      (host.name.toLowerCase().includes(q) ||
+        host.address.toLowerCase().includes(q)),
   );
 
   useEffect(() => {
