@@ -1,6 +1,6 @@
 # Telnet and Serial connections — design
 
-Date: 2026-12-06 · Status: draft · Gap doc rows: "Telnet", "Serial" (connections phase, items 4–5)
+Date: 2026-12-06 · Status: approved · Gap doc rows: "Telnet", "Serial" (connections phase, items 4–5)
 
 ## Why
 
