@@ -167,7 +167,11 @@ export default function ImportModal({
         ? planImport(preview, {
             rootGroupId: groupId,
             groups,
-            hosts: hosts.map((h) => ({ name: h.name, groupId: h.groupId })),
+            hosts: hosts.map((h) => ({
+              name: h.name,
+              groupId: h.groupId,
+              protocol: h.protocol,
+            })),
           })
         : [],
     [preview, hosts, groups, groupId],

@@ -22,6 +22,7 @@ const TTYPE_SEND: u8 = 1;
 pub(crate) const TERMINAL_TYPE: &[u8] = b"xterm-256color";
 
 /// How long login auto-fill waits for prompts.
+const SUB_MAX: usize = 1024;
 const AUTO_FILL_WINDOW: Duration = Duration::from_secs(60);
 
 enum State {
@@ -46,6 +47,8 @@ pub(crate) struct Telnet {
     local: HashSet<u8>,
     /// Options already refused, so a repeated request gets no second reply.
     refused: HashSet<(u8, u8)>,
+    /// Our WILL offers the server hasn't answered yet; a DO for one needs no WILL back.
+    offered: HashSet<u8>,
 }
 
 impl Telnet {
@@ -59,6 +62,7 @@ impl Telnet {
             remote: HashSet::new(),
             local: HashSet::new(),
             refused: HashSet::new(),
+            offered: HashSet::from([NAWS, TTYPE]),
         }
     }
 
@@ -97,7 +101,7 @@ impl Telnet {
                 }
                 State::Sub if b == IAC => State::SubIac,
                 State::Sub => {
-                    self.sub.push(b);
+                    self.push_sub(b);
                     State::Sub
                 }
                 State::SubIac => match b {
@@ -106,7 +110,7 @@ impl Telnet {
                         State::Data
                     }
                     IAC => {
-                        self.sub.push(IAC);
+                        self.push_sub(IAC);
                         State::Sub
                     }
                     _ => State::Sub,
@@ -133,15 +137,20 @@ impl Telnet {
                     reply.extend([IAC, DONT, option]);
                 }
             }
-            // NAWS and TTYPE were offered by `start`, so DO needs no WILL back.
+            // NAWS and TTYPE were offered by `start`; a DO after a DONT needs a fresh WILL.
             DO if option == NAWS => {
                 if !self.naws {
                     self.naws = true;
+                    if !self.offered.remove(&option) {
+                        reply.extend([IAC, WILL, option]);
+                    }
                     reply.extend(self.window_size());
                 }
             }
             DO if option == TTYPE => {
-                self.local.insert(option);
+                if self.local.insert(option) && !self.offered.remove(&option) {
+                    reply.extend([IAC, WILL, option]);
+                }
             }
             DO if option == SGA => {
                 if self.local.insert(option) {
@@ -154,7 +163,8 @@ impl Telnet {
                 }
             }
             _ => {
-                // DONT
+                // DONT (also the answer to an offer)
+                self.offered.remove(&option);
                 let was_on = self.local.remove(&option) || (option == NAWS && self.naws);
                 if option == NAWS {
                     self.naws = false;
@@ -163,6 +173,14 @@ impl Telnet {
                     reply.extend([IAC, WONT, option]);
                 }
             }
+        }
+    }
+
+    /// Keeps a subnegotiation to what the options we answer need; a server that never ends one
+    /// can't grow it without limit.
+    fn push_sub(&mut self, b: u8) {
+        if self.sub.len() < SUB_MAX {
+            self.sub.push(b);
         }
     }
 
@@ -507,5 +525,28 @@ mod tests {
         let later = now + Duration::from_secs(61);
         assert!(a.finished(later));
         assert!(a.on_output("login: ", later).is_none());
+    }
+
+    #[test]
+    fn endless_subnegotiation_is_capped() {
+        let mut t = Telnet::new(80, 24);
+        t.receive(&[IAC, SB, TTYPE]);
+        t.receive(&vec![b'x'; 100_000]);
+        assert!(t.sub.len() <= 1024, "{}", t.sub.len());
+    }
+
+    #[test]
+    fn options_turned_back_on_after_dont_are_offered_again() {
+        let mut t = Telnet::new(80, 24);
+        t.start();
+        let (_, first) = t.receive(&[IAC, DO, NAWS]);
+        assert!(!first.windows(3).any(|w| w == [IAC, WILL, NAWS]));
+        t.receive(&[IAC, DONT, NAWS]);
+        let (_, again) = t.receive(&[IAC, DO, NAWS]);
+        assert!(again.starts_with(&[IAC, WILL, NAWS]), "{again:?}");
+        t.receive(&[IAC, DO, TTYPE]);
+        t.receive(&[IAC, DONT, TTYPE]);
+        let (_, ttype) = t.receive(&[IAC, DO, TTYPE]);
+        assert_eq!(ttype, vec![IAC, WILL, TTYPE]);
     }
 }

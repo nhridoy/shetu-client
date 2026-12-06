@@ -72,7 +72,7 @@ Termius-style client notice it.
 | Feature | Size | Value |
 |---|---|---|
 | Telnet — **done** (2026-12-06, `feat/telnet`) | M | med |
-| Serial | M | med (network gear users) |
+| Serial — **done** (2026-12-06, `feat/telnet-serial`) | M | med (network gear users) |
 | Mosh (needs local mosh-client) | L | med |
 | WSL as local shell (Windows) | S | med on Windows |
 

@@ -181,6 +181,40 @@ const title = () => document.querySelector("aside h2")?.textContent;
 const asking = () => document.body.textContent?.includes("Discard changes?");
 
 describe("HostsPage side panel", () => {
+  it("editing a telnet or serial host keeps its protocol", async () => {
+    const pressed = () =>
+      document.querySelector("button[aria-pressed='true']")?.textContent;
+    useHostStore.setState({
+      getDecryptedHost: vi.fn(async (id: string) =>
+        id === HOSTS[0].id
+          ? { ...HOSTS[0], protocol: "telnet", port: 23 }
+          : {
+              ...HOSTS[1],
+              protocol: "serial",
+              address: "/dev/ttyUSB0",
+              port: null,
+              serial: {
+                path: "/dev/ttyUSB0",
+                baud: 115200,
+                dataBits: 8,
+                parity: "none",
+                stopBits: 1,
+                flow: "none",
+              },
+            },
+      ),
+    } as never);
+    await mount();
+    await click(button("Edit web"));
+    expect(pressed()).toBe("Telnet");
+    await click(button("Edit db"));
+    expect(pressed()).toBe("Serial");
+    expect(
+      (document.querySelector('input[name="serialBaud"]') as HTMLInputElement)
+        .value,
+    ).toBe("115200");
+  });
+
   it("opens host panel beside the list", async () => {
     await mount();
     await click(button("List new host"));

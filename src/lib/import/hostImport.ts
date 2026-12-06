@@ -1,4 +1,8 @@
-import type { Host } from "@/stores/hosts/hostStore";
+import type { Host, SerialSettings } from "@/stores/hosts/hostStore";
+
+// Inline, not hostStore's helper: importing the store would load the auth listeners.
+const isSsh = (h: { protocol?: Host["protocol"] }) =>
+  (h.protocol ?? "ssh") === "ssh";
 
 /** A key file a session points at (Rust `ImportKey`). */
 export type ImportKey = {
@@ -25,9 +29,17 @@ export type ImportedHost = {
   proxyCommand?: string | null;
   folder: string[];
   tags: string[];
-  /** `"telnet"` for a Telnet session; absent/null is SSH. */
+  /** `"telnet"` or `"serial"`; absent/null is SSH. */
   protocol?: "telnet" | "serial" | null;
+  /** A serial session's line settings; `hostname` holds the line too. */
+  serial?: ImportSerial | null;
 };
+
+/** Rust fills in 9600 8N1 for anything missing or out of range. */
+export type ImportSerial = {
+  line: string;
+  speed: number;
+} & Pick<SerialSettings, "dataBits" | "parity" | "stopBits" | "flow">;
 
 export type ImportPreview = {
   source: string;
@@ -54,6 +66,7 @@ export type ImportRow = {
   tags: string[];
   existing: boolean;
   protocol?: "telnet" | "serial" | null;
+  serial?: ImportSerial | null;
 };
 
 type GroupRef = { id: string; name: string; parentId?: string | null };
@@ -64,7 +77,12 @@ export type ImportDeps = {
   source?: string;
   groups: GroupRef[];
   existingKeys: { id: string; fingerprint?: string }[];
-  existingHosts: { id: string; name: string; groupId?: string | null }[];
+  existingHosts: {
+    id: string;
+    name: string;
+    groupId?: string | null;
+    protocol?: Host["protocol"];
+  }[];
   readKey(path: string): Promise<string>;
   convertPpk(text: string, passphrase?: string): Promise<string>;
   importKey(k: {
@@ -184,7 +202,11 @@ export function planImport(
   ctx: {
     rootGroupId: string | null;
     groups: GroupRef[];
-    hosts: { name: string; groupId?: string | null }[];
+    hosts: {
+      name: string;
+      groupId?: string | null;
+      protocol?: Host["protocol"];
+    }[];
   },
 ): ImportRow[] {
   const byId = new Map(preview.hosts.map((h) => [h.id, h]));
@@ -207,6 +229,7 @@ export function planImport(
       folder: h.folder,
       tags: h.tags,
       protocol: h.protocol,
+      serial: h.serial,
       // A folder group that doesn't exist yet can't hold a duplicate.
       existing:
         target !== undefined &&
@@ -222,8 +245,12 @@ export function planImport(
     if (hops.length === 1 && same(hops[0], "none")) row.jumpChainAliases = [];
     else if (hops.length) {
       const chain = flattenJumps(hops, byId, [h.id]);
-      const known = (hop: string) =>
-        ctx.hosts.filter((e) => same(e.name, hop)).length;
+      // Only an SSH host can be a jump host.
+      const named = (hop: string) => ctx.hosts.filter((e) => same(e.name, hop));
+      const known = (hop: string) => named(hop).filter((e) => isSsh(e)).length;
+      const notSsh =
+        typeof chain !== "string" &&
+        chain.find((hop) => !byId.has(hop) && !known(hop) && named(hop).length);
       const missing =
         typeof chain !== "string" &&
         chain.find((hop) => !byId.has(hop) && !known(hop));
@@ -235,6 +262,8 @@ export function planImport(
         (chain !== "long" && new Set([h.id, ...chain]).size <= chain.length)
       )
         row.jumpNote = LOOP_NOTE;
+      else if (notSsh)
+        row.jumpNote = `Jump host ${notSsh} isn't an SSH host; imported without a jump host`;
       else if (missing)
         row.jumpNote = `Jump host ${missing} isn't in ${where} or Shetu`;
       else if (ambiguous)
@@ -386,7 +415,8 @@ export async function runImport(
   const created = new Set<string>();
   const jumpId = (ref: string) => {
     const target = rows.find((x) => x.id === ref);
-    if (!target) return existingHostId(ref);
+    if (!target)
+      return deps.existingHosts.find((e) => same(e.name, ref) && isSsh(e))?.id;
     if (target.existing) return ids.get(ref);
     return created.has(ref) ? ids.get(ref) : undefined;
   };
@@ -458,11 +488,21 @@ export async function runImport(
         id: ids.get(r.id),
         name: r.alias,
         address: r.hostname,
-        port: r.port,
+        port: r.serial ? null : r.port,
         // ssh_config keeps its old default; other apps leave it to the connect prompt.
         // "" (not missing, which the store turns into root) means "ask when connecting".
         username: r.user ?? (deps.source === "ssh_config" ? "root" : ""),
         protocol: r.protocol ?? "ssh",
+        ...(r.serial && {
+          serial: {
+            path: r.serial.line,
+            baud: r.serial.speed,
+            dataBits: r.serial.dataBits,
+            parity: r.serial.parity,
+            stopBits: r.serial.stopBits,
+            flow: r.serial.flow,
+          },
+        }),
         // A Telnet login is typed at the prompt; nothing is saved for it on import.
         authType: r.protocol ? "none" : keyId ? "key" : "password",
         keyId,

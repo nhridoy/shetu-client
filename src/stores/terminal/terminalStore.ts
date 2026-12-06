@@ -43,6 +43,8 @@ export interface LeafNode {
   keyId?: string;
   connectionType?: "ssh" | "local" | "telnet" | "serial";
   shell?: string;
+  /** Restored from a saved session or workspace: connects without asking questions. */
+  automatic?: boolean;
   title: string;
   connectionStatus: ConnectionStatus;
   reconnect: ReconnectState | null;
@@ -162,7 +164,7 @@ function restoreSavedPane(
         hostName: `Missing host: ${saved.hostName || saved.hostId}`,
         title: `Missing host: ${saved.hostName || saved.hostId}`,
       }
-    : { ...saved, id: nextPaneId() };
+    : { ...saved, id: nextPaneId(), automatic: true };
 }
 
 export function serializeWorkspaceLayout(tabs: TerminalTab[]): {

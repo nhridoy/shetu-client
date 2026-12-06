@@ -60,7 +60,9 @@ export default function SftpHostPicker({
   };
 
   const noExactHost = !hosts.some(
-    (h) => h.name.toLowerCase() === q || h.address.toLowerCase() === q,
+    (h) =>
+      hostProtocol(h) === "ssh" &&
+      (h.name.toLowerCase() === q || h.address.toLowerCase() === q),
   );
 
   const handleDirectConnect = () => {

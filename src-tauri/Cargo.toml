@@ -76,6 +76,7 @@ reqwest013 = { package = "reqwest", version = "0.13", default-features = false, 
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 rustls-platform-verifier = "0.7"
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+serialport = { version = "4", default-features = false }
 
 [features]
 default = ["custom-protocol"]

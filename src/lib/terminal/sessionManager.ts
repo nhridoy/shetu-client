@@ -26,6 +26,12 @@ import {
   savePendingCredentials,
 } from "./pendingCredentials";
 import {
+  askSerialPort,
+  rememberSerialPort,
+  type SerialPortView,
+  serialPortChoice,
+} from "./serialPortAsk";
+import {
   beginHistoryAttempt,
   captureHistoryOutput,
   finishHistoryAttempt,
@@ -45,6 +51,8 @@ export interface SessionParams {
   keyId?: string;
   connectionType?: "ssh" | "local" | "telnet" | "serial";
   shell?: string;
+  /** Restored or reconnecting on its own: never stops to ask (e.g. for a serial port). */
+  automatic?: boolean;
 }
 
 export interface Session {
@@ -62,6 +70,8 @@ export interface Session {
   resizeRaf: number;
   unlisten: (() => void) | null;
   cancelReconnect: (() => void) | null;
+  /** Telnet/Serial: the "Connection lost" Reconnect button (a manual connect). */
+  reconnect?: () => Promise<void>;
   historyAttemptId: string | null;
   /** Set as soon as the pane starts closing, so a pending connect gives up. */
   closed: boolean;
@@ -128,6 +138,32 @@ async function sessionKind(params: SessionParams): Promise<HostProtocol> {
   return host ? hostProtocol(host) : "ssh";
 }
 
+/**
+ * The port to open: this device's choice, else the host's own (null). A manual connect whose
+ * port this computer lacks asks for one and remembers it; an automatic one never asks.
+ */
+async function serialPath(
+  params: SessionParams,
+  automatic: boolean,
+): Promise<string | null> {
+  const { invoke } = await import("@tauri-apps/api/core");
+  const chosen = await serialPortChoice(params.hostId);
+  if (automatic) return chosen ?? null;
+  const store = useHostStore.getState();
+  const host =
+    store.hosts.find((h) => h.id === params.hostId && h.serial) ??
+    (await store.getDecryptedHost(params.hostId).catch(() => null));
+  const wanted = chosen ?? host?.serial?.path;
+  const ports = await invoke<SerialPortView[]>("serial_ports").catch(
+    () => [] as SerialPortView[],
+  );
+  if (wanted && ports.some((p) => p.path === wanted)) return chosen ?? null;
+  const picked = await askSerialPort(params.hostName, ports, wanted);
+  if (!picked) throw new Error("No serial port chosen");
+  await rememberSerialPort(params.hostId, picked);
+  return picked;
+}
+
 async function connectViaTauri(session: Session) {
   const { invoke } = await import("@tauri-apps/api/core");
   const { listen } = await import("@tauri-apps/api/event");
@@ -157,7 +193,7 @@ async function connectViaTauri(session: Session) {
     clearReconnect();
   };
 
-  const doConnect = async () => {
+  const doConnect = async (retry = false, manual = false) => {
     const attemptId = await beginHistoryAttempt(
       params.hostId,
       params.hostName,
@@ -177,13 +213,31 @@ async function connectViaTauri(session: Session) {
     try {
       // Any saved host goes through Rust's saved route (its proxy too), even when this vault's
       // host list doesn't hold it; only direct connections open a plain socket.
-      if (kind === "telnet") {
+      if (kind === "serial") {
+        const path = await serialPath(
+          params,
+          !manual && (retry || !!params.automatic),
+        );
+        // Closed while the port picker was open: nothing would ever close this session.
+        if (destroyed || session.closed) {
+          await finishHistoryAttempt(attemptId, "ended", "pane closed");
+          session.historyAttemptId = null;
+          return;
+        }
+        await invoke("connect_serial", {
+          sessionId: params.paneId,
+          hostId: params.hostId,
+          path,
+        });
+        opened();
+      } else if (kind === "telnet") {
         await invoke("connect_telnet", {
           sessionId: params.paneId,
           hostId: params.hostId,
           cols,
           rows,
         });
+        opened();
       } else if (params.hostId && !params.hostId.startsWith("direct_")) {
         await connectSavedTerminal(
           {
@@ -223,12 +277,35 @@ async function connectViaTauri(session: Session) {
     }
   };
 
+  // The socket or port is open: the terminal shows the login exchange while auto-fill runs.
+  const opened = () =>
+    void import("@tauri-apps/api/event").then(({ emit }) =>
+      emit("ssh-progress", { sessionId: params.paneId, step: "opened" }),
+    );
+
+  if (stream)
+    session.reconnect = async () => {
+      clearReconnect();
+      destroyed = false;
+      triesSinceConnected = 0;
+      await doConnect(false, true);
+    };
+
   const MAX_RECONNECT_ATTEMPTS = 2;
   const RECONNECT_COUNTDOWN = 5;
 
+  // Retries since the session last reached connected: a Telnet socket can open and then
+  // close before login, which must still use up the attempts.
+  let triesSinceConnected = 0;
+
   const startReconnect = () => {
     if (destroyed) return;
-    let attempt = 1;
+    let attempt = triesSinceConnected + 1;
+    if (attempt > MAX_RECONNECT_ATTEMPTS) {
+      update(params.tabId, params.paneId, "failed");
+      updateReconnect(params.tabId, params.paneId, null);
+      return;
+    }
     let countdownTimer: ReturnType<typeof setInterval> | null = null;
 
     const cleanup = () => {
@@ -243,9 +320,10 @@ async function connectViaTauri(session: Session) {
     const doRetry = async () => {
       cleanup();
       if (destroyed) return;
+      triesSinceConnected = attempt;
 
       try {
-        await doConnect();
+        await doConnect(true);
       } catch (error) {
         attempt++;
         if (
@@ -306,6 +384,7 @@ async function connectViaTauri(session: Session) {
       switch (type) {
         case "connected": {
           void markHistoryConnected(session.historyAttemptId);
+          triesSinceConnected = 0;
           clearReconnect();
           updateReconnect(params.tabId, params.paneId, null);
           update(params.tabId, params.paneId, "connected");
@@ -525,6 +604,14 @@ const TERMINAL_REPLY =
 const BRACKETED_PASTE = "\x1b[200~";
 
 /** Input typed in a pane: to its own shell, and to the tab's other panes while it broadcasts. */
+/** Holds a break on a serial line (routers use it to enter their boot monitor). */
+export async function sendBreak(session: Session): Promise<void> {
+  const { invoke } = await import("@tauri-apps/api/core");
+  await invoke("stream_break", { sessionId: session.params.paneId }).catch(
+    () => {},
+  );
+}
+
 export function sendInput(session: Session, data: string): void {
   session.send(data);
   if (!session.fanOut || TERMINAL_REPLY.test(data)) return;

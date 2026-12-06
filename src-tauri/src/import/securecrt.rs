@@ -13,6 +13,32 @@ fn session(name: &str, folder: Vec<String>, values: &HashMap<String, String>, po
     let get = |k: &str| values.get(k).map(|v| v.trim()).filter(|v| !v.is_empty());
     let protocol = get("Protocol Name").unwrap_or("SSH2");
     let telnet = protocol.eq_ignore_ascii_case("Telnet");
+    if protocol.eq_ignore_ascii_case("Serial") {
+        let Some(line) = get("Com Port") else {
+            out.skipped.push(Skipped { name: name.into(), reason: "No serial line".into() });
+            return;
+        };
+        let num = |k: &str| get(k).and_then(|v| u32::from_str_radix(v, port_radix).ok());
+        let flow = if num("CTS Flow") == Some(1) {
+            "hardware"
+        } else if num("XON Flow") == Some(1) {
+            "software"
+        } else {
+            "none"
+        };
+        let serial = super::ImportSerial::new(
+            line,
+            num("Baud Rate"),
+            num("Data Bits"),
+            num("Parity").and_then(|p| super::PARITY_BY_INDEX.get(p as usize).copied()),
+            // 0 is one stop bit, 1 one and a half (read as one), 2 two.
+            num("Stop Bits"),
+            Some(flow),
+        );
+        let id = folder.iter().map(String::as_str).chain([name]).collect::<Vec<_>>().join("/");
+        out.hosts.push(serial.host(id, name.into(), folder));
+        return;
+    }
     if !telnet && !protocol.eq_ignore_ascii_case("SSH2") && !protocol.eq_ignore_ascii_case("SSH1") {
         out.skipped.push(Skipped { name: name.into(), reason: format!("{protocol} session") });
         return;
@@ -32,6 +58,7 @@ fn session(name: &str, folder: Vec<String>, values: &HashMap<String, String>, po
     let id = folder.iter().map(String::as_str).chain([name]).collect::<Vec<_>>().join("/");
     out.hosts.push(ImportedHost {
         protocol: telnet.then(|| "telnet".into()),
+        serial: None,
         id,
         name: name.into(),
         hostname: hostname.into(),
@@ -287,5 +314,23 @@ mod tests {
     #[test]
     fn malformed_xml_errors() {
         assert!(parse_xml("<VanDyke><key name=\"Sessions\"><key", "f").is_err());
+    }
+
+    #[test]
+    fn securecrt_imports_serial_sessions() {
+        let dir = temp_dir();
+        std::fs::write(
+            dir.join("console.ini"),
+            "S:\"Protocol Name\"=Serial\nS:\"Com Port\"=COM3\nD:\"Baud Rate\"=0001c200\nD:\"Data Bits\"=00000007\nD:\"Parity\"=00000002\nD:\"Stop Bits\"=00000002\nD:\"CTS Flow\"=00000001\n",
+        )
+        .unwrap();
+        let p = parse_sessions_dir(&dir);
+        let console = host(&p, "console");
+        assert_eq!(console.protocol.as_deref(), Some("serial"));
+        assert_eq!(console.hostname, "COM3");
+        assert_eq!(
+            console.serial,
+            Some(super::super::ImportSerial { line: "COM3".into(), speed: 115200, data_bits: 7, parity: "even".into(), stop_bits: 2, flow: "hardware".into() })
+        );
     }
 }

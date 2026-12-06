@@ -244,6 +244,7 @@ pub(crate) fn to_preview(home: &Path) -> Result<crate::import::ImportPreview, St
             }
             ImportedHost {
                 protocol: None,
+                serial: None,
                 id: h.alias.clone(),
                 name: h.alias.clone(),
                 hostname: h.hostname.clone(),

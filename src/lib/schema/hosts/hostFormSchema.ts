@@ -79,7 +79,6 @@ export const hostFormSchema = z
     address: z
       .string()
       .trim()
-      .min(1, { error: "Address is required" })
       .max(255, { error: "Address must be at most 255 characters" }),
     port: numberField.refine(portOk, { error: PORT_ERROR }),
     username: z
@@ -106,6 +105,24 @@ export const hostFormSchema = z
     startupMode: z.enum(["inherit", "none", "snippet", "command"]),
     startupSnippetId: z.string().optional(),
     startupCommand: z.string().optional(),
+    serialPath: z.string().trim().max(255),
+    serialBaud: numberField.refine(
+      (v) => isBlank(v) || (Number.isInteger(Number(v)) && Number(v) > 0),
+      { error: "Baud must be a whole number" },
+    ),
+    serialDataBits: z.enum(["5", "6", "7", "8"]),
+    serialParity: z.enum(["none", "even", "odd", "mark", "space"]),
+    serialStopBits: z.enum(["1", "2"]),
+    serialFlow: z.enum(["none", "software", "hardware"]),
+  })
+  // A Serial host's address is its port path, filled in on save.
+  .refine((d) => d.protocol === "serial" || d.address.length > 0, {
+    error: "Address is required",
+    path: ["address"],
+  })
+  .refine((d) => d.protocol !== "serial" || d.serialPath.length > 0, {
+    error: "Choose a serial port",
+    path: ["serialPath"],
   })
   .refine(
     sshOnly(
@@ -142,4 +159,10 @@ export const hostFormDefaultValues: HostFormSchema = {
   startupMode: "none",
   startupSnippetId: "",
   startupCommand: "",
+  serialPath: "",
+  serialBaud: "",
+  serialDataBits: "8",
+  serialParity: "none",
+  serialStopBits: "1",
+  serialFlow: "none",
 };

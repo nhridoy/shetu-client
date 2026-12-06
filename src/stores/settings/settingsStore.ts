@@ -24,6 +24,8 @@ export interface AppSettings {
   agentForwardingDecisions: Record<string, boolean>;
   /** Proxy id → the exact command this device approved for it. Device-local, never synced. */
   proxyCommandApprovals: Record<string, string>;
+  /** Serial host id → this device's own port for it. Device-local, never synced. */
+  serialPortChoices: Record<string, string>;
   /** App lock after this many idle minutes; 0 = off. One of LOCK_IDLE_MINUTES. */
   lockAfterIdleMinutes: number;
   /** App lock when the computer sleeps or the OS screen locks. */
@@ -50,6 +52,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   sshAgentPath: "",
   agentForwardingDecisions: {},
   proxyCommandApprovals: {},
+  serialPortChoices: {},
   lockAfterIdleMinutes: 0,
   lockOnSystemLock: true,
   openWithApps: {},
@@ -118,6 +121,13 @@ function mergeSettings(saved: Partial<AppSettings> | null): AppSettings {
           Object.entries(approvals).filter(([, v]) => typeof v === "string"),
         )
       : {};
+  const ports: unknown = merged.serialPortChoices;
+  merged.serialPortChoices =
+    ports && typeof ports === "object" && !Array.isArray(ports)
+      ? Object.fromEntries(
+          Object.entries(ports).filter(([, v]) => typeof v === "string"),
+        )
+      : {};
   const apps: unknown = merged.openWithApps;
   merged.openWithApps =
     apps && typeof apps === "object" && !Array.isArray(apps)
@@ -133,6 +143,7 @@ function parseValue(key: string, value: unknown): unknown {
   if (
     key === "agentForwardingDecisions" ||
     key === "proxyCommandApprovals" ||
+    key === "serialPortChoices" ||
     key === "openWithApps"
   )
     return value; // validated in mergeSettings

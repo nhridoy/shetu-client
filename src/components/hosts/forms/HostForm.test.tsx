@@ -29,6 +29,7 @@ vi.mock("@/stores/auth/authStore", () => ({
   useAuthStore: { getState: () => ({ user: { id: "u1" } }) },
 }));
 
+import { invoke } from "@tauri-apps/api/core";
 import { getRow } from "@/lib/db/db";
 import type { InheritedDefaults } from "@/lib/hosts/inherited";
 import { useHostStore } from "@/stores/hosts/hostStore";
@@ -1470,7 +1471,6 @@ describe("HostForm Telnet", () => {
     expect(input("port")?.placeholder).toBe("23");
     expect(input("username")).toBeTruthy();
     expect(input("password")).toBeTruthy();
-    expect(protocolButton("Serial")?.hasAttribute("disabled")).toBe(true);
   });
 
   it("switching to Telnet clears the saved password", async () => {
@@ -1523,6 +1523,24 @@ describe("HostForm Telnet", () => {
     );
   });
 
+  it("switching a jump host to Telnet names groups that route through it", async () => {
+    await mountHost(SSH_HOST, {
+      // The list holds group names only; the jump chain is in the payload.
+      groups: [{ id: "g9", name: "Lab" }],
+      getDecryptedGroup: vi.fn(async () => ({
+        id: "g9",
+        name: "Lab",
+        jumpChain: ["h1"],
+      })),
+    });
+    await act(async () => click(protocolButton("Telnet")));
+    await vi.waitFor(() =>
+      expect(document.body.textContent).toContain(
+        'Other hosts use this as a jump host: group "Lab".',
+      ),
+    );
+  });
+
   it("telnet save sends only Telnet fields", async () => {
     const { updateHost } = await mountHost(SSH_HOST);
     click(protocolButton("Telnet"));
@@ -1559,5 +1577,119 @@ describe("HostForm Telnet", () => {
       unknown
     >;
     expect(patch.protocol).toBe("ssh");
+    // Telnet's 23 would have SSH dial the wrong port.
+    expect(patch.port).toBeNull();
+  });
+
+  it("clicking the protocol already chosen keeps the port", async () => {
+    const { updateHost } = await mountHost({ ...SSH_HOST, port: 22 });
+    click(protocolButton("SSH"));
+    await submit();
+    const patch = (updateHost.mock.calls[0] as unknown[])[1] as Record<
+      string,
+      unknown
+    >;
+    expect(patch.port).toBe(22);
+  });
+
+  it("hidden SSH-only values don't block saving a telnet host", async () => {
+    const { updateHost } = await mountHost(SSH_HOST);
+    changeInput(input("keepaliveSecs") as HTMLInputElement, "3");
+    click(protocolButton("Telnet"));
+    await submit();
+    expect(updateHost).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("HostForm Serial", () => {
+  it("serial form saves port and line settings", async () => {
+    vi.mocked(invoke).mockImplementation((async (cmd: string) =>
+      cmd === "serial_ports"
+        ? [{ path: "/dev/ttyUSB0", description: "FTDI" }]
+        : undefined) as never);
+    const createHost = vi.fn(async () => ({ id: "new" }));
+    useHostStore.setState({ createHost, hosts: [], groups: [] } as never);
+    useVaultStore.setState({ currentVaultId: "v1" });
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    roots.push(root);
+    await act(async () => {
+      root.render(<HostForm onClose={() => {}} />);
+    });
+    await act(async () => {
+      click(
+        [...document.querySelectorAll("button[aria-pressed]")].find(
+          (b) => b.textContent === "Serial",
+        ),
+      );
+    });
+    expect(input("address")).toBeNull();
+    expect(
+      document.querySelector('datalist option[value="/dev/ttyUSB0"]'),
+    ).not.toBeNull();
+    changeInput(input("name") as HTMLInputElement, "console");
+    changeInput(input("serialPath") as HTMLInputElement, "/dev/ttyUSB0");
+    changeInput(input("serialBaud") as HTMLInputElement, "115200");
+    pick("serialParity", "Even");
+    pick("serialStopBits", "2");
+    await submit();
+    expect(createHost).toHaveBeenCalledTimes(1);
+    expect((createHost.mock.calls[0] as unknown[])[0]).toMatchObject({
+      name: "console",
+      protocol: "serial",
+      address: "/dev/ttyUSB0",
+      authType: "none",
+      keyId: null,
+      serial: {
+        path: "/dev/ttyUSB0",
+        baud: 115200,
+        dataBits: 8,
+        parity: "even",
+        stopBits: 2,
+        flow: "none",
+      },
+    });
+  });
+  it("editing a serial host's port also moves this device's choice", async () => {
+    vi.mocked(invoke).mockImplementation((async () => []) as never);
+    useSettingsStore.setState((st) => ({
+      settings: { ...st.settings, serialPortChoices: { s1: "/dev/ttyUSB0" } },
+    }));
+    const updateHost = vi.fn(async () => true);
+    useHostStore.setState({ updateHost, hosts: [], groups: [] } as never);
+    useVaultStore.setState({ currentVaultId: "v1" });
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    roots.push(root);
+    const host = {
+      id: "s1",
+      name: "console",
+      address: "/dev/ttyUSB0",
+      port: null,
+      username: "",
+      authType: "none",
+      protocol: "serial",
+      serial: {
+        path: "/dev/ttyUSB0",
+        baud: 9600,
+        dataBits: 8,
+        parity: "none",
+        stopBits: 1,
+        flow: "none",
+      },
+    };
+    await act(async () => {
+      root.render(<HostForm host={host as never} onClose={() => {}} />);
+    });
+    changeInput(input("serialPath") as HTMLInputElement, "/dev/ttyUSB1");
+    await submit();
+    expect(updateHost).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() =>
+      expect(useSettingsStore.getState().settings.serialPortChoices.s1).toBe(
+        "/dev/ttyUSB1",
+      ),
+    );
   });
 });
