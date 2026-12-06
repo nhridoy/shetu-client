@@ -33,6 +33,7 @@ function ThemeCard({
     <button
       type="button"
       data-theme-id={id}
+      aria-label={themes[id].name}
       aria-pressed={active}
       onClick={onPick}
       className={cn(

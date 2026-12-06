@@ -34,6 +34,7 @@ it("picks a theme from its preview card", async () => {
     '[data-theme-id="nord"]',
   );
   expect(nord?.getAttribute("aria-pressed")).toBe("false");
+  expect(nord?.getAttribute("aria-label")).toBe("Nord");
   await act(async () => nord?.click());
   expect(useThemeStore.getState().currentTheme).toBe("nord");
   expect(nord?.getAttribute("aria-pressed")).toBe("true");

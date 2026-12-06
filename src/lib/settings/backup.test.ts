@@ -107,6 +107,56 @@ describe("applyBackup", () => {
     expect(useThemeStore.getState().currentTheme).toBe("nord");
   });
 
+  it("ignores built-in object names instead of applying or crashing on them", async () => {
+    const result = await applyBackup({
+      app: "shetu",
+      version: 1,
+      theme: "toString",
+      settings: JSON.parse(
+        '{"toString":1,"constructor":1,"valueOf":1,"hasOwnProperty":1,"__proto__":1}',
+      ),
+    });
+    expect(result).toEqual({ applied: 0, skipped: 6 });
+    expect(useThemeStore.getState().currentTheme).toBe("dark");
+    expect(useSettingsStore.getState().settings).toEqual(defaults);
+  });
+
+  it("leaves custom shortcuts alone when the file's shortcuts aren't an object", async () => {
+    useShortcutStore.setState({ overrides: { "app.lock": "ctrl+alt+l" } });
+    const result = await applyBackup({
+      app: "shetu",
+      version: 1,
+      shortcuts: "x",
+    });
+    expect(useShortcutStore.getState().overrides).toEqual({
+      "app.lock": "ctrl+alt+l",
+    });
+    expect(result).toEqual({ applied: 0, skipped: 1 });
+  });
+
+  it("drops an imported shortcut that clashes, but keeps a swap", async () => {
+    const clash = await applyBackup({
+      app: "shetu",
+      version: 1,
+      shortcuts: { "terminal.newTab": "ctrl+shift+w" },
+    });
+    expect(useShortcutStore.getState().overrides).toEqual({});
+    expect(clash).toEqual({ applied: 0, skipped: 1 });
+    const swap = await applyBackup({
+      app: "shetu",
+      version: 1,
+      shortcuts: {
+        "terminal.newTab": "ctrl+shift+w",
+        "terminal.closePane": "ctrl+shift+t",
+      },
+    });
+    expect(useShortcutStore.getState().overrides).toEqual({
+      "terminal.newTab": "ctrl+shift+w",
+      "terminal.closePane": "ctrl+shift+t",
+    });
+    expect(swap).toEqual({ applied: 2, skipped: 0 });
+  });
+
   it("rejects anything that isn't a Shetu settings file", async () => {
     for (const raw of [
       null,

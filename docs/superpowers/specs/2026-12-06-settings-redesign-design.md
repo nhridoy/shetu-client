@@ -41,12 +41,12 @@ one-line explanation on the left and its control on the right.
   all stay the same. In full-screen mode Enter never clicks a "primary" button, because a
   settings page has no single primary action.
 - It opens from the same places as today (gear in the sidebar and header, menu, shortcut).
-  It closes on Escape, on the close button, or when the route changes underneath (clicking a
-  toolbar tab).
+  It closes on Escape, on the close button, or when the page or active terminal tab changes
+  underneath (clicking a toolbar tab). In the search box, the first Escape clears the query.
 - Left column (240px):
   - "Settings" title and a search box;
-  - the categories with icons: Account, Security, Appearance, Terminal, SSH, Keyboard, About;
-  - the app version at the bottom.
+  - the categories with icons: Account, Security, Appearance, Terminal, SSH, Keyboard, About.
+  The app version shows on the About page.
 - Right column: the page, scrolled independently, max width ~720px.
   - Header: title and one-line description.
   - Groups: an optional label, then a rounded bordered card with rows divided by hairlines.
@@ -86,6 +86,8 @@ recent activity still need a server sign-in.
   ranges, enums against their options, the theme against the known themes, shortcut ids
   against the registry.
 - Shortcuts are reset, then the file's overrides applied, so the result matches the export.
+  An override that still clashes with another shortcut afterwards goes back to its default
+  and counts as skipped. A `shortcuts` value that isn't an object leaves shortcuts alone.
 - It reports how many settings it applied and how many it skipped.
 
 ## Left to the builder

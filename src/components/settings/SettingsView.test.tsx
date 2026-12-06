@@ -48,6 +48,7 @@ vi.mock("./security/TwoFactorSettings", () => ({ default: () => null }));
 vi.mock("./security/DevicesSettings", () => ({ default: () => null }));
 vi.mock("./security/RecentActivity", () => ({ default: () => null }));
 
+import Modal from "@/components/ui/Modal";
 import SettingsView from "./SettingsView";
 import { SECTIONS, SETTINGS_INDEX } from "./sections";
 
@@ -106,7 +107,32 @@ describe("SettingsView", () => {
     expect(
       document.querySelector('[data-setting="scrollback"]'),
     ).not.toBeNull();
+    expect(document.activeElement?.id).toBe("scrollback");
     expect(navButton("Appearance")).toBeDefined();
+  });
+
+  it("clears the search on Escape before closing settings", async () => {
+    root = createRoot(document.body.appendChild(document.createElement("div")));
+    await act(async () =>
+      root?.render(
+        <Modal fullScreen ariaLabel="Settings" onClose={onClose}>
+          <SettingsView onClose={onClose} />
+        </Modal>,
+      ),
+    );
+    await act(async () => search("scroll"));
+    const input = document.querySelector<HTMLInputElement>(
+      'input[type="search"]',
+    ) as HTMLInputElement;
+    const esc = () =>
+      input.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
+      );
+    await act(async () => esc());
+    expect(input.value).toBe("");
+    expect(onClose).not.toHaveBeenCalled();
+    await act(async () => esc());
+    expect(onClose).toHaveBeenCalled();
   });
 
   it("says when nothing matches", async () => {

@@ -22,6 +22,8 @@ const label = (h: KnownHost) =>
 export default function KnownHostsGroup() {
   const [hosts, setHosts] = useState<KnownHost[] | null>(null);
   const [error, setError] = useState(false);
+  // Kept apart from `error`, which the reload after a failed forget clears.
+  const [forgetFailed, setForgetFailed] = useState(false);
   // null: no dialog; "all": clear everything; otherwise the host to forget.
   const [confirm, setConfirm] = useState<KnownHost | "all" | null>(null);
 
@@ -41,6 +43,7 @@ export default function KnownHostsGroup() {
   const forget = async () => {
     const target = confirm;
     setConfirm(null);
+    setForgetFailed(false);
     try {
       if (target === "all") await invoke("clear_known_hosts");
       else if (target)
@@ -49,7 +52,7 @@ export default function KnownHostsGroup() {
           port: target.port,
         });
     } catch {
-      setError(true);
+      setForgetFailed(true);
     }
     await load();
   };
@@ -84,6 +87,14 @@ export default function KnownHostsGroup() {
       }
     >
       <div data-setting="known-hosts">
+        {forgetFailed && (
+          <p
+            role="alert"
+            className="px-4 py-2.5 text-sm text-danger-400 border-b border-dark-800"
+          >
+            Couldn't forget that host key. Try again.
+          </p>
+        )}
         {error ? (
           <p role="alert" className="px-4 py-3.5 text-sm text-danger-400">
             Couldn't load known hosts.

@@ -147,3 +147,14 @@ it("says so when the list can't load", async () => {
   await mount();
   expect(text()).toContain("Couldn't load known hosts.");
 });
+
+it("keeps the error visible when forgetting a host fails", async () => {
+  mocks.invoke.mockImplementation(async (cmd) => {
+    if (cmd === "list_known_hosts") return knownHosts.map((h) => ({ ...h }));
+    if (cmd === "remove_known_host") throw new Error("disk full");
+  });
+  await mount();
+  await act(async () => button("Forget db.internal").click());
+  await act(async () => button("Forget").click());
+  expect(text()).toContain("Couldn't forget that host key.");
+});

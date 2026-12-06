@@ -62,6 +62,10 @@ export default function SettingsView({ onClose }: { onClose: () => void }) {
       `[data-setting="${focusId}"]`,
     );
     el?.scrollIntoView?.({ block: "center" });
+    // The results list just unmounted; keep keyboard users on the row they picked.
+    el?.querySelector<HTMLElement>(
+      "input, button, [tabindex]:not([tabindex='-1'])",
+    )?.focus();
     el?.animate?.(
       [
         {
@@ -95,6 +99,11 @@ export default function SettingsView({ onClose }: { onClose: () => void }) {
               onChange={(e) => setQuery(e.target.value)}
               onKeyDown={(e) => {
                 if (e.key === "Enter" && results?.[0]) open(results[0]);
+                // First Escape clears the search; the next one closes settings.
+                if (e.key === "Escape" && query) {
+                  e.stopPropagation();
+                  setQuery("");
+                }
               }}
               placeholder="Search settings"
               aria-label="Search settings"

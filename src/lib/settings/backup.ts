@@ -4,6 +4,8 @@ import {
   useSettingsStore,
 } from "@/stores/settings/settingsStore";
 import {
+  effectiveBinding,
+  findConflicts,
   sanitizeOverrides,
   useShortcutStore,
 } from "@/stores/shortcuts/shortcutStore";
@@ -84,7 +86,10 @@ export async function applyBackup(
   const { updateSetting } = useSettingsStore.getState();
   if (isObject(raw.settings)) {
     for (const [key, value] of Object.entries(raw.settings)) {
-      const valid = PORTABLE[key as keyof AppSettings];
+      // Own keys only: "toString" or "__proto__" must not reach a check or the store.
+      const valid = Object.hasOwn(PORTABLE, key)
+        ? PORTABLE[key as keyof AppSettings]
+        : undefined;
       if (valid?.(value)) {
         await updateSetting(key as keyof AppSettings, value as never);
         applied++;
@@ -93,21 +98,30 @@ export async function applyBackup(
   }
 
   if (raw.theme !== undefined) {
-    if (typeof raw.theme === "string" && raw.theme in themes) {
+    if (typeof raw.theme === "string" && Object.hasOwn(themes, raw.theme)) {
       await useThemeStore.getState().setTheme(raw.theme as Theme);
       applied++;
     } else skipped++;
   }
 
-  if (raw.shortcuts !== undefined) {
-    const given = isObject(raw.shortcuts) ? raw.shortcuts : {};
+  if (raw.shortcuts !== undefined && !isObject(raw.shortcuts)) skipped++;
+  else if (isObject(raw.shortcuts)) {
+    const given = raw.shortcuts;
     const valid = sanitizeOverrides(given);
+    const ids = Object.keys(valid) as (keyof typeof valid)[];
     const shortcuts = useShortcutStore.getState();
     await shortcuts.resetAll();
-    for (const [id, binding] of Object.entries(valid))
-      await shortcuts.setBinding(id as keyof typeof valid, binding as string);
-    applied += Object.keys(valid).length;
-    skipped += Object.keys(given).length - Object.keys(valid).length;
+    for (const id of ids) await shortcuts.setBinding(id, valid[id] as string);
+    // Checked once all are in, so a swap of two keys survives; a key that still
+    // clashes (e.g. a Linux override meeting a Mac default) goes back to default.
+    let clashes = 0;
+    for (const id of ids)
+      if (findConflicts(id, effectiveBinding(id)).length) {
+        await shortcuts.resetBinding(id);
+        clashes++;
+      }
+    applied += ids.length - clashes;
+    skipped += Object.keys(given).length - ids.length + clashes;
   }
   return { applied, skipped };
 }

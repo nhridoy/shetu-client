@@ -89,9 +89,10 @@ export default function Layout() {
   const presetModal = useModal();
   const settingsModal = useModal();
   useShortcut("app.settings", settingsModal.show);
-  // Settings sits over the page; a toolbar click that changes the page closes it.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: runs per route change
-  useEffect(() => settingsModal.hide(), [location.pathname]);
+  // Settings sits over the page; a toolbar click that changes the page or the
+  // active terminal tab closes it.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: runs per view change
+  useEffect(() => settingsModal.hide(), [location.pathname, activeView]);
   const [presetTargetTabId, setPresetTargetTabId] = useState<string | null>(
     null,
   );
@@ -380,6 +381,12 @@ export default function Layout() {
           <Outlet />
         </main>
 
+        {/* Before the toolbar's dialogs, so Save workspace/preset paint above it. */}
+        {settingsModal.open && (
+          <Modal fullScreen ariaLabel="Settings" onClose={settingsModal.hide}>
+            <SettingsView onClose={settingsModal.hide} />
+          </Modal>
+        )}
         {workspaceModal.open && (
           <WorkspaceForm
             title="Save Workspace"
@@ -404,12 +411,6 @@ export default function Layout() {
               setPresetTargetTabId(null);
             }}
           />
-        )}
-
-        {settingsModal.open && (
-          <Modal fullScreen ariaLabel="Settings" onClose={settingsModal.hide}>
-            <SettingsView onClose={settingsModal.hide} />
-          </Modal>
         )}
       </div>
       <UnsavedChangesDialog />
