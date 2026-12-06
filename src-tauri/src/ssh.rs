@@ -561,6 +561,9 @@ pub struct SshConfig {
     /// Set on a route's first hop only, from the saved host. Never deserialized from the frontend.
     #[serde(skip)]
     pub proxy: Option<crate::proxy::ResolvedProxy>,
+    /// The saved key's OpenSSH user certificate. Never deserialized from the frontend.
+    #[serde(skip)]
+    pub certificate: Option<String>,
 }
 
 #[derive(serde::Serialize)]
@@ -1695,6 +1698,7 @@ pub fn load_host_config_as(
             .and_then(|secret| crate::totp::parse(secret).ok()),
         // Set by resolve_saved_route_as on the route's first hop only.
         proxy: None,
+        certificate: None,
     };
     if let Some(key_id) = effective.key_id.as_deref() {
         let decrypt = |key_row: &crate::db::SyncRow| -> Result<serde_json::Value, String> {
@@ -1713,6 +1717,7 @@ pub fn load_host_config_as(
         if let Some(key_payload) = key_payload {
             config.private_key = key_payload["privateKey"].as_str().map(String::from);
             config.passphrase = key_payload["passphrase"].as_str().map(String::from);
+            config.certificate = key_payload["certificate"].as_str().map(String::from);
         }
     }
     Ok(config)

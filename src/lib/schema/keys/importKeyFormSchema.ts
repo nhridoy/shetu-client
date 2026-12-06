@@ -13,6 +13,7 @@ export const importKeyFormSchema = z.object({
     .max(65536, { error: "Private key must be at most 65536 characters" }),
   publicKey: z.string().optional(),
   passphrase: z.string().max(1024).optional(),
+  certificate: z.string().max(65536).optional(),
 });
 
 export type ImportKeyFormSchema = z.infer<typeof importKeyFormSchema>;
@@ -23,4 +24,5 @@ export const importKeyFormDefaultValues: ImportKeyFormSchema = {
   privateKey: "",
   publicKey: "",
   passphrase: "",
+  certificate: "",
 };

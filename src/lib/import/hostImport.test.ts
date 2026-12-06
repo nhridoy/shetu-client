@@ -66,6 +66,7 @@ function makeDeps(over: Partial<ImportDeps> = {}) {
     importKey,
     createHost,
     newId: () => `id${++n}`,
+    setKeyCertificate: vi.fn(async (): Promise<string | null> => null),
     createProxy: vi.fn(async (p: { name: string }) => ({
       id: `proxy-${p.name}`,
     })),
@@ -719,5 +720,162 @@ describe("proxy commands", () => {
       "cloudflared 2",
       "nc.exe",
     ]);
+  });
+});
+
+describe("certificates", () => {
+  const CERT = "ssh-ed25519-cert-v01@openssh.com AAAA me";
+  const withCert = (path: string, certificate: string, over = {}) =>
+    key({
+      path,
+      fileName: path,
+      fingerprint: `SHA256:${path}`,
+      certificate,
+      ...over,
+    });
+
+  it("certificate_is_attached_to_the_new_key", async () => {
+    const { deps, importKey } = makeDeps();
+    const rows = planSshImport(
+      preview([host("a", { key: withCert("/k/a", CERT) })]),
+      [],
+    );
+    await runSshImport(rows, {}, deps);
+    const keyId = (importKey.mock.calls[0][0] as { id: string }).id;
+    expect(deps.setKeyCertificate).toHaveBeenCalledWith(keyId, CERT);
+  });
+
+  it("existing_key_keeps_its_certificate", async () => {
+    const { deps } = makeDeps({
+      existingKeys: [{ id: "k7", fingerprint: "SHA256:/k/a" }],
+      // Rust checks for an existing certificate in the same write.
+      setKeyCertificate: vi.fn(
+        async () => "Key already has another certificate",
+      ),
+    });
+    const rows = planSshImport(
+      preview([host("a", { key: withCert("/k/a", CERT) })]),
+      [],
+    );
+    const summary = await runSshImport(rows, {}, deps);
+    expect(summary.problems).toContainEqual({
+      alias: "a",
+      message: "Key already has another certificate; kept it",
+    });
+  });
+
+  it("an existing key without one gets it", async () => {
+    const { deps } = makeDeps({
+      existingKeys: [{ id: "k7", fingerprint: "SHA256:/k/a" }],
+    });
+    const rows = planSshImport(
+      preview([host("a", { key: withCert("/k/a", CERT) })]),
+      [],
+    );
+    await runSshImport(rows, {}, deps);
+    expect(deps.setKeyCertificate).toHaveBeenCalledWith("k7", CERT);
+  });
+
+  it("second_certificate_for_a_key_is_noted", async () => {
+    const { deps } = makeDeps({
+      existingKeys: [{ id: "k7", fingerprint: "SHA256:/k/a" }],
+    });
+    const rows = planSshImport(
+      preview([
+        host("a", { key: withCert("/k/a", CERT) }),
+        host("b", {
+          key: withCert("/k/a", "ssh-ed25519-cert-v01@openssh.com CCCC b"),
+        }),
+      ]),
+      [],
+    );
+    const summary = await runSshImport(rows, {}, deps);
+    expect(deps.setKeyCertificate).toHaveBeenCalledTimes(1);
+    expect(summary.problems).toContainEqual({
+      alias: "b",
+      message: "Another certificate for this key was already imported",
+    });
+  });
+
+  it("a refused certificate doesn't block the next one for the key", async () => {
+    const { deps } = makeDeps({
+      existingKeys: [{ id: "k7", fingerprint: "SHA256:/k/a" }],
+      setKeyCertificate: vi
+        .fn()
+        .mockResolvedValueOnce("This certificate is for a different key")
+        .mockResolvedValueOnce(null),
+    });
+    const good = "ssh-ed25519-cert-v01@openssh.com CCCC b";
+    const rows = planSshImport(
+      preview([
+        host("a", { key: withCert("/k/a", CERT) }),
+        host("b", { key: withCert("/k/a", good) }),
+      ]),
+      [],
+    );
+    const summary = await runSshImport(rows, {}, deps);
+    expect(deps.setKeyCertificate).toHaveBeenLastCalledWith("k7", good);
+    expect(summary.problems).not.toContainEqual({
+      alias: "b",
+      message: "Another certificate for this key was already imported",
+    });
+  });
+
+  it("the key's own certificate is still a no-op after a refused one", async () => {
+    const stored = "ssh-ed25519-cert-v01@openssh.com SSSS stored";
+    const { deps } = makeDeps({
+      existingKeys: [{ id: "k7", fingerprint: "SHA256:/k/a" }],
+      setKeyCertificate: vi.fn(async (_id: string, cert: string) =>
+        cert === stored ? null : "Key already has another certificate",
+      ),
+    });
+    const rows = planSshImport(
+      preview([
+        host("a", { key: withCert("/k/a", CERT) }),
+        host("b", { key: withCert("/k/a", stored) }),
+      ]),
+      [],
+    );
+    const summary = await runSshImport(rows, {}, deps);
+    expect(summary.problems).toContainEqual({
+      alias: "a",
+      message: "Key already has another certificate; kept it",
+    });
+    expect(summary.problems.filter((p) => p.alias === "b")).toEqual([]);
+    expect(deps.setKeyCertificate).toHaveBeenLastCalledWith("k7", stored);
+  });
+
+  it("certificate_without_its_key_is_noted", async () => {
+    const { deps } = makeDeps();
+    const rows = planSshImport(
+      preview([
+        host("a", { key: withCert("/k/a", CERT, { status: "missing" }) }),
+      ]),
+      [],
+    );
+    const summary = await runSshImport(rows, {}, deps);
+    expect(summary.problems).toContainEqual({
+      alias: "a",
+      message: "Certificate not imported: its key isn't imported",
+    });
+  });
+
+  it("a refused certificate is noted and the host still imports", async () => {
+    const { deps, createHost } = makeDeps({
+      setKeyCertificate: vi.fn(
+        async () => "This certificate is for a different key",
+      ),
+    });
+    const rows = planSshImport(
+      preview([host("a", { key: withCert("/k/a", CERT) })]),
+      [],
+    );
+    const summary = await runSshImport(rows, {}, deps);
+    expect(createHost).toHaveBeenCalledTimes(1);
+    expect(summary.problems).toContainEqual({
+      alias: "a",
+      message:
+        "Certificate not imported: This certificate is for a different key",
+    });
   });
 });

@@ -1,3 +1,6 @@
+use crate::db::{self, LocalDb, SyncRow, Table};
+use crate::CryptoState;
+use russh::keys::ssh_key::certificate::{CertType, Certificate};
 use russh::keys::ssh_key::{
     getrandom::SysRng,
     private::{KeypairData, RsaKeypair},
@@ -6,6 +9,7 @@ use russh::keys::ssh_key::{
 };
 use russh::keys::{Algorithm, EcdsaCurve, HashAlg, PrivateKey};
 use serde::Serialize;
+use serde_json::{Map, Value};
 
 #[derive(Serialize)]
 pub struct KeyMetadata {
@@ -111,7 +115,9 @@ fn check_argon2_limits(text: &str) -> Result<(), String> {
     let (mut memory, mut passes) = (0u64, 0u64);
     // Unparsable values are left for ssh-key to reject.
     for (key, value) in text.lines().filter_map(|l| l.split_once(": ")) {
-        let Ok(v) = value.parse::<u64>() else { continue };
+        let Ok(v) = value.parse::<u64>() else {
+            continue;
+        };
         match key {
             "Argon2-Memory" => memory = memory.max(v),
             "Argon2-Passes" => passes = passes.max(v),
@@ -129,7 +135,10 @@ fn too_large() -> String {
     "Could not read PuTTY key: Argon2 parameters too large".into()
 }
 
-pub(crate) fn convert_ppk_inner(text: String, passphrase: Option<String>) -> Result<String, String> {
+pub(crate) fn convert_ppk_inner(
+    text: String,
+    passphrase: Option<String>,
+) -> Result<String, String> {
     use russh::keys::ssh_key::Error;
     check_argon2_limits(&text)?;
     let passphrase = passphrase.filter(|p| !p.is_empty());
@@ -150,6 +159,172 @@ pub(crate) fn convert_ppk_inner(text: String, passphrase: Option<String>) -> Res
         .map_err(|e| format!("Could not encode key: {e}"))
 }
 
+/// A user certificate parsed from its OpenSSH one-line form.
+pub(crate) fn parse_certificate(text: &str) -> Result<Certificate, String> {
+    let cert = Certificate::from_openssh(text.trim())
+        .map_err(|_| "Not an OpenSSH certificate".to_string())?;
+    if cert.cert_type() != CertType::User {
+        return Err("Host certificates can't be used to log in".into());
+    }
+    Ok(cert)
+}
+
+/// What the Keys page shows about a saved certificate. Times are Unix seconds.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CertificateView {
+    pub(crate) key_id: String,
+    pub(crate) principals: Vec<String>,
+    pub(crate) valid_after: u64,
+    pub(crate) valid_before: u64,
+    pub(crate) forever: bool,
+    pub(crate) ca_fingerprint: String,
+    pub(crate) expired: bool,
+    pub(crate) not_yet_valid: bool,
+    /// The certificate's OpenSSH text (public), for comparing with another copy.
+    pub(crate) text: String,
+}
+
+pub(crate) fn certificate_view(cert: &Certificate, now: u64) -> CertificateView {
+    // OpenSSH: valid while valid_after <= now < valid_before; u64::MAX means "forever".
+    let forever = cert.valid_before() == u64::MAX;
+    CertificateView {
+        key_id: cert.key_id().to_string(),
+        principals: cert.valid_principals().to_vec(),
+        valid_after: cert.valid_after(),
+        valid_before: cert.valid_before(),
+        forever,
+        ca_fingerprint: cert
+            .signature_key()
+            .fingerprint(HashAlg::Sha256)
+            .to_string(),
+        expired: !forever && now >= cert.valid_before(),
+        not_yet_valid: now < cert.valid_after(),
+        text: cert.to_openssh().unwrap_or_default(),
+    }
+}
+
+pub(crate) fn now_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+/// The live key row and its decrypted payload.
+pub(crate) fn key_payload(
+    db: &LocalDb,
+    crypto: &CryptoState,
+    id: &str,
+) -> Result<(SyncRow, Map<String, Value>), String> {
+    let row = db::get_sync_row(db, Table::Keys, id)?
+        .filter(|r| r.deleted_at.is_none())
+        .ok_or("key not found")?;
+    let session = crypto.session.lock().map_err(|e| e.to_string())?;
+    let plain =
+        crate::team_keys::decrypt_row_secret(db, &session, &row.data, "keys", &row.vault_id)?;
+    let payload = serde_json::from_str::<Value>(&plain)
+        .ok()
+        .and_then(|v| v.as_object().cloned())
+        .ok_or("key not found")?;
+    Ok((row, payload))
+}
+
+pub(crate) fn view_for_key(
+    db: &LocalDb,
+    crypto: &CryptoState,
+    id: &str,
+    now: u64,
+) -> Option<CertificateView> {
+    let (_, payload) = key_payload(db, crypto, id).ok()?;
+    let cert = parse_certificate(payload.get("certificate")?.as_str()?).ok()?;
+    Some(certificate_view(&cert, now))
+}
+
+/// Saves (or with `None`, removes) the key's certificate after checking it belongs to the key.
+/// `if_absent` (imports) keeps a different certificate the key already has, checked in this write.
+pub(crate) fn set_certificate(
+    db: &LocalDb,
+    crypto: &CryptoState,
+    id: &str,
+    certificate: Option<&str>,
+    if_absent: bool,
+    device_id: &str,
+) -> Result<(), String> {
+    let (mut row, mut payload) = key_payload(db, crypto, id)?;
+    match certificate {
+        None => {
+            payload.remove("certificate");
+        }
+        Some(text) => {
+            if let Some(existing) = payload
+                .get("certificate")
+                .and_then(Value::as_str)
+                .filter(|_| if_absent)
+            {
+                if existing.trim() == text.trim() {
+                    return Ok(());
+                }
+                return Err("Key already has another certificate".into());
+            }
+            let cert = parse_certificate(text)?;
+            let pem = payload
+                .get("privateKey")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            // An encrypted OpenSSH key still carries its public key in the clear;
+            // PEM/PKCS#8 keys (which login also accepts) need the saved passphrase.
+            let passphrase = payload.get("passphrase").and_then(Value::as_str);
+            let key = PrivateKey::from_openssh(pem)
+                .or_else(|_| russh::keys::decode_secret_key(pem, passphrase))
+                .map_err(|_| "key not readable".to_string())?;
+            if cert.public_key() != key.public_key().key_data() {
+                return Err("This certificate is for a different key".into());
+            }
+            payload.insert("certificate".into(), Value::String(text.trim().to_string()));
+        }
+    }
+    let session = crypto.session.lock().map_err(|e| e.to_string())?;
+    row.data = crate::team_keys::encrypt_row_secret(
+        db,
+        &session,
+        &Value::Object(payload).to_string(),
+        "keys",
+        &row.vault_id,
+    )?;
+    drop(session);
+    // A sync deletion or edit since the read wins over this save.
+    let expected = row.operation_id.clone();
+    db::local_mutate_if(db, Table::Keys, &row, device_id, &expected).map(|_| ())
+}
+
+#[tauri::command]
+pub fn key_certificate_view(
+    id: String,
+    db: tauri::State<'_, LocalDb>,
+    crypto: tauri::State<'_, CryptoState>,
+) -> Option<CertificateView> {
+    view_for_key(&db, &crypto, &id, now_secs())
+}
+
+#[tauri::command]
+pub fn key_certificate_set(
+    id: String,
+    certificate: Option<String>,
+    if_absent: Option<bool>,
+    device_id: String,
+    db: tauri::State<'_, LocalDb>,
+    crypto: tauri::State<'_, CryptoState>,
+) -> Result<(), String> {
+    set_certificate(
+        &db,
+        &crypto,
+        &id,
+        certificate.as_deref(),
+        if_absent.unwrap_or(false),
+        &device_id,
+    )
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::{
@@ -160,6 +335,230 @@ pub(crate) mod tests {
         ssh_key::private::{Ed25519Keypair, KeypairData},
         PrivateKey,
     };
+
+    use russh::keys::ssh_key::certificate::{Builder, CertType, Certificate};
+
+    /// A certificate for `key` signed by `ca`, valid between the two Unix times.
+    pub(crate) fn sign_cert(
+        key: &PrivateKey,
+        ca: &PrivateKey,
+        cert_type: CertType,
+        valid_after: u64,
+        valid_before: u64,
+    ) -> Certificate {
+        let mut b = Builder::new_with_random_nonce(
+            &mut rand10::rng(),
+            key.public_key().key_data().clone(),
+            valid_after,
+            valid_before,
+        )
+        .unwrap();
+        b.serial(1).unwrap();
+        b.key_id("me").unwrap();
+        b.cert_type(cert_type).unwrap();
+        b.valid_principal("deploy").unwrap();
+        b.sign(ca).unwrap()
+    }
+
+    pub(crate) fn random_key(alg: russh::keys::Algorithm) -> PrivateKey {
+        PrivateKey::random(&mut rand10::rng(), alg).unwrap()
+    }
+
+    const DEVICE: &str = "6f1c1b2e-6b7a-4c1e-9a65-1f2a3b4c5d6e";
+
+    /// A saved key row whose encrypted payload holds `key` (OpenSSH PEM).
+    fn key_row(
+        db: &crate::db::LocalDb,
+        crypto: &crate::CryptoState,
+        id: &str,
+        vault: &str,
+        key: &PrivateKey,
+    ) {
+        let pem = key
+            .to_openssh(russh::keys::ssh_key::LineEnding::LF)
+            .unwrap()
+            .to_string();
+        key_row_pem(db, crypto, id, vault, &pem);
+    }
+
+    /// A saved key row whose encrypted payload holds `pem` as-is.
+    fn key_row_pem(
+        db: &crate::db::LocalDb,
+        crypto: &crate::CryptoState,
+        id: &str,
+        vault: &str,
+        pem: &str,
+    ) {
+        let payload = serde_json::json!({ "privateKey": pem }).to_string();
+        let data = crate::crypto::encrypt_secret(&payload, "keys", &crypto.session.lock().unwrap())
+            .unwrap();
+        db.conn.lock().unwrap().execute(
+            "INSERT INTO keys (id, vault_id, name, data, created_at, updated_at) VALUES (?1, ?2, ?1, ?3, '2026-10-02T00:00:00Z', '2026-10-02T00:00:00Z')",
+            rusqlite::params![id, vault, data],
+        ).unwrap();
+    }
+
+    fn openssh(cert: &Certificate) -> String {
+        cert.to_openssh().unwrap()
+    }
+
+    #[test]
+    fn parse_rejects_junk_and_host_certificates() {
+        use russh::keys::Algorithm;
+        assert_eq!(
+            super::parse_certificate("not a cert").unwrap_err(),
+            "Not an OpenSSH certificate"
+        );
+        let ca = random_key(Algorithm::Ed25519);
+        let key = random_key(Algorithm::Ed25519);
+        let host = sign_cert(&key, &ca, CertType::Host, 0, u64::MAX);
+        assert_eq!(
+            super::parse_certificate(&openssh(&host)).unwrap_err(),
+            "Host certificates can't be used to log in"
+        );
+        let user = sign_cert(&key, &ca, CertType::User, 0, u64::MAX);
+        assert!(super::parse_certificate(&format!("  {}\n", openssh(&user))).is_ok());
+    }
+
+    #[test]
+    fn set_refuses_a_certificate_for_another_key() {
+        use russh::keys::Algorithm;
+        let (db, crypto, vault) = crate::ssh_route::tests::fixture();
+        let (ca, key, other) = (
+            random_key(Algorithm::Ed25519),
+            random_key(Algorithm::Ed25519),
+            random_key(Algorithm::Ed25519),
+        );
+        key_row(&db, &crypto, "k1", &vault, &key);
+        let cert = sign_cert(&other, &ca, CertType::User, 0, u64::MAX);
+        assert_eq!(
+            super::set_certificate(&db, &crypto, "k1", Some(&openssh(&cert)), false, DEVICE)
+                .unwrap_err(),
+            "This certificate is for a different key"
+        );
+    }
+
+    /// A throwaway P-256 key in the older SEC1 PEM format (`ssh-keygen -m PEM`).
+    const EC_PEM: &str = "-----BEGIN EC PRIVATE KEY-----
+MHcCAQEEINFF24z/LkB2b3EcxJ9BZ/1oVtF/YL7DCNSppI0mB4XcoAoGCCqGSM49
+AwEHoUQDQgAE6t2UtuheT/uKrdQw77MLqzsQUvhEptVO9PXCyqRiFXac3IiHz+q/
+2/iKptZnfozMqAsShyb5dnWFrDDVmdHf2g==
+-----END EC PRIVATE KEY-----
+";
+
+    #[test]
+    fn set_accepts_a_certificate_for_a_pem_key() {
+        let (db, crypto, vault) = crate::ssh_route::tests::fixture();
+        key_row_pem(&db, &crypto, "k1", &vault, EC_PEM);
+        let key = russh::keys::decode_secret_key(EC_PEM, None).unwrap();
+        let ca = random_key(russh::keys::Algorithm::Ed25519);
+        let cert = sign_cert(&key, &ca, CertType::User, 0, u64::MAX);
+        super::set_certificate(&db, &crypto, "k1", Some(&openssh(&cert)), false, DEVICE).unwrap();
+        assert!(super::view_for_key(&db, &crypto, "k1", 2_000).is_some());
+    }
+
+    #[test]
+    fn set_if_absent_keeps_another_certificate() {
+        use russh::keys::Algorithm;
+        let (db, crypto, vault) = crate::ssh_route::tests::fixture();
+        let (ca, other_ca, key) = (
+            random_key(Algorithm::Ed25519),
+            random_key(Algorithm::Ed25519),
+            random_key(Algorithm::Ed25519),
+        );
+        key_row(&db, &crypto, "k1", &vault, &key);
+        let first = openssh(&sign_cert(&key, &ca, CertType::User, 0, u64::MAX));
+        let second = openssh(&sign_cert(&key, &other_ca, CertType::User, 0, u64::MAX));
+        super::set_certificate(&db, &crypto, "k1", Some(&first), true, DEVICE).unwrap();
+        assert_eq!(
+            super::set_certificate(&db, &crypto, "k1", Some(&second), true, DEVICE).unwrap_err(),
+            "Key already has another certificate"
+        );
+        // The same certificate again is fine, and an explicit replace still works.
+        super::set_certificate(&db, &crypto, "k1", Some(&first), true, DEVICE).unwrap();
+        super::set_certificate(&db, &crypto, "k1", Some(&second), false, DEVICE).unwrap();
+        assert_eq!(
+            super::view_for_key(&db, &crypto, "k1", 2_000).unwrap().text,
+            second
+        );
+    }
+
+    #[test]
+    fn set_saves_view_reads_remove_clears() {
+        use russh::keys::Algorithm;
+        let (db, crypto, vault) = crate::ssh_route::tests::fixture();
+        let (ca, key) = (
+            random_key(Algorithm::Ed25519),
+            random_key(Algorithm::Ed25519),
+        );
+        key_row(&db, &crypto, "k1", &vault, &key);
+        let cert = sign_cert(&key, &ca, CertType::User, 1_000, 4_000_000_000);
+        super::set_certificate(&db, &crypto, "k1", Some(&openssh(&cert)), false, DEVICE).unwrap();
+        let view = super::view_for_key(&db, &crypto, "k1", 2_000).unwrap();
+        assert_eq!(
+            (
+                view.key_id.as_str(),
+                view.principals.clone(),
+                view.forever,
+                view.expired,
+                view.not_yet_valid
+            ),
+            ("me", vec!["deploy".to_string()], false, false, false)
+        );
+        assert_eq!(
+            view.ca_fingerprint,
+            ca.public_key()
+                .fingerprint(russh::keys::HashAlg::Sha256)
+                .to_string()
+        );
+        // The certificate's own text, for comparing with another copy (imports).
+        assert_eq!(view.text, openssh(&cert));
+        // The private key is still in the payload.
+        assert!(super::key_payload(&db, &crypto, "k1").unwrap().1["privateKey"].is_string());
+        super::set_certificate(&db, &crypto, "k1", None, false, DEVICE).unwrap();
+        assert!(super::view_for_key(&db, &crypto, "k1", 2_000).is_none());
+    }
+
+    #[test]
+    fn view_flags_expired_and_future() {
+        use russh::keys::Algorithm;
+        let (ca, key) = (
+            random_key(Algorithm::Ed25519),
+            random_key(Algorithm::Ed25519),
+        );
+        let cert = sign_cert(&key, &ca, CertType::User, 1_000, 2_000);
+        assert!(super::certificate_view(&cert, 2_000).expired);
+        assert!(super::certificate_view(&cert, 999).not_yet_valid);
+        let forever = sign_cert(&key, &ca, CertType::User, 0, u64::MAX);
+        let v = super::certificate_view(&forever, 5_000_000_000);
+        assert!(v.forever && !v.expired);
+    }
+
+    #[test]
+    fn rsa_certificate_names_follow_the_signature_hash() {
+        use russh::keys::{Algorithm, HashAlg};
+        let ca = random_key(Algorithm::Ed25519);
+        let rsa = random_key(Algorithm::Rsa { hash: None });
+        let cert = sign_cert(&rsa, &ca, CertType::User, 0, u64::MAX);
+        assert_eq!(
+            russh::certificate_type_name(&cert, Some(HashAlg::Sha512)),
+            "rsa-sha2-512-cert-v01@openssh.com"
+        );
+        assert_eq!(
+            russh::certificate_type_name(&cert, Some(HashAlg::Sha256)),
+            "rsa-sha2-256-cert-v01@openssh.com"
+        );
+        assert_eq!(
+            russh::certificate_type_name(&cert, None),
+            "ssh-rsa-cert-v01@openssh.com"
+        );
+        let ed = random_key(Algorithm::Ed25519);
+        let cert = sign_cert(&ed, &ca, CertType::User, 0, u64::MAX);
+        assert_eq!(
+            russh::certificate_type_name(&cert, Some(HashAlg::Sha512)),
+            "ssh-ed25519-cert-v01@openssh.com"
+        );
+    }
 
     #[test]
     fn derives_openssh_public_key_from_private_key() {
