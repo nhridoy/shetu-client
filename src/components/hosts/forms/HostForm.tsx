@@ -554,6 +554,7 @@ export default function HostForm({
                           // The old protocol's own port (22, 23) would dial the wrong service.
                           const oldDefault = DEFAULT_PORTS[field.value];
                           if (
+                            field.value !== p.value &&
                             oldDefault &&
                             String(getValues("port")) === String(oldDefault)
                           )

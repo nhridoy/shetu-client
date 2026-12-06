@@ -15,7 +15,7 @@ import { accessibleClickHandler } from "@/lib/common/accessibleClickHandler";
 import { osMeta } from "@/lib/constants/os";
 import { formatRelativeTime } from "@/lib/format/relativeTime";
 import { changeSerialPort } from "@/lib/terminal/serialPortAsk";
-import { useHostPingStore } from "@/stores/hosts/hostPingStore";
+import { pingOf, useHostPingStore } from "@/stores/hosts/hostPingStore";
 import { type Host, hostProtocol } from "@/stores/hosts/hostStore";
 
 const PROTOCOL_LABEL = { ssh: "SSH", telnet: "Telnet", serial: "Serial" };
@@ -39,7 +39,7 @@ export function DraggableHostCard({
     data: { type: "host", hostId: host.id },
   });
 
-  const pingState = useHostPingStore((s) => s.pings[host.id]);
+  const pingState = useHostPingStore((s) => pingOf(s.pings, host));
   const ping = useHostPingStore((s) => s.ping);
 
   const deleteDialog = useModal();

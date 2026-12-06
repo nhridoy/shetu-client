@@ -8,6 +8,7 @@ vi.mock("@tauri-apps/api/event", () => ({
   listen: vi.fn(async () => () => {}),
 }));
 
+import { useHostPingStore } from "@/stores/hosts/hostPingStore";
 import type { Host } from "@/stores/hosts/hostStore";
 import { DraggableHostCard } from "./DraggableHostCard";
 
@@ -44,6 +45,15 @@ describe("DraggableHostCard protocol", () => {
     expect(container.textContent).not.toContain("SSH");
     expect(container.querySelector('button[title="Ping host"]')).toBeNull();
     unmount();
+  });
+
+  it("a telnet card never shows an SSH ping result", () => {
+    // A ping that finished after the host was saved as Telnet.
+    useHostPingStore.setState({ pings: { h1: { status: "reachable" } } });
+    const { container, unmount } = render({ protocol: "telnet" });
+    expect(container.textContent).not.toContain("Reachable");
+    unmount();
+    useHostPingStore.setState({ pings: {} });
   });
 
   it("an SSH card keeps its label and ping button", () => {

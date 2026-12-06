@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import { useHostStore } from "./hostStore";
+import { type Host, hostProtocol, useHostStore } from "./hostStore";
 
 export type PingStatus =
   | "pinging"
@@ -13,6 +13,13 @@ export interface PingState {
   latencyMs?: number;
   os?: string;
 }
+
+/** A host's ping result to show; none for Telnet/Serial, where a late SSH result is stale. */
+export const pingOf = (
+  pings: Record<string, PingState>,
+  host: Pick<Host, "id" | "protocol">,
+): PingState | undefined =>
+  hostProtocol(host) === "ssh" ? pings[host.id] : undefined;
 
 interface HostPingState {
   pings: Record<string, PingState>;

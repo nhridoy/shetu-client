@@ -1581,6 +1581,17 @@ describe("HostForm Telnet", () => {
     expect(patch.port).toBeNull();
   });
 
+  it("clicking the protocol already chosen keeps the port", async () => {
+    const { updateHost } = await mountHost({ ...SSH_HOST, port: 22 });
+    click(protocolButton("SSH"));
+    await submit();
+    const patch = (updateHost.mock.calls[0] as unknown[])[1] as Record<
+      string,
+      unknown
+    >;
+    expect(patch.port).toBe(22);
+  });
+
   it("hidden SSH-only values don't block saving a telnet host", async () => {
     const { updateHost } = await mountHost(SSH_HOST);
     changeInput(input("keepaliveSecs") as HTMLInputElement, "3");

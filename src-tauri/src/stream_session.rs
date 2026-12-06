@@ -328,7 +328,7 @@ pub async fn connect_telnet(
     }
     .await;
     let (target, stream) = claimed(&state, &session_id, &tx, connected)?;
-    let out = emitter(app.clone(), session_id.clone());
+    let out = claimed_emitter(&app, &session_id, &tx);
     tauri::async_runtime::spawn(async move {
         run_telnet(stream, target, cols, rows, rx, out).await;
         app.state::<StreamSessions>()
@@ -373,13 +373,38 @@ pub async fn connect_serial(
         Err(e) => Err(e),
     };
     let port = claimed(&state, &session_id, &tx, opened)?;
-    let out = emitter(app.clone(), session_id.clone());
+    let out = claimed_emitter(&app, &session_id, &tx);
     std::thread::spawn(move || {
         crate::serial::run_serial(port, rx, out);
         app.state::<StreamSessions>()
             .remove_if_same(&session_id, &tx);
     });
     Ok(())
+}
+
+/// Drops a session's events once its pane is closed or taken by a newer session, so a
+/// replacement pane never sees the old one's output.
+fn while_claimed(
+    claim: impl Fn() -> bool + Send,
+    mut out: impl FnMut(StreamEvent) + Send,
+) -> impl FnMut(StreamEvent) + Send {
+    move |event| {
+        if claim() {
+            out(event)
+        }
+    }
+}
+
+fn claimed_emitter(
+    app: &tauri::AppHandle,
+    session_id: &str,
+    tx: &UnboundedSender<StreamCmd>,
+) -> impl FnMut(StreamEvent) + Send + 'static {
+    let (owner, id, tx) = (app.clone(), session_id.to_string(), tx.clone());
+    while_claimed(
+        move || owner.state::<StreamSessions>().still_claimed(&id, &tx),
+        emitter(app.clone(), session_id.to_string()),
+    )
 }
 
 /// A connect's result, unless its pane was closed meanwhile (the stream or port is then dropped).
@@ -762,6 +787,39 @@ mod tests {
         tokio::time::timeout(Duration::from_secs(3), task)
             .await
             .expect("session stuck writing")
+            .unwrap();
+    }
+
+    #[test]
+    fn a_closed_or_taken_pane_gets_no_more_events() {
+        let s = Arc::new(StreamSessions::default());
+        let (tx, _rx) = s.claim("p").unwrap();
+        let got: Events = Arc::default();
+        let sink = got.clone();
+        let claim = {
+            let s = s.clone();
+            move || s.still_claimed("p", &tx)
+        };
+        let mut out = while_claimed(claim, move |e| sink.lock().unwrap().push(e));
+        out(StreamEvent::Connected);
+        s.close("p").unwrap();
+        out(StreamEvent::Output("stale".into()));
+        assert_eq!(*got.lock().unwrap(), vec![StreamEvent::Connected]);
+    }
+
+    #[tokio::test]
+    async fn close_behind_a_backlog_of_input_still_ends_the_session() {
+        let (client, _server) = tokio::io::duplex(64);
+        let (tx, rx) = unbounded_channel();
+        // Queued input is only buffered, so Close behind it is reached at once.
+        for _ in 0..1000 {
+            tx.send(StreamCmd::Input(vec![b'x'; 1024])).unwrap();
+        }
+        tx.send(StreamCmd::Close).unwrap();
+        let task = tokio::spawn(run_telnet(client, target(None, None), 80, 24, rx, |_| {}));
+        tokio::time::timeout(Duration::from_secs(3), task)
+            .await
+            .expect("Close stuck behind input")
             .unwrap();
     }
 }
