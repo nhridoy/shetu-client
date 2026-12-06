@@ -60,6 +60,7 @@ pub(crate) fn parse_csv(text: &str, origin: &str) -> Result<ImportPreview, Strin
         };
         out.hosts.push(ImportedHost {
             protocol: telnet.then(|| "telnet".into()),
+            serial: None,
             id: format!("row{}", n + 1),
             name: label,
             hostname: hostname.to_string(),

@@ -53,6 +53,26 @@ pub(crate) fn parse(text: &str, origin: &str) -> Result<ImportPreview, String> {
         let name = text_of(&profile["name"]).unwrap_or_default();
         let kind = text_of(&profile["type"]).unwrap_or_default();
         let telnet = kind == "telnet";
+        if kind == "serial" {
+            let options = &profile["options"];
+            let Some(line) = text_of(&options["port"]) else {
+                out.skipped.push(Skipped { name, reason: "No serial line".into() });
+                continue;
+            };
+            let num = |k: &str| options[k].as_i64().and_then(|v| u32::try_from(v).ok());
+            let flow = if options["rtscts"].as_bool() == Some(true) {
+                "hardware"
+            } else if options["xon"].as_bool() == Some(true) {
+                "software"
+            } else {
+                "none"
+            };
+            let parity = text_of(&options["parity"]);
+            let serial = super::ImportSerial::new(&line, num("baudrate"), num("databits"), parity.as_deref(), num("stopbits"), Some(flow));
+            let group = text_of(&profile["group"]).map(|g| groups.iter().find(|(id, _)| *id == g).map_or(g.clone(), |(_, n)| n.clone()));
+            out.hosts.push(serial.host(text_of(&profile["id"]).unwrap_or_else(|| name.clone()), name, group.into_iter().collect()));
+            continue;
+        }
         if kind != "ssh" && !telnet {
             if !BUILT_IN.contains(&kind.as_str()) {
                 out.skipped.push(Skipped { name, reason: format!("{kind} profile") });
@@ -71,6 +91,7 @@ pub(crate) fn parse(text: &str, origin: &str) -> Result<ImportPreview, String> {
         });
         out.hosts.push(ImportedHost {
             protocol: telnet.then(|| "telnet".into()),
+            serial: None,
             id: text_of(&profile["id"]).unwrap_or_else(|| name.clone()),
             name,
             hostname,
@@ -129,7 +150,7 @@ profiles:
       jumpHost: ssh:custom:gone:9999
   - type: serial
     name: console
-    options: {port: /dev/ttyUSB0}
+    options: {port: /dev/ttyUSB0, baudrate: 115200, databits: 7, stopbits: 2, parity: even, rtscts: true}
   - type: local
     name: zsh
 groups:
@@ -172,9 +193,8 @@ groups:
     #[test]
     fn non_ssh_skipped() {
         let p = parse(CONFIG, "f").unwrap();
-        assert!(p.skipped.contains(&Skipped { name: "console".into(), reason: "serial profile".into() }));
         assert!(p.skipped.iter().all(|s| s.name != "zsh"));
-        assert_eq!(p.hosts.len(), 4);
+        assert_eq!(p.hosts.len(), 5); // includes the serial console
     }
 
     #[test]
@@ -200,5 +220,17 @@ groups:
         assert_eq!(switch.protocol.as_deref(), Some("telnet"));
         assert_eq!((switch.hostname.as_str(), switch.port), ("10.9.9.9", 2323));
         assert_eq!(host(&p, "bare").port, 23);
+    }
+
+    #[test]
+    fn tabby_imports_serial_profiles() {
+        let p = parse(CONFIG, "f").unwrap();
+        let console = host(&p, "console");
+        assert_eq!(console.protocol.as_deref(), Some("serial"));
+        assert_eq!(console.hostname, "/dev/ttyUSB0");
+        assert_eq!(
+            console.serial,
+            Some(super::super::ImportSerial { line: "/dev/ttyUSB0".into(), speed: 115200, data_bits: 7, parity: "even".into(), stop_bits: 2, flow: "hardware".into() })
+        );
     }
 }

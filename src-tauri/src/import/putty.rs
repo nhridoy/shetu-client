@@ -17,6 +17,28 @@ fn session(encoded: &str, values: &HashMap<String, String>, out: &mut ImportPrev
     let get = |k: &str| values.get(k).map(|v| v.trim()).filter(|v| !v.is_empty());
     let protocol = get("Protocol").unwrap_or("ssh").to_ascii_lowercase();
     let telnet = protocol == "telnet";
+    if protocol == "serial" {
+        let Some(line) = get("SerialLine") else {
+            out.skipped.push(Skipped { name, reason: "No serial line".into() });
+            return;
+        };
+        let num = |k: &str| get(k).and_then(|v| v.parse::<u32>().ok());
+        let serial = super::ImportSerial::new(
+            line,
+            num("SerialSpeed"),
+            num("SerialDataBits"),
+            num("SerialParity").and_then(|p| super::PARITY_BY_INDEX.get(p as usize).copied()),
+            // Half-bits: 2 is one stop bit, 4 is two (3, one and a half, reads as one).
+            num("SerialStopHalfbits").map(|h| if h == 4 { 2 } else { 1 }),
+            num("SerialFlowControl").map(|f| match f {
+                1 => "software",
+                2 | 3 => "hardware",
+                _ => "none",
+            }),
+        );
+        out.hosts.push(serial.host(name.clone(), name, Vec::new()));
+        return;
+    }
     if protocol != "ssh" && !telnet {
         out.skipped.push(Skipped { name, reason: format!("{protocol} session") });
         return;
@@ -31,6 +53,7 @@ fn session(encoded: &str, values: &HashMap<String, String>, out: &mut ImportPrev
     };
     out.hosts.push(ImportedHost {
         protocol: telnet.then(|| "telnet".into()),
+        serial: None,
         id: name.clone(),
         name,
         hostname,
@@ -178,6 +201,15 @@ mod tests {
 [HKEY_CURRENT_USER\Software\SimonTatham\PuTTY\Sessions\console]
 "HostName"=""
 "Protocol"="serial"
+"SerialLine"="COM3"
+"SerialSpeed"=dword:0001c200
+"SerialDataBits"=dword:00000008
+"SerialStopHalfbits"=dword:00000002
+"SerialParity"=dword:00000000
+"SerialFlowControl"=dword:00000002
+
+[HKEY_CURRENT_USER\Software\SimonTatham\PuTTY\Sessions\noline]
+"Protocol"="serial"
 
 [HKEY_CURRENT_USER\Software\SimonTatham\PuTTY\Sessions\caf%C3%A9]
 "HostName"="cafe.local"
@@ -215,7 +247,7 @@ mod tests {
         assert!(p.hosts.iter().all(|h| h.name != "Default Settings"));
         assert!(p.skipped.iter().all(|s| s.name != "Default Settings"));
         let reason = |n: &str| p.skipped.iter().find(|s| s.name == n).map(|s| s.reason.clone());
-        assert_eq!(reason("console").as_deref(), Some("serial session"));
+        assert_eq!(reason("noline").as_deref(), Some("No serial line"));
     }
 
     #[test]
@@ -280,7 +312,19 @@ mod tests {
         assert_eq!((router.hostname.as_str(), router.port), ("192.168.1.1", 2323));
         assert_eq!(router.user.as_deref(), Some("admin"));
         assert!(router.key.is_none());
-        assert!(p.skipped.contains(&Skipped { name: "console".into(), reason: "serial session".into() }));
         assert_eq!(host(&p, "My Server").protocol, None);
+    }
+
+    #[test]
+    fn putty_imports_serial_sessions() {
+        let p = parse_reg(REG, "f");
+        let console = host(&p, "console");
+        assert_eq!(console.protocol.as_deref(), Some("serial"));
+        assert_eq!(console.hostname, "COM3");
+        assert_eq!(
+            console.serial,
+            Some(super::super::ImportSerial { line: "COM3".into(), speed: 115200, data_bits: 8, parity: "none".into(), stop_bits: 1, flow: "hardware".into() })
+        );
+        assert!(console.key.is_none());
     }
 }

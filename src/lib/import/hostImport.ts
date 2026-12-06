@@ -1,4 +1,4 @@
-import type { Host } from "@/stores/hosts/hostStore";
+import type { Host, SerialSettings } from "@/stores/hosts/hostStore";
 
 /** A key file a session points at (Rust `ImportKey`). */
 export type ImportKey = {
@@ -25,9 +25,17 @@ export type ImportedHost = {
   proxyCommand?: string | null;
   folder: string[];
   tags: string[];
-  /** `"telnet"` for a Telnet session; absent/null is SSH. */
+  /** `"telnet"` or `"serial"`; absent/null is SSH. */
   protocol?: "telnet" | "serial" | null;
+  /** A serial session's line settings; `hostname` holds the line too. */
+  serial?: ImportSerial | null;
 };
+
+/** Rust fills in 9600 8N1 for anything missing or out of range. */
+export type ImportSerial = {
+  line: string;
+  speed: number;
+} & Pick<SerialSettings, "dataBits" | "parity" | "stopBits" | "flow">;
 
 export type ImportPreview = {
   source: string;
@@ -54,6 +62,7 @@ export type ImportRow = {
   tags: string[];
   existing: boolean;
   protocol?: "telnet" | "serial" | null;
+  serial?: ImportSerial | null;
 };
 
 type GroupRef = { id: string; name: string; parentId?: string | null };
@@ -207,6 +216,7 @@ export function planImport(
       folder: h.folder,
       tags: h.tags,
       protocol: h.protocol,
+      serial: h.serial,
       // A folder group that doesn't exist yet can't hold a duplicate.
       existing:
         target !== undefined &&
@@ -458,11 +468,21 @@ export async function runImport(
         id: ids.get(r.id),
         name: r.alias,
         address: r.hostname,
-        port: r.port,
+        port: r.serial ? null : r.port,
         // ssh_config keeps its old default; other apps leave it to the connect prompt.
         // "" (not missing, which the store turns into root) means "ask when connecting".
         username: r.user ?? (deps.source === "ssh_config" ? "root" : ""),
         protocol: r.protocol ?? "ssh",
+        ...(r.serial && {
+          serial: {
+            path: r.serial.line,
+            baud: r.serial.speed,
+            dataBits: r.serial.dataBits,
+            parity: r.serial.parity,
+            stopBits: r.serial.stopBits,
+            flow: r.serial.flow,
+          },
+        }),
         // A Telnet login is typed at the prompt; nothing is saved for it on import.
         authType: r.protocol ? "none" : keyId ? "key" : "password",
         keyId,

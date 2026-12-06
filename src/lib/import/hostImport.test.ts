@@ -915,3 +915,47 @@ describe("telnet sessions", () => {
     expect(createHost.mock.calls[0][0].protocol).toBe("ssh");
   });
 });
+
+describe("serial sessions", () => {
+  it("serial import creates a serial host", async () => {
+    const rows = planImport(
+      preview(
+        [
+          host("console", {
+            hostname: "COM3",
+            port: 0,
+            user: null,
+            protocol: "serial",
+            serial: {
+              line: "COM3",
+              speed: 115200,
+              dataBits: 8,
+              parity: "none",
+              stopBits: 1,
+              flow: "hardware",
+            },
+          }),
+        ],
+        "putty",
+      ),
+      { rootGroupId: null, groups: [], hosts: [] },
+    );
+    const { deps, createHost } = makeDeps({ groupId: null });
+    await runImport(rows, {}, { ...deps, source: "putty" });
+    expect(createHost.mock.calls[0][0]).toMatchObject({
+      name: "console",
+      address: "COM3",
+      port: null,
+      protocol: "serial",
+      authType: "none",
+      serial: {
+        path: "COM3",
+        baud: 115200,
+        dataBits: 8,
+        parity: "none",
+        stopBits: 1,
+        flow: "hardware",
+      },
+    });
+  });
+});

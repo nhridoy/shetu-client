@@ -44,8 +44,56 @@ pub struct ImportedHost {
     /// Folder path from the root, e.g. ["Prod", "Web"].
     pub folder: Vec<String>,
     pub tags: Vec<String>,
-    /// `"telnet"` for a Telnet session; `None` is SSH.
+    /// `"telnet"` or `"serial"`; `None` is SSH.
     pub protocol: Option<String>,
+    /// A serial session's line settings (`hostname` holds the line too).
+    pub serial: Option<ImportSerial>,
+}
+
+#[derive(Serialize, Debug, Clone, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportSerial {
+    pub line: String,
+    pub speed: u32,
+    pub data_bits: u8,
+    pub parity: String,
+    pub stop_bits: u8,
+    pub flow: String,
+}
+
+/// Parity names by the index PuTTY, SecureCRT and MobaXterm store.
+pub(crate) const PARITY_BY_INDEX: [&str; 5] = ["none", "odd", "even", "mark", "space"];
+
+impl ImportSerial {
+    /// Missing or out-of-range values fall back to 9600 8N1 without flow control.
+    pub(crate) fn new(line: &str, speed: Option<u32>, data_bits: Option<u32>, parity: Option<&str>, stop_bits: Option<u32>, flow: Option<&str>) -> Self {
+        ImportSerial {
+            line: line.to_string(),
+            speed: speed.filter(|s| *s > 0).unwrap_or(9600),
+            data_bits: data_bits.filter(|b| (5..=8).contains(b)).map_or(8, |b| b as u8),
+            parity: parity.filter(|p| PARITY_BY_INDEX.contains(p)).unwrap_or("none").to_string(),
+            stop_bits: if stop_bits == Some(2) { 2 } else { 1 },
+            flow: flow.filter(|f| ["none", "software", "hardware"].contains(f)).unwrap_or("none").to_string(),
+        }
+    }
+
+    /// The session as a host whose address is its line.
+    pub(crate) fn host(self, id: String, name: String, folder: Vec<String>) -> ImportedHost {
+        ImportedHost {
+            id,
+            name,
+            hostname: self.line.clone(),
+            port: 0,
+            user: None,
+            key: None,
+            jump: None,
+            proxy_command: None,
+            folder,
+            tags: Vec::new(),
+            protocol: Some("serial".into()),
+            serial: Some(self),
+        }
+    }
 }
 
 #[derive(Serialize, Debug, Clone, PartialEq)]
@@ -480,6 +528,7 @@ mod tests {
     fn duplicate_row_ids_are_made_unique() {
         let host = |id: &str| ImportedHost {
             protocol: None,
+            serial: None,
             id: id.into(),
             name: "n".into(),
             hostname: "h".into(),
