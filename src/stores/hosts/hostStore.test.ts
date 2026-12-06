@@ -1247,6 +1247,7 @@ describe("telnet hosts", () => {
       passphrase: "pp",
       identityId: "i1",
       jumpChain: ["j1"],
+      jumpHostId: "j0",
       proxy: { id: "p1" },
       keepaliveSecs: 30,
       forwardAgent: true,
@@ -1263,6 +1264,7 @@ describe("telnet hosts", () => {
       "passphrase",
       "identityId",
       "jumpChain",
+      "jumpHostId",
       "proxy",
       "keepaliveSecs",
       "forwardAgent",
@@ -1291,6 +1293,8 @@ describe("telnet hosts", () => {
     );
     expect(savedPlain().protocol).toBe("telnet");
     expect(savedPlain()).not.toHaveProperty("jumpChain");
+    // No username means nothing to auto-fill, not "root".
+    expect(savedPlain().username).toBe("");
   });
 
   it("no OS probe after saving a telnet host", async () => {
@@ -1302,6 +1306,18 @@ describe("telnet hosts", () => {
     expect(invoke).not.toHaveBeenCalledWith(
       "ping_host_saved",
       expect.anything(),
+    );
+  });
+
+  it("saving a host as telnet drops its old SSH ping result", async () => {
+    const { useHostPingStore } = await import("./hostPingStore");
+    useHostPingStore.setState({ pings: { h1: { status: "reachable" } } });
+    mockGet.mockResolvedValue(row as never);
+    mockUpsert.mockResolvedValue(row as never);
+    mockDecrypt.mockResolvedValue({ address: "1.2.3.4" });
+    await useHostStore.getState().updateHost("h1", { protocol: "telnet" });
+    await vi.waitFor(() =>
+      expect(useHostPingStore.getState().pings.h1).toBeUndefined(),
     );
   });
 

@@ -305,6 +305,8 @@ export default function HostForm({
     };
   }, [groupId, currentVaultId, isNew, resetField]);
 
+  // The group list holds names only; a group's jump chain is in its encrypted payload.
+  const [routingGroups, setRoutingGroups] = useState<string[]>([]);
   const hostNames = new Map(hosts.map((h) => [h.id, h.name]));
   // Switching an SSH host away breaks what routes through it or forwards over it.
   const editedId = host?.id;
@@ -315,11 +317,26 @@ export default function HostForm({
           ...hosts
             .filter((h) => h.id !== editedId && h.jumpChain?.includes(editedId))
             .map((h) => h.name),
-          ...groups
-            .filter((g) => g.jumpChain?.includes(editedId))
-            .map((g) => `group "${g.name}"`),
+          ...routingGroups.map((name) => `group "${name}"`),
         ]
       : [];
+  useEffect(() => {
+    const id = editedId;
+    if (!leavingSsh || !id) return;
+    let stale = false;
+    const { getDecryptedGroup } = useHostStore.getState();
+    Promise.all(
+      groups.map((g) => getDecryptedGroup(g.id).catch(() => null)),
+    ).then((full) => {
+      if (!stale)
+        setRoutingGroups(
+          full.flatMap((g) => (g?.jumpChain?.includes(id) ? [g.name] : [])),
+        );
+    });
+    return () => {
+      stale = true;
+    };
+  }, [leavingSsh, editedId, groups]);
   const [forwardCount, setForwardCount] = useState(0);
   useEffect(() => {
     if (!leavingSsh || !editedId) return;
@@ -460,7 +477,7 @@ export default function HostForm({
       if (
         isSerial &&
         data.serialPath !== host.serial?.path &&
-        serialPortChoice(host.id)
+        (await serialPortChoice(host.id))
       )
         await rememberSerialPort(host.id, data.serialPath);
     } else {
@@ -528,8 +545,12 @@ export default function HostForm({
                         aria-pressed={field.value === p.value}
                         onClick={() => {
                           // An SSH password is never sent over Telnet unless typed again.
-                          if (field.value === "ssh" && p.value !== "ssh")
+                          if (field.value === "ssh" && p.value !== "ssh") {
                             setValue("password", "", { shouldDirty: true });
+                            // Hidden and never saved for Telnet/Serial; a bad value mustn't block saving.
+                            setValue("keepaliveSecs", "");
+                            setValue("env", []);
+                          }
                           // The old protocol's own port (22, 23) would dial the wrong service.
                           const oldDefault = DEFAULT_PORTS[field.value];
                           if (

@@ -167,7 +167,13 @@ pub(crate) fn run_serial(
     loop {
         loop {
             match cmds.try_recv() {
-                Ok(StreamCmd::Input(bytes)) => outbox.extend_from_slice(&bytes),
+                Ok(StreamCmd::Input(bytes)) => {
+                    if outbox.len() + bytes.len() > OUTBOX_MAX {
+                        out(StreamEvent::Output(DROPPED.into()));
+                    } else {
+                        outbox.extend_from_slice(&bytes);
+                    }
+                }
                 Ok(StreamCmd::Break) => {
                     // A break the device can't send isn't worth ending the session over.
                     if port.set_break().is_ok() {
@@ -202,6 +208,10 @@ pub(crate) fn run_serial(
         }
     }
 }
+
+/// Typed bytes held while flow control stops the line; more is dropped, and said.
+const OUTBOX_MAX: usize = 1 << 20;
+const DROPPED: &str = "\r\n[Serial line busy: input dropped]\r\n";
 
 /// Small enough that the kernel takes it whole once the port reports room.
 const WRITE_CHUNK: usize = 256;
@@ -350,6 +360,22 @@ mod tests {
             done.recv_timeout(Duration::from_secs(3)).is_ok(),
             "session stuck writing"
         );
+        drop(theirs);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn input_beyond_the_stalled_line_buffer_is_dropped_and_said() {
+        let (theirs, tx, events, worker) = start();
+        wait_for(&events, |e| e.first() == Some(&StreamEvent::Connected));
+        tx.send(StreamCmd::Input(vec![b'x'; 1 << 20])).unwrap();
+        tx.send(StreamCmd::Input(vec![b'y'; 1 << 20])).unwrap();
+        wait_for(&events, |e| {
+            e.iter()
+                .any(|ev| matches!(ev, StreamEvent::Output(t) if t.contains("input dropped")))
+        });
+        tx.send(StreamCmd::Close).unwrap();
+        worker.join().unwrap();
         drop(theirs);
     }
 }

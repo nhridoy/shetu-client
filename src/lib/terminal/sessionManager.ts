@@ -147,7 +147,7 @@ async function serialPath(
   automatic: boolean,
 ): Promise<string | null> {
   const { invoke } = await import("@tauri-apps/api/core");
-  const chosen = serialPortChoice(params.hostId);
+  const chosen = await serialPortChoice(params.hostId);
   if (automatic) return chosen ?? null;
   const store = useHostStore.getState();
   const host =
@@ -214,13 +214,20 @@ async function connectViaTauri(session: Session) {
       // Any saved host goes through Rust's saved route (its proxy too), even when this vault's
       // host list doesn't hold it; only direct connections open a plain socket.
       if (kind === "serial") {
+        const path = await serialPath(
+          params,
+          !manual && (retry || !!params.automatic),
+        );
+        // Closed while the port picker was open: nothing would ever close this session.
+        if (destroyed || session.closed) {
+          await finishHistoryAttempt(attemptId, "ended", "pane closed");
+          session.historyAttemptId = null;
+          return;
+        }
         await invoke("connect_serial", {
           sessionId: params.paneId,
           hostId: params.hostId,
-          path: await serialPath(
-            params,
-            !manual && (retry || !!params.automatic),
-          ),
+          path,
         });
         opened();
       } else if (kind === "telnet") {
@@ -280,15 +287,25 @@ async function connectViaTauri(session: Session) {
     session.reconnect = async () => {
       clearReconnect();
       destroyed = false;
+      triesSinceConnected = 0;
       await doConnect(false, true);
     };
 
   const MAX_RECONNECT_ATTEMPTS = 2;
   const RECONNECT_COUNTDOWN = 5;
 
+  // Retries since the session last reached connected: a Telnet socket can open and then
+  // close before login, which must still use up the attempts.
+  let triesSinceConnected = 0;
+
   const startReconnect = () => {
     if (destroyed) return;
-    let attempt = 1;
+    let attempt = triesSinceConnected + 1;
+    if (attempt > MAX_RECONNECT_ATTEMPTS) {
+      update(params.tabId, params.paneId, "failed");
+      updateReconnect(params.tabId, params.paneId, null);
+      return;
+    }
     let countdownTimer: ReturnType<typeof setInterval> | null = null;
 
     const cleanup = () => {
@@ -303,6 +320,7 @@ async function connectViaTauri(session: Session) {
     const doRetry = async () => {
       cleanup();
       if (destroyed) return;
+      triesSinceConnected = attempt;
 
       try {
         await doConnect(true);
@@ -366,6 +384,7 @@ async function connectViaTauri(session: Session) {
       switch (type) {
         case "connected": {
           void markHistoryConnected(session.historyAttemptId);
+          triesSinceConnected = 0;
           clearReconnect();
           updateReconnect(params.tabId, params.paneId, null);
           update(params.tabId, params.paneId, "connected");

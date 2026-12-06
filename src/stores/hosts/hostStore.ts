@@ -94,6 +94,7 @@ const SSH_ONLY_KEYS = [
   "passphrase",
   "identityId",
   "jumpChain",
+  "jumpHostId",
   "proxy",
   "keepaliveSecs",
   "forwardAgent",
@@ -549,7 +550,9 @@ export const useHostStore = create<HostState>((set, get) => ({
               ...(host.serial ? { serial: host.serial } : {}),
               address: host.address,
               port: host.port ?? null,
-              username: host.username ?? "root",
+              // A Telnet login with no username auto-fills nothing.
+              username:
+                host.username ?? (hostProtocol(host) === "ssh" ? "root" : ""),
               password: host.password,
               identityId: host.identityId ?? null,
               jumpChain: host.jumpChain ?? null,
@@ -689,6 +692,11 @@ export const useHostStore = create<HostState>((set, get) => ({
           isLoading: false,
         });
         if (ssh) void probeHostOs(id);
+        // Telnet/Serial hosts aren't pinged; an old SSH result would read as current.
+        else
+          void import("@/stores/hosts/hostPingStore").then(
+            ({ useHostPingStore }) => useHostPingStore.getState().clear(id),
+          );
         return true;
       } catch (err) {
         set({ isLoading: false, error: errorMessage(err) });

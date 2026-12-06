@@ -130,6 +130,16 @@ fn hosts(db: &LocalDb, crypto: &CryptoState, vault_id: &str, group_id: Option<&s
         if let Some(i) = hops.iter().position(|id| !names.contains_key(id.as_str())) {
             return Err(format!("{host}: Jump {} of {}: the jump host is unavailable", i + 1, hops.len()));
         }
+        // A Telnet/Serial hop gets no Host block, so its ProxyJump would point nowhere.
+        for (i, id) in hops.iter().enumerate() {
+            let Some(hop) = rows.iter().find(|r| r.id == *id) else { continue };
+            let kind = match host_inherit::protocol(&decrypt(hop)?) {
+                "ssh" => continue,
+                "telnet" => "Telnet",
+                _ => "Serial",
+            };
+            return Err(format!("{host}: Jump {} of {}: \"{}\" is a {kind} host", i + 1, hops.len(), names[id.as_str()]));
+        }
         Ok(hops)
     };
     let mut out = Vec::new();
@@ -549,5 +559,13 @@ mod tests {
         host_in(&db, &crypto, "odd", &vault, "password", None, None, json!({"address": "10.1.1.1", "protocol": "=1+1"}));
         let out = export(&db, &crypto, &vault, None, "csv").unwrap();
         assert!(out.contains(",'=1+1\n"), "{out}");
+    }
+
+    #[test]
+    fn ssh_config_export_refuses_a_chain_through_a_telnet_host() {
+        let (db, crypto, vault) = with_telnet();
+        host_in(&db, &crypto, "inner", &vault, "password", None, None, json!({"address": "i.example.com", "username": "me", "jumpChain": ["switch"]}));
+        let err = export(&db, &crypto, &vault, None, "ssh_config").unwrap_err();
+        assert_eq!(err, "inner: Jump 1 of 1: \"switch\" is a Telnet host");
     }
 }

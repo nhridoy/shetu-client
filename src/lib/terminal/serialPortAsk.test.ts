@@ -26,8 +26,23 @@ describe("serial port choice", () => {
     expect(useSettingsStore.getState().settings.serialPortChoices).toEqual({
       h1: "/dev/ttyACM0",
     });
-    expect(serialPortChoice("h1")).toBe("/dev/ttyACM0");
-    expect(serialPortChoice("h2")).toBeUndefined();
+    expect(await serialPortChoice("h1")).toBe("/dev/ttyACM0");
+    expect(await serialPortChoice("h2")).toBeUndefined();
+  });
+
+  it("waits for this device's settings before reading its port", async () => {
+    let done = () => {};
+    const real = useSettingsStore.getState().whenLoaded;
+    useSettingsStore.setState({
+      whenLoaded: () => new Promise<void>((r) => (done = r)),
+    });
+    const pending = serialPortChoice("h9");
+    useSettingsStore.setState((s) => ({
+      settings: { ...s.settings, serialPortChoices: { h9: "/dev/ttyS9" } },
+    }));
+    done();
+    expect(await pending).toBe("/dev/ttyS9");
+    useSettingsStore.setState({ whenLoaded: real });
   });
 
   it("asks once and resolves with the answer", async () => {

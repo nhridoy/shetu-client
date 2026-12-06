@@ -119,6 +119,23 @@ describe("telnet tabs", () => {
     );
   });
 
+  it("closes before login count against the retry limit", async () => {
+    await openTelnet();
+    vi.useFakeTimers();
+    try {
+      const dials = () =>
+        m.invoke.mock.calls.filter((c) => c[0] === "connect_telnet").length;
+      // The socket opens each time, but the server hangs up before login finishes.
+      for (let i = 0; i < 4; i++) {
+        emit("disconnected");
+        await vi.advanceTimersByTimeAsync(6000);
+      }
+      expect(dials()).toBe(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("Reconnect on a failed telnet pane connects over Telnet again", async () => {
     const session = await openTelnet();
     expect(session.reconnect).toBeTypeOf("function");

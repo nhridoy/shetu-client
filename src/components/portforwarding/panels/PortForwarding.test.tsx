@@ -29,4 +29,39 @@ describe("PortForwarding", () => {
     expect(container.textContent).toContain("Port forwards need an SSH host");
     act(() => root.unmount());
   });
+
+  it("a forward still running after the host became telnet can be stopped", async () => {
+    useHostStore.setState({
+      hosts: [{ id: "h1", name: "router", protocol: "telnet" }],
+    } as never);
+    usePortForwardingStore.setState({
+      loadForwards: vi.fn(async () => {}),
+      isLoading: false,
+      forwards: [
+        {
+          id: "f1",
+          hostId: "h1",
+          mode: "local",
+          name: "db",
+          localPort: 5432,
+          remoteBindAddress: null,
+          remotePort: null,
+          destinationHost: "127.0.0.1",
+          destinationPort: 5432,
+          autoStart: "off",
+          status: { state: "active" },
+        },
+      ],
+    });
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    await act(async () => root.render(<PortForwarding hostId="h1" />));
+    expect(
+      [...container.querySelectorAll("button")].some((b) =>
+        /stop/i.test(b.textContent ?? b.getAttribute("aria-label") ?? ""),
+      ),
+    ).toBe(true);
+    act(() => root.unmount());
+  });
 });

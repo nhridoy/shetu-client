@@ -47,6 +47,8 @@ pub(crate) struct Telnet {
     local: HashSet<u8>,
     /// Options already refused, so a repeated request gets no second reply.
     refused: HashSet<(u8, u8)>,
+    /// Our WILL offers the server hasn't answered yet; a DO for one needs no WILL back.
+    offered: HashSet<u8>,
 }
 
 impl Telnet {
@@ -60,6 +62,7 @@ impl Telnet {
             remote: HashSet::new(),
             local: HashSet::new(),
             refused: HashSet::new(),
+            offered: HashSet::from([NAWS, TTYPE]),
         }
     }
 
@@ -134,15 +137,20 @@ impl Telnet {
                     reply.extend([IAC, DONT, option]);
                 }
             }
-            // NAWS and TTYPE were offered by `start`, so DO needs no WILL back.
+            // NAWS and TTYPE were offered by `start`; a DO after a DONT needs a fresh WILL.
             DO if option == NAWS => {
                 if !self.naws {
                     self.naws = true;
+                    if !self.offered.remove(&option) {
+                        reply.extend([IAC, WILL, option]);
+                    }
                     reply.extend(self.window_size());
                 }
             }
             DO if option == TTYPE => {
-                self.local.insert(option);
+                if self.local.insert(option) && !self.offered.remove(&option) {
+                    reply.extend([IAC, WILL, option]);
+                }
             }
             DO if option == SGA => {
                 if self.local.insert(option) {
@@ -155,7 +163,8 @@ impl Telnet {
                 }
             }
             _ => {
-                // DONT
+                // DONT (also the answer to an offer)
+                self.offered.remove(&option);
                 let was_on = self.local.remove(&option) || (option == NAWS && self.naws);
                 if option == NAWS {
                     self.naws = false;
@@ -524,5 +533,20 @@ mod tests {
         t.receive(&[IAC, SB, TTYPE]);
         t.receive(&vec![b'x'; 100_000]);
         assert!(t.sub.len() <= 1024, "{}", t.sub.len());
+    }
+
+    #[test]
+    fn options_turned_back_on_after_dont_are_offered_again() {
+        let mut t = Telnet::new(80, 24);
+        t.start();
+        let (_, first) = t.receive(&[IAC, DO, NAWS]);
+        assert!(!first.windows(3).any(|w| w == [IAC, WILL, NAWS]));
+        t.receive(&[IAC, DONT, NAWS]);
+        let (_, again) = t.receive(&[IAC, DO, NAWS]);
+        assert!(again.starts_with(&[IAC, WILL, NAWS]), "{again:?}");
+        t.receive(&[IAC, DO, TTYPE]);
+        t.receive(&[IAC, DONT, TTYPE]);
+        let (_, ttype) = t.receive(&[IAC, DO, TTYPE]);
+        assert_eq!(ttype, vec![IAC, WILL, TTYPE]);
     }
 }

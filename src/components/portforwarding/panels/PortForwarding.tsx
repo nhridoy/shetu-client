@@ -102,7 +102,12 @@ export default function PortForwarding({
       </div>
     );
   }
-  if (savedHost && hostProtocol(savedHost) !== "ssh") {
+  // A forward started before the host stopped being SSH must stay stoppable.
+  if (
+    savedHost &&
+    hostProtocol(savedHost) !== "ssh" &&
+    hostForwards.every((f) => f.status.state === "stopped")
+  ) {
     return (
       <div className="p-4 text-sm text-dark-400">
         Port forwards need an SSH host

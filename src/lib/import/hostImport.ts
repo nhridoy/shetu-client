@@ -1,5 +1,9 @@
 import type { Host, SerialSettings } from "@/stores/hosts/hostStore";
 
+// Inline, not hostStore's helper: importing the store would load the auth listeners.
+const isSsh = (h: { protocol?: Host["protocol"] }) =>
+  (h.protocol ?? "ssh") === "ssh";
+
 /** A key file a session points at (Rust `ImportKey`). */
 export type ImportKey = {
   path: string;
@@ -73,7 +77,12 @@ export type ImportDeps = {
   source?: string;
   groups: GroupRef[];
   existingKeys: { id: string; fingerprint?: string }[];
-  existingHosts: { id: string; name: string; groupId?: string | null }[];
+  existingHosts: {
+    id: string;
+    name: string;
+    groupId?: string | null;
+    protocol?: Host["protocol"];
+  }[];
   readKey(path: string): Promise<string>;
   convertPpk(text: string, passphrase?: string): Promise<string>;
   importKey(k: {
@@ -193,7 +202,11 @@ export function planImport(
   ctx: {
     rootGroupId: string | null;
     groups: GroupRef[];
-    hosts: { name: string; groupId?: string | null }[];
+    hosts: {
+      name: string;
+      groupId?: string | null;
+      protocol?: Host["protocol"];
+    }[];
   },
 ): ImportRow[] {
   const byId = new Map(preview.hosts.map((h) => [h.id, h]));
@@ -232,8 +245,12 @@ export function planImport(
     if (hops.length === 1 && same(hops[0], "none")) row.jumpChainAliases = [];
     else if (hops.length) {
       const chain = flattenJumps(hops, byId, [h.id]);
-      const known = (hop: string) =>
-        ctx.hosts.filter((e) => same(e.name, hop)).length;
+      // Only an SSH host can be a jump host.
+      const named = (hop: string) => ctx.hosts.filter((e) => same(e.name, hop));
+      const known = (hop: string) => named(hop).filter((e) => isSsh(e)).length;
+      const notSsh =
+        typeof chain !== "string" &&
+        chain.find((hop) => !byId.has(hop) && !known(hop) && named(hop).length);
       const missing =
         typeof chain !== "string" &&
         chain.find((hop) => !byId.has(hop) && !known(hop));
@@ -245,6 +262,8 @@ export function planImport(
         (chain !== "long" && new Set([h.id, ...chain]).size <= chain.length)
       )
         row.jumpNote = LOOP_NOTE;
+      else if (notSsh)
+        row.jumpNote = `Jump host ${notSsh} isn't an SSH host; imported without a jump host`;
       else if (missing)
         row.jumpNote = `Jump host ${missing} isn't in ${where} or Shetu`;
       else if (ambiguous)
@@ -396,7 +415,8 @@ export async function runImport(
   const created = new Set<string>();
   const jumpId = (ref: string) => {
     const target = rows.find((x) => x.id === ref);
-    if (!target) return existingHostId(ref);
+    if (!target)
+      return deps.existingHosts.find((e) => same(e.name, ref) && isSsh(e))?.id;
     if (target.existing) return ids.get(ref);
     return created.has(ref) ? ids.get(ref) : undefined;
   };

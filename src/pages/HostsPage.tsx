@@ -151,6 +151,8 @@ export default function HostsPage() {
                   color: panel.host.color,
                   groupId: panel.host.groupId || undefined,
                   tags: panel.host.tags,
+                  protocol: panel.host.protocol,
+                  serial: panel.host.serial,
                 } satisfies HostData)
               : undefined
           }

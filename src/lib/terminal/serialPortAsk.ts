@@ -45,7 +45,11 @@ export function answerSerialPort(path: string | null) {
 }
 
 /** This device's own port for a Serial host, if one was picked here. */
-export function serialPortChoice(hostId: string): string | undefined {
+export async function serialPortChoice(
+  hostId: string,
+): Promise<string | undefined> {
+  // A restored tab connects at startup, before this device's settings may have loaded.
+  await useSettingsStore.getState().whenLoaded();
   return useSettingsStore.getState().settings.serialPortChoices[hostId];
 }
 
@@ -68,7 +72,7 @@ export async function changeSerialPort(hostId: string, hostName: string) {
     hostName,
     ports,
     undefined,
-    serialPortChoice(hostId),
+    await serialPortChoice(hostId),
   );
   if (picked) await rememberSerialPort(hostId, picked);
 }

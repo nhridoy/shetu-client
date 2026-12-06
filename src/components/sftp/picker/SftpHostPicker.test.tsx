@@ -35,4 +35,28 @@ describe("SftpHostPicker", () => {
     expect(document.body.textContent).not.toContain("router");
     act(() => root.unmount());
   });
+
+  it("an address saved only for telnet still offers a direct SSH connect", () => {
+    useHostStore.setState({
+      hosts: [
+        { id: "b", name: "router", address: "10.0.0.9", protocol: "telnet" },
+      ],
+    } as never);
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    act(() =>
+      root.render(<SftpHostPicker onConnect={() => {}} onClose={() => {}} />),
+    );
+    const field = document.querySelector("input") as HTMLInputElement;
+    act(() => {
+      Object.getOwnPropertyDescriptor(
+        HTMLInputElement.prototype,
+        "value",
+      )?.set?.call(field, "10.0.0.9");
+      field.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(document.body.textContent).toContain("Connect to 10.0.0.9");
+    act(() => root.unmount());
+  });
 });

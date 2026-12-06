@@ -188,6 +188,29 @@ describe("planSshImport", () => {
     expect(rows[0].jumpChainAliases).toEqual(["fixed", "a"]);
   });
 
+  it("a_telnet_host_is_never_a_jump_host", () => {
+    const rows = planImport(preview([host("A", { jump: "router" })]), {
+      rootGroupId: "g1",
+      groups: [],
+      hosts: [{ name: "router", groupId: "g1", protocol: "telnet" }],
+    });
+    expect(rows[0].jumpChainAliases).toBeNull();
+    expect(rows[0].jumpNote).toBe(
+      "Jump host router isn't an SSH host; imported without a jump host",
+    );
+  });
+
+  it("existing_telnet_host_isnt_linked_as_jump_host", async () => {
+    const { deps, createHost } = makeDeps({
+      existingHosts: [{ id: "t1", name: "router", protocol: "telnet" }],
+    });
+    const rows = planSshImport(preview([host("a", { jump: "router" })]), [
+      "router",
+    ]);
+    await runSshImport(rows, {}, deps);
+    expect(createHost.mock.calls[0]?.[0]?.jumpChain ?? []).not.toContain("t1");
+  });
+
   it("unknown_jump_target_noted", () => {
     const rows = planSshImport(preview([host("A", { jump: "zzz" })]), []);
     expect(rows[0].jumpChainAliases).toBeNull();

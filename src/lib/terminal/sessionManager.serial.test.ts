@@ -106,6 +106,20 @@ describe("serial tabs", () => {
     expect(m.remember).toHaveBeenCalledWith("h1", "/dev/ttyACM0");
   });
 
+  it("a pane closed while the picker is open connects nothing", async () => {
+    let pick: (p: string) => void = () => {};
+    m.ask.mockReturnValue(new Promise((r) => (pick = r)));
+    open();
+    await vi.waitFor(() => expect(m.ask).toHaveBeenCalled());
+    await destroySession("p1");
+    pick("/dev/ttyACM0");
+    await new Promise((r) => setTimeout(r, 0));
+    expect(m.invoke).not.toHaveBeenCalledWith(
+      "connect_serial",
+      expect.anything(),
+    );
+  });
+
   it("a port that is present connects without asking", async () => {
     m.choices.h1 = "/dev/ttyACM0";
     open();

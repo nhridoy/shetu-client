@@ -239,10 +239,9 @@ pub(crate) async fn run_telnet<S>(
     let mut pending = Vec::new();
     let mut buf = [0u8; 4096];
     let mut tick = tokio::time::interval(Duration::from_secs(1));
-    if writer.write_all(&telnet.start()).await.is_err() {
-        out(StreamEvent::Disconnected(None));
-        return;
-    }
+    // Bytes not yet sent; written inside the select so a peer that stops reading can't
+    // keep Close (or the server's output) from being handled.
+    let mut outbox = telnet.start();
     loop {
         // Only once login auto-fill is over, so "Run on hosts" never types into a prompt.
         if !connected && fill.finished(Instant::now()) {
@@ -250,6 +249,16 @@ pub(crate) async fn run_telnet<S>(
             out(StreamEvent::Connected);
         }
         let write = tokio::select! {
+            wrote = writer.write(&outbox), if !outbox.is_empty() => match wrote {
+                Ok(0) | Err(_) => {
+                    out(StreamEvent::Disconnected(None));
+                    return;
+                }
+                Ok(n) => {
+                    outbox.drain(..n);
+                    Vec::new()
+                }
+            },
             read = reader.read(&mut buf) => match read {
                 Ok(0) => {
                     out(StreamEvent::Disconnected(None));
@@ -284,10 +293,7 @@ pub(crate) async fn run_telnet<S>(
             },
             _ = tick.tick() => Vec::new(),
         };
-        if !write.is_empty() && writer.write_all(&write).await.is_err() {
-            out(StreamEvent::Disconnected(None));
-            return;
-        }
+        outbox.extend(write);
     }
 }
 
@@ -736,10 +742,26 @@ mod tests {
     #[test]
     fn closing_a_pane_while_it_connects_cancels_the_connect() {
         let s = StreamSessions::default();
-        let (tx, _rx) = s.claim("p").unwrap();
+        let (tx, mut rx) = s.claim("p").unwrap();
         s.close("p").unwrap();
         assert!(!s.still_claimed("p", &tx));
+        assert!(matches!(rx.try_recv(), Ok(StreamCmd::Close)));
         let (tx2, _rx2) = s.claim("p").unwrap();
         assert!(s.still_claimed("p", &tx2));
+    }
+
+    #[tokio::test]
+    async fn a_stalled_write_doesnt_block_close() {
+        // The server end never reads, so a big paste can't all go out.
+        let (client, _server) = tokio::io::duplex(64);
+        let (tx, rx) = unbounded_channel();
+        let task = tokio::spawn(run_telnet(client, target(None, None), 80, 24, rx, |_| {}));
+        tx.send(StreamCmd::Input(vec![b'x'; 1 << 20])).unwrap();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        tx.send(StreamCmd::Close).unwrap();
+        tokio::time::timeout(Duration::from_secs(3), task)
+            .await
+            .expect("session stuck writing")
+            .unwrap();
     }
 }

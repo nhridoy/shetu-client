@@ -1523,6 +1523,24 @@ describe("HostForm Telnet", () => {
     );
   });
 
+  it("switching a jump host to Telnet names groups that route through it", async () => {
+    await mountHost(SSH_HOST, {
+      // The list holds group names only; the jump chain is in the payload.
+      groups: [{ id: "g9", name: "Lab" }],
+      getDecryptedGroup: vi.fn(async () => ({
+        id: "g9",
+        name: "Lab",
+        jumpChain: ["h1"],
+      })),
+    });
+    await act(async () => click(protocolButton("Telnet")));
+    await vi.waitFor(() =>
+      expect(document.body.textContent).toContain(
+        'Other hosts use this as a jump host: group "Lab".',
+      ),
+    );
+  });
+
   it("telnet save sends only Telnet fields", async () => {
     const { updateHost } = await mountHost(SSH_HOST);
     click(protocolButton("Telnet"));
@@ -1561,6 +1579,14 @@ describe("HostForm Telnet", () => {
     expect(patch.protocol).toBe("ssh");
     // Telnet's 23 would have SSH dial the wrong port.
     expect(patch.port).toBeNull();
+  });
+
+  it("hidden SSH-only values don't block saving a telnet host", async () => {
+    const { updateHost } = await mountHost(SSH_HOST);
+    changeInput(input("keepaliveSecs") as HTMLInputElement, "3");
+    click(protocolButton("Telnet"));
+    await submit();
+    expect(updateHost).toHaveBeenCalledTimes(1);
   });
 });
 
