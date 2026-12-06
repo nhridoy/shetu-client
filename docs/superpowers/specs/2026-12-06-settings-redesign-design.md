@@ -34,15 +34,22 @@ one-line explanation on the left and its control on the right.
   - `sshAgentPath` (a path on this device).
 - The window controls stay reachable (the app draws its own title bar).
 
-## Shell (*call*)
+## Shell (*call*, revised after review)
 
-- A full-window surface below the toolbar: `Modal` gains a `fullScreen` variant. The modal
-  stack, Escape handling, focus restore and the "modal open" guard the close-tab action uses
-  all stay the same. In full-screen mode Enter never clicks a "primary" button, because a
-  settings page has no single primary action.
+- A large centred dialog (about 1000px wide, fixed height of min(800px, 90vh)) over the
+  dimmed app, not a page that replaces the view. The user asked for settings to open
+  apart from the page, "a new window or the modal, whichever is better". A native second
+  window was rejected: it would have to boot its own copy of the app (session, unlocked
+  vault key, stores) and sync every theme or font change back to the main window. A
+  dialog keeps one app state, and it's what Slack, Notion, Figma and Arc do.
+- `Modal` gains a `bare` variant: no title bar or padding, fixed height so switching pages
+  doesn't resize it, and Enter never clicks a "primary" button (a settings page has no
+  single primary action). The modal stack, Escape, focus restore and the "modal open"
+  guard used by close-tab are unchanged.
 - It opens from the same places as today (gear in the sidebar and header, menu, shortcut).
-  It closes on Escape, on the close button, or when the page or active terminal tab changes
-  underneath (clicking a toolbar tab). In the search box, the first Escape clears the query.
+  It closes on Escape or the close button. A shortcut or palette action that changes the
+  page or the active terminal tab also closes it. In the search box, the first Escape
+  clears the query.
 - Left column (240px):
   - "Settings" title and a search box;
   - the categories with icons: Account, Security, Appearance, Terminal, SSH, Keyboard, About.

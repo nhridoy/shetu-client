@@ -130,11 +130,11 @@ describe("Modal (mac panel)", () => {
   });
 });
 
-describe("Modal fullScreen", () => {
-  it("fills the window below the toolbar and never clicks a button on Enter", () => {
+describe("Modal bare", () => {
+  it("is a fixed-height centred panel that never clicks a button on Enter", () => {
     const danger = vi.fn();
     mount(
-      <Modal fullScreen ariaLabel="Settings" onClose={() => {}}>
+      <Modal bare ariaLabel="Settings" maxWidth="max-w-5xl" onClose={() => {}}>
         <input aria-label="Scrollback" />
         <button type="button" onClick={danger}>
           Delete account
@@ -142,7 +142,11 @@ describe("Modal fullScreen", () => {
       </Modal>,
     );
     const dialog = document.querySelector('[role="dialog"]') as HTMLElement;
-    expect(dialog.className).toContain("top-[var(--toolbar-height)]");
+    expect(dialog.className).toContain("inset-0");
+    expect(dialog.className).toContain("items-center");
+    const panel = dialog.firstElementChild as HTMLElement;
+    expect(panel.className).toContain("max-w-5xl");
+    expect(panel.className).toContain("h-[min(800px,90vh)]");
     const input = document.querySelector("input") as HTMLInputElement;
     input.focus();
     act(() => {

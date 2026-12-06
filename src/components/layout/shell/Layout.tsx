@@ -89,8 +89,8 @@ export default function Layout() {
   const presetModal = useModal();
   const settingsModal = useModal();
   useShortcut("app.settings", settingsModal.show);
-  // Settings sits over the page; a toolbar click that changes the page or the
-  // active terminal tab closes it.
+  // Settings is a dialog over the page; a shortcut or palette action that changes
+  // the page or the active terminal tab closes it.
   // biome-ignore lint/correctness/useExhaustiveDependencies: runs per view change
   useEffect(() => settingsModal.hide(), [location.pathname, activeView]);
   const [presetTargetTabId, setPresetTargetTabId] = useState<string | null>(
@@ -381,9 +381,14 @@ export default function Layout() {
           <Outlet />
         </main>
 
-        {/* Before the toolbar's dialogs, so Save workspace/preset paint above it. */}
+        {/* Before the other dialogs, so one opened over Settings paints above it. */}
         {settingsModal.open && (
-          <Modal fullScreen ariaLabel="Settings" onClose={settingsModal.hide}>
+          <Modal
+            bare
+            ariaLabel="Settings"
+            maxWidth="max-w-5xl"
+            onClose={settingsModal.hide}
+          >
             <SettingsView onClose={settingsModal.hide} />
           </Modal>
         )}

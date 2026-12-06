@@ -13,8 +13,11 @@ interface ModalProps {
   closeOnBackdrop?: boolean;
   hideClose?: boolean;
   zClass?: string;
-  /** Fills the window below the toolbar (whose window controls stay usable). */
-  fullScreen?: boolean;
+  /**
+   * The children own the whole panel (no title bar or padding) at a fixed height, so
+   * a dialog with its own sidebar doesn't resize as its pages change.
+   */
+  bare?: boolean;
 }
 
 const FOCUSABLE_SELECTOR =
@@ -58,7 +61,7 @@ export default function Modal({
   closeOnBackdrop = false,
   hideClose = false,
   zClass = "z-50",
-  fullScreen = false,
+  bare = false,
 }: ModalProps) {
   const titleId = useId();
   const overlayRef = useRef<HTMLDivElement>(null);
@@ -68,8 +71,8 @@ export default function Modal({
   onCloseRef.current = onClose;
   const hideCloseRef = useRef(hideClose);
   hideCloseRef.current = hideClose;
-  const fullScreenRef = useRef(fullScreen);
-  fullScreenRef.current = fullScreen;
+  const bareRef = useRef(bare);
+  bareRef.current = bare;
 
   useEffect(() => {
     if (!open) return;
@@ -101,8 +104,8 @@ export default function Modal({
         if (!hideCloseRef.current) onCloseRef.current();
         return;
       }
-      // A full-screen page has many independent actions, none of them "primary".
-      if (e.key === "Enter" && !fullScreenRef.current) {
+      // A bare dialog has many independent actions, none of them "primary".
+      if (e.key === "Enter" && !bareRef.current) {
         if (panelRef.current && !panelRef.current.contains(e.target as Node))
           return;
         const tag = (e.target as HTMLElement).tagName;
@@ -147,11 +150,7 @@ export default function Modal({
       aria-modal="true"
       aria-labelledby={title ? titleId : undefined}
       aria-label={title ? undefined : ariaLabel}
-      className={
-        fullScreen
-          ? `fixed inset-x-0 bottom-0 top-[var(--toolbar-height)] flex ${zClass}`
-          : `fixed inset-0 bg-black/30 flex items-center justify-center ${zClass} p-4`
-      }
+      className={`fixed inset-0 bg-black/30 flex items-center justify-center ${zClass} p-4`}
       onMouseDown={(e) => {
         if (closeOnBackdrop && e.target === overlayRef.current)
           onCloseRef.current();
@@ -160,11 +159,7 @@ export default function Modal({
       <div
         ref={panelRef}
         tabIndex={-1}
-        className={
-          fullScreen
-            ? "bg-dark-950 w-full h-full flex flex-col outline-none"
-            : `bg-dark-900 rounded-[10px] border border-dark-700/60 shadow-2xl shadow-black/40 w-full ${maxWidth} max-h-[90vh] flex flex-col outline-none`
-        }
+        className={`bg-dark-900 rounded-[10px] border border-dark-700/60 shadow-2xl shadow-black/40 w-full ${maxWidth} ${bare ? "h-[min(800px,90vh)] overflow-hidden" : "max-h-[90vh]"} flex flex-col outline-none`}
       >
         {title && (
           <div className="flex items-center justify-between h-11 px-4 border-b border-dark-700 shrink-0">
@@ -186,7 +181,7 @@ export default function Modal({
         )}
         <div
           ref={bodyRef}
-          className={fullScreen ? "flex-1 min-h-0 flex" : "overflow-y-auto p-5"}
+          className={bare ? "flex-1 min-h-0 flex" : "overflow-y-auto p-5"}
         >
           {children}
         </div>

@@ -115,7 +115,7 @@ describe("SettingsView", () => {
     root = createRoot(document.body.appendChild(document.createElement("div")));
     await act(async () =>
       root?.render(
-        <Modal fullScreen ariaLabel="Settings" onClose={onClose}>
+        <Modal bare ariaLabel="Settings" onClose={onClose}>
           <SettingsView onClose={onClose} />
         </Modal>,
       ),

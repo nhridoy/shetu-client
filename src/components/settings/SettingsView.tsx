@@ -177,7 +177,7 @@ export default function SettingsView({ onClose }: { onClose: () => void }) {
         >
           <XIcon size={14} weight="bold" aria-hidden="true" />
         </Button>
-        <div ref={contentRef} className="h-full overflow-y-auto">
+        <div ref={contentRef} className="h-full overflow-y-auto bg-dark-950">
           <Page />
         </div>
       </div>
