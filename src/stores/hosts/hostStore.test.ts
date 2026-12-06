@@ -1332,3 +1332,63 @@ describe("telnet hosts", () => {
     ).toBe("ssh");
   });
 });
+
+describe("serial hosts", () => {
+  const row = {
+    id: "h1",
+    revision: 1,
+    vault_id: "v1",
+    created_at: "1970-01-01T00:00:01.000Z",
+    updated_at: "1970-01-01T00:00:01.000Z",
+    deleted_at: null,
+    name: "console",
+    os: null,
+    sort_order: 0,
+    data: "enc",
+    tags: "[]",
+  };
+  const SERIAL = {
+    path: "/dev/ttyUSB0",
+    baud: 115200,
+    dataBits: 8 as const,
+    parity: "none" as const,
+    stopBits: 1 as const,
+    flow: "none" as const,
+  };
+
+  it("createHost stores serial settings in the payload", async () => {
+    mockUpsert.mockResolvedValue(row as never);
+    useVaultStore.setState({ currentVaultId: "v1" });
+    await useHostStore.getState().createHost({
+      name: "console",
+      address: "/dev/ttyUSB0",
+      protocol: "serial",
+      serial: SERIAL,
+    });
+    const plain = JSON.parse(
+      (mockUpsert.mock.calls[0][2] as { plaintext: string }).plaintext,
+    );
+    expect(plain).toMatchObject({
+      protocol: "serial",
+      address: "/dev/ttyUSB0",
+      serial: SERIAL,
+    });
+  });
+
+  it("the list and decrypted hosts carry serial settings", async () => {
+    mockList.mockResolvedValue([row] as never);
+    mockDecrypt.mockResolvedValue({
+      address: "/dev/ttyUSB0",
+      protocol: "serial",
+      serial: SERIAL,
+    });
+    await useHostStore.getState().fetchHosts("v1");
+    await vi.waitFor(() =>
+      expect(useHostStore.getState().hosts[0].serial).toEqual(SERIAL),
+    );
+    mockGet.mockResolvedValue(row as never);
+    expect(
+      (await useHostStore.getState().getDecryptedHost("h1"))?.serial,
+    ).toEqual(SERIAL);
+  });
+});

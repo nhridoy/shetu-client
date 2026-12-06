@@ -209,6 +209,7 @@ export default function Pane({
               authType={pane.authType}
               keyId={pane.keyId}
               connectionType={pane.connectionType}
+              automatic={pane.automatic}
               shell={pane.shell}
               isActive={isActive}
             />

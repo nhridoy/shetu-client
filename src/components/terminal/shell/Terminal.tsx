@@ -15,6 +15,7 @@ import {
   getOrCreateSession,
   getSession,
   type Session,
+  sendBreak,
 } from "@/lib/terminal/sessionManager";
 import { terminalContextMenuItems } from "@/lib/terminal/terminalContextMenu";
 import { useHostStore } from "@/stores/hosts/hostStore";
@@ -55,6 +56,7 @@ interface TerminalProps {
   keyId?: string;
   connectionType?: "ssh" | "local" | "telnet" | "serial";
   shell?: string;
+  automatic?: boolean;
   isActive?: boolean;
 }
 
@@ -70,6 +72,7 @@ export default function Terminal({
   keyId,
   connectionType,
   shell,
+  automatic,
   isActive,
 }: TerminalProps) {
   const containerRef = useRef<HTMLDivElement>(null);
@@ -193,6 +196,7 @@ export default function Terminal({
       keyId,
       connectionType,
       shell,
+      automatic,
     });
     attachSession(session, el);
 
@@ -215,6 +219,7 @@ export default function Terminal({
     keyId,
     connectionType,
     shell,
+    automatic,
   ]);
 
   useEffect(() => {
@@ -230,6 +235,7 @@ export default function Terminal({
       keyId,
       connectionType,
       shell,
+      automatic,
     });
     session.params.tabId = tabId;
     if (isActive) {
@@ -249,6 +255,7 @@ export default function Terminal({
     keyId,
     connectionType,
     shell,
+    automatic,
   ]);
 
   const steps = connectionType === "local" ? LOCAL_STEPS : SSH_STEPS;
@@ -279,6 +286,9 @@ export default function Terminal({
                         .tabs.find((t) => t.id === tabId)?.broadcast,
                       toggle: () => toggleTabBroadcast(tabId),
                     },
+                    session.params.connectionType === "serial"
+                      ? () => void sendBreak(session)
+                      : undefined,
                   )
                 : [];
             })()}

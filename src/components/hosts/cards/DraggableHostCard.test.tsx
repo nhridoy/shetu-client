@@ -52,4 +52,26 @@ describe("DraggableHostCard protocol", () => {
     expect(container.querySelector('button[title="Ping host"]')).not.toBeNull();
     unmount();
   });
+
+  it("serial card shows path and baud", () => {
+    const { container, unmount } = render({
+      protocol: "serial",
+      address: "/dev/ttyUSB0",
+      serial: {
+        path: "/dev/ttyUSB0",
+        baud: 115200,
+        dataBits: 8,
+        parity: "none",
+        stopBits: 1,
+        flow: "none",
+      },
+    });
+    expect(container.textContent).toContain("Serial");
+    expect(container.textContent).toContain("/dev/ttyUSB0 · 115200");
+    expect(container.querySelector('button[title="Ping host"]')).toBeNull();
+    expect(
+      container.querySelector('button[title="Change serial port…"]'),
+    ).not.toBeNull();
+    unmount();
+  });
 });

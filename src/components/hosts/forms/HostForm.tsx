@@ -14,8 +14,10 @@ import { toast } from "sonner";
 import SidePanel from "@/components/common/SidePanel";
 import { Alert } from "@/components/ui/Alert";
 import { Button } from "@/components/ui/Button";
+import { FormBase } from "@/components/ui/forms/FormBase";
 import { FormInput } from "@/components/ui/forms/FormInput";
 import { FormSelect } from "@/components/ui/forms/FormSelect";
+import Input from "@/components/ui/Input";
 import { getDeviceId } from "@/lib/common/device";
 import { deriveAuthType, loadedCredentials } from "@/lib/hosts/credentials";
 import {
@@ -33,10 +35,12 @@ import {
 } from "@/lib/schema/hosts/hostFormSchema";
 import { parseTags } from "@/lib/snippets/parseTags";
 import { recordAgentForwarding } from "@/lib/terminal/agentForwarding";
+import type { SerialPortView } from "@/lib/terminal/serialPortAsk";
 import {
   type HostProtocol,
   type HostProxy,
   hostProtocol,
+  type SerialSettings,
   type Startup,
   useHostStore,
 } from "@/stores/hosts/hostStore";
@@ -73,6 +77,7 @@ export interface HostData {
   env?: { name: string; value: string }[];
   startup?: Startup;
   protocol?: HostProtocol;
+  serial?: SerialSettings;
 }
 
 interface HostFormProps {
@@ -94,10 +99,17 @@ const FORWARD = { inherit: null, on: true, off: false } as const;
 
 const CREDENTIAL_FIELDS = ["password", "keyId", "identityId"] as const;
 
+const BAUDS = [
+  1200, 2400, 4800, 9600, 19200, 38400, 57600, 115200, 230400, 460800, 921600,
+];
+const option = (v: string) => ({
+  value: v,
+  label: v.charAt(0).toUpperCase() + v.slice(1),
+});
+
 const PROTOCOLS: { value: HostProtocol; label: string }[] = [
   { value: "ssh", label: "SSH" },
   { value: "telnet", label: "Telnet" },
-  // Serial connects once its sessions exist.
   { value: "serial", label: "Serial" },
 ];
 
@@ -218,11 +230,36 @@ export default function HostForm({
           : "",
       startupCommand:
         host?.startup && "command" in host.startup ? host.startup.command : "",
+      serialPath: host?.serial?.path ?? "",
+      serialBaud: host?.serial?.baud ?? "",
+      serialDataBits: String(
+        host?.serial?.dataBits ?? 8,
+      ) as HostFormValues["serialDataBits"],
+      serialParity: host?.serial?.parity ?? "none",
+      serialStopBits: String(
+        host?.serial?.stopBits ?? 1,
+      ) as HostFormValues["serialStopBits"],
+      serialFlow: host?.serial?.flow ?? "none",
     },
   });
   const groupId = watch("groupId") ?? "";
   const protocol = watch("protocol");
   const ssh = protocol === "ssh";
+  const savedParity = host?.serial?.parity;
+  const [serialPorts, setSerialPorts] = useState<SerialPortView[]>([]);
+  useEffect(() => {
+    if (protocol !== "serial") return;
+    let stale = false;
+    invoke<SerialPortView[] | undefined>("serial_ports").then(
+      (ports) => {
+        if (!stale) setSerialPorts(ports ?? []);
+      },
+      () => {},
+    );
+    return () => {
+      stale = true;
+    };
+  }, [protocol]);
 
   // Fields the user picked themselves; group changes never overwrite them.
   const userSet = useRef(new Set<string>());
@@ -322,9 +359,11 @@ export default function HostForm({
   ];
 
   const handleHostSubmit = async (data: HostFormValues) => {
+    const isSerial = data.protocol === "serial";
+    const address = isSerial ? data.serialPath : data.address;
     const common = {
-      name: data.name || data.address,
-      address: data.address,
+      name: data.name || address,
+      address,
       port: isBlank(data.port) ? null : Number(data.port),
       username: data.username,
       color: data.color,
@@ -374,6 +413,25 @@ export default function HostForm({
           authType,
           keyId: null,
           password: data.password ?? "",
+          ...(isSerial
+            ? {
+                port: null,
+                serial: {
+                  path: data.serialPath,
+                  baud: isBlank(data.serialBaud)
+                    ? 9600
+                    : Number(data.serialBaud),
+                  dataBits: Number(
+                    data.serialDataBits,
+                  ) as SerialSettings["dataBits"],
+                  parity: data.serialParity,
+                  stopBits: Number(
+                    data.serialStopBits,
+                  ) as SerialSettings["stopBits"],
+                  flow: data.serialFlow,
+                },
+              }
+            : {}),
         };
 
     // Allow is only ever recorded when the user turns "On" here; an inherited value is asked for at connect.
@@ -455,7 +513,6 @@ export default function HostForm({
                         key={p.value}
                         type="button"
                         aria-pressed={field.value === p.value}
-                        disabled={p.value === "serial"}
                         onClick={() => {
                           // An SSH password is never sent over Telnet unless typed again.
                           if (field.value === "ssh" && p.value !== "ssh")
@@ -482,26 +539,106 @@ export default function HostForm({
               placeholder="My Server"
             />
 
-            <div className="grid grid-cols-3 gap-3">
-              <div className="col-span-2">
-                <FormInput
-                  name="address"
-                  label="Address"
-                  control={control}
-                  placeholder="192.168.1.100 or hostname"
-                  required
-                />
-              </div>
-              <div>
-                <FormInput
-                  name="port"
+            {protocol === "serial" ? (
+              <>
+                <FormBase
+                  name="serialPath"
                   label="Port"
                   control={control}
-                  type="number"
-                  placeholder={ssh ? portLine(inherited) : "23"}
-                />
+                  required
+                >
+                  {({ placeholder: _p, ...field }) => (
+                    <Input
+                      {...field}
+                      list={`${formId}-ports`}
+                      autoComplete="off"
+                      placeholder="/dev/ttyUSB0 or COM3"
+                    />
+                  )}
+                </FormBase>
+                <datalist id={`${formId}-ports`}>
+                  {serialPorts.map((p) => (
+                    <option key={p.path} value={p.path}>
+                      {p.description ?? p.path}
+                    </option>
+                  ))}
+                </datalist>
+                <FormBase name="serialBaud" label="Baud" control={control}>
+                  {({ placeholder: _p, ...field }) => (
+                    <Input
+                      {...field}
+                      value={field.value ?? ""}
+                      type="number"
+                      list={`${formId}-bauds`}
+                      placeholder="9600"
+                    />
+                  )}
+                </FormBase>
+                <datalist id={`${formId}-bauds`}>
+                  {BAUDS.map((b) => (
+                    <option key={b} value={b} />
+                  ))}
+                </datalist>
+                <p className="text-sm font-medium text-dark-300">Advanced</p>
+                <div className="grid grid-cols-4 gap-2">
+                  <FormSelect
+                    name="serialDataBits"
+                    label="Data bits"
+                    control={control}
+                    options={["5", "6", "7", "8"].map((v) => ({
+                      value: v,
+                      label: v,
+                    }))}
+                  />
+                  <FormSelect
+                    name="serialParity"
+                    label="Parity"
+                    control={control}
+                    // serialport can't open mark/space; kept only so a saved one isn't lost.
+                    options={["none", "even", "odd"]
+                      .concat(
+                        savedParity === "mark" || savedParity === "space"
+                          ? [savedParity]
+                          : [],
+                      )
+                      .map(option)}
+                  />
+                  <FormSelect
+                    name="serialStopBits"
+                    label="Stop bits"
+                    control={control}
+                    options={["1", "2"].map((v) => ({ value: v, label: v }))}
+                  />
+                  <FormSelect
+                    name="serialFlow"
+                    label="Flow control"
+                    control={control}
+                    options={["none", "software", "hardware"].map(option)}
+                  />
+                </div>
+              </>
+            ) : (
+              <div className="grid grid-cols-3 gap-3">
+                <div className="col-span-2">
+                  <FormInput
+                    name="address"
+                    label="Address"
+                    control={control}
+                    placeholder="192.168.1.100 or hostname"
+                    required
+                  />
+                </div>
+                <div>
+                  <FormInput
+                    name="port"
+                    label="Port"
+                    control={control}
+                    type="number"
+                    placeholder={ssh ? portLine(inherited) : "23"}
+                  />
+                </div>
               </div>
-            </div>
+            )}
             {protocol === "telnet" && (
               <>
                 <FormInput

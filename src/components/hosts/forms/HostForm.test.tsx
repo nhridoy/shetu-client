@@ -29,6 +29,7 @@ vi.mock("@/stores/auth/authStore", () => ({
   useAuthStore: { getState: () => ({ user: { id: "u1" } }) },
 }));
 
+import { invoke } from "@tauri-apps/api/core";
 import { getRow } from "@/lib/db/db";
 import type { InheritedDefaults } from "@/lib/hosts/inherited";
 import { useHostStore } from "@/stores/hosts/hostStore";
@@ -1470,7 +1471,6 @@ describe("HostForm Telnet", () => {
     expect(input("port")?.placeholder).toBe("23");
     expect(input("username")).toBeTruthy();
     expect(input("password")).toBeTruthy();
-    expect(protocolButton("Serial")?.hasAttribute("disabled")).toBe(true);
   });
 
   it("switching to Telnet clears the saved password", async () => {
@@ -1559,5 +1559,57 @@ describe("HostForm Telnet", () => {
       unknown
     >;
     expect(patch.protocol).toBe("ssh");
+  });
+});
+
+describe("HostForm Serial", () => {
+  it("serial form saves port and line settings", async () => {
+    vi.mocked(invoke).mockImplementation((async (cmd: string) =>
+      cmd === "serial_ports"
+        ? [{ path: "/dev/ttyUSB0", description: "FTDI" }]
+        : undefined) as never);
+    const createHost = vi.fn(async () => ({ id: "new" }));
+    useHostStore.setState({ createHost, hosts: [], groups: [] } as never);
+    useVaultStore.setState({ currentVaultId: "v1" });
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    roots.push(root);
+    await act(async () => {
+      root.render(<HostForm onClose={() => {}} />);
+    });
+    await act(async () => {
+      click(
+        [...document.querySelectorAll("button[aria-pressed]")].find(
+          (b) => b.textContent === "Serial",
+        ),
+      );
+    });
+    expect(input("address")).toBeNull();
+    expect(
+      document.querySelector('datalist option[value="/dev/ttyUSB0"]'),
+    ).not.toBeNull();
+    changeInput(input("name") as HTMLInputElement, "console");
+    changeInput(input("serialPath") as HTMLInputElement, "/dev/ttyUSB0");
+    changeInput(input("serialBaud") as HTMLInputElement, "115200");
+    pick("serialParity", "Even");
+    pick("serialStopBits", "2");
+    await submit();
+    expect(createHost).toHaveBeenCalledTimes(1);
+    expect((createHost.mock.calls[0] as unknown[])[0]).toMatchObject({
+      name: "console",
+      protocol: "serial",
+      address: "/dev/ttyUSB0",
+      authType: "none",
+      keyId: null,
+      serial: {
+        path: "/dev/ttyUSB0",
+        baud: 115200,
+        dataBits: 8,
+        parity: "even",
+        stopBits: 2,
+        flow: "none",
+      },
+    });
   });
 });
