@@ -1559,6 +1559,8 @@ describe("HostForm Telnet", () => {
       unknown
     >;
     expect(patch.protocol).toBe("ssh");
+    // Telnet's 23 would have SSH dial the wrong port.
+    expect(patch.port).toBeNull();
   });
 });
 
@@ -1611,5 +1613,46 @@ describe("HostForm Serial", () => {
         flow: "none",
       },
     });
+  });
+  it("editing a serial host's port also moves this device's choice", async () => {
+    vi.mocked(invoke).mockImplementation((async () => []) as never);
+    useSettingsStore.setState((st) => ({
+      settings: { ...st.settings, serialPortChoices: { s1: "/dev/ttyUSB0" } },
+    }));
+    const updateHost = vi.fn(async () => true);
+    useHostStore.setState({ updateHost, hosts: [], groups: [] } as never);
+    useVaultStore.setState({ currentVaultId: "v1" });
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    roots.push(root);
+    const host = {
+      id: "s1",
+      name: "console",
+      address: "/dev/ttyUSB0",
+      port: null,
+      username: "",
+      authType: "none",
+      protocol: "serial",
+      serial: {
+        path: "/dev/ttyUSB0",
+        baud: 9600,
+        dataBits: 8,
+        parity: "none",
+        stopBits: 1,
+        flow: "none",
+      },
+    };
+    await act(async () => {
+      root.render(<HostForm host={host as never} onClose={() => {}} />);
+    });
+    changeInput(input("serialPath") as HTMLInputElement, "/dev/ttyUSB1");
+    await submit();
+    expect(updateHost).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() =>
+      expect(useSettingsStore.getState().settings.serialPortChoices.s1).toBe(
+        "/dev/ttyUSB1",
+      ),
+    );
   });
 });

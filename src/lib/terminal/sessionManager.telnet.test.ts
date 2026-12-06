@@ -11,6 +11,7 @@ const m = vi.hoisted(() => ({
   handler: null as null | ((e: { payload: Output }) => void),
   written: [] as string[],
   onData: null as null | ((d: string) => void),
+  emit: vi.fn(),
 }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: m.invoke }));
 vi.mock("@tauri-apps/api/event", () => ({
@@ -18,6 +19,7 @@ vi.mock("@tauri-apps/api/event", () => ({
     m.handler = h;
     return Promise.resolve(() => {});
   }),
+  emit: m.emit,
 }));
 vi.mock("@xterm/xterm", () => ({
   Terminal: class {
@@ -107,6 +109,26 @@ beforeEach(async () => {
 });
 
 describe("telnet tabs", () => {
+  it("an open telnet socket lifts the connecting screen before login finishes", async () => {
+    await openTelnet();
+    await vi.waitFor(() =>
+      expect(m.emit).toHaveBeenCalledWith("ssh-progress", {
+        sessionId: "p1",
+        step: "opened",
+      }),
+    );
+  });
+
+  it("Reconnect on a failed telnet pane connects over Telnet again", async () => {
+    const session = await openTelnet();
+    expect(session.reconnect).toBeTypeOf("function");
+    await session.reconnect?.();
+    expect(
+      m.invoke.mock.calls.filter((c) => c[0] === "connect_telnet"),
+    ).toHaveLength(2);
+    expect(m.connectSaved).not.toHaveBeenCalled();
+  });
+
   it("a telnet host connects with connect_telnet and types with stream_input", async () => {
     const session = await openTelnet();
     expect(m.connectSaved).not.toHaveBeenCalled();

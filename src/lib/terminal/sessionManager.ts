@@ -70,6 +70,8 @@ export interface Session {
   resizeRaf: number;
   unlisten: (() => void) | null;
   cancelReconnect: (() => void) | null;
+  /** Telnet/Serial: the "Connection lost" Reconnect button (a manual connect). */
+  reconnect?: () => Promise<void>;
   historyAttemptId: string | null;
   /** Set as soon as the pane starts closing, so a pending connect gives up. */
   closed: boolean;
@@ -191,7 +193,7 @@ async function connectViaTauri(session: Session) {
     clearReconnect();
   };
 
-  const doConnect = async (retry = false) => {
+  const doConnect = async (retry = false, manual = false) => {
     const attemptId = await beginHistoryAttempt(
       params.hostId,
       params.hostName,
@@ -215,8 +217,12 @@ async function connectViaTauri(session: Session) {
         await invoke("connect_serial", {
           sessionId: params.paneId,
           hostId: params.hostId,
-          path: await serialPath(params, retry || !!params.automatic),
+          path: await serialPath(
+            params,
+            !manual && (retry || !!params.automatic),
+          ),
         });
+        opened();
       } else if (kind === "telnet") {
         await invoke("connect_telnet", {
           sessionId: params.paneId,
@@ -224,6 +230,7 @@ async function connectViaTauri(session: Session) {
           cols,
           rows,
         });
+        opened();
       } else if (params.hostId && !params.hostId.startsWith("direct_")) {
         await connectSavedTerminal(
           {
@@ -262,6 +269,19 @@ async function connectViaTauri(session: Session) {
       throw error;
     }
   };
+
+  // The socket or port is open: the terminal shows the login exchange while auto-fill runs.
+  const opened = () =>
+    void import("@tauri-apps/api/event").then(({ emit }) =>
+      emit("ssh-progress", { sessionId: params.paneId, step: "opened" }),
+    );
+
+  if (stream)
+    session.reconnect = async () => {
+      clearReconnect();
+      destroyed = false;
+      await doConnect(false, true);
+    };
 
   const MAX_RECONNECT_ATTEMPTS = 2;
   const RECONNECT_COUNTDOWN = 5;

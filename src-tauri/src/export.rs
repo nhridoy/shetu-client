@@ -274,7 +274,8 @@ fn csv(hosts: &[(Exported, bool)]) -> Result<String, String> {
             cell(h.user.as_deref().unwrap_or("")),
             cell(&h.group.join("/")),
             cell(&h.tags.join(";")),
-            h.protocol.clone(),
+            // A synced payload can carry any string here.
+            cell(&h.protocol),
         ])
         .map_err(|e| e.to_string())?;
     }
@@ -540,5 +541,13 @@ mod tests {
         assert_eq!((switch.port, switch.user.as_deref()), (23, Some("admin")));
         let bastion = p.hosts.iter().find(|h| h.name == "bastion").unwrap();
         assert_eq!(bastion.protocol, None);
+    }
+
+    #[test]
+    fn csv_export_escapes_protocol() {
+        let (db, crypto, vault) = vault();
+        host_in(&db, &crypto, "odd", &vault, "password", None, None, json!({"address": "10.1.1.1", "protocol": "=1+1"}));
+        let out = export(&db, &crypto, &vault, None, "csv").unwrap();
+        assert!(out.contains(",'=1+1\n"), "{out}");
     }
 }

@@ -35,7 +35,11 @@ import {
 } from "@/lib/schema/hosts/hostFormSchema";
 import { parseTags } from "@/lib/snippets/parseTags";
 import { recordAgentForwarding } from "@/lib/terminal/agentForwarding";
-import type { SerialPortView } from "@/lib/terminal/serialPortAsk";
+import {
+  rememberSerialPort,
+  type SerialPortView,
+  serialPortChoice,
+} from "@/lib/terminal/serialPortAsk";
 import {
   type HostProtocol,
   type HostProxy,
@@ -112,6 +116,7 @@ const PROTOCOLS: { value: HostProtocol; label: string }[] = [
   { value: "telnet", label: "Telnet" },
   { value: "serial", label: "Serial" },
 ];
+const DEFAULT_PORTS: Partial<Record<string, number>> = { ssh: 22, telnet: 23 };
 
 /** The group whose jump chain or proxy a Telnet host can't use. */
 function telnetRouteGroup(
@@ -173,6 +178,7 @@ export default function HostForm({
     reset,
     resetField,
     setValue,
+    getValues,
     formState: { isDirty, dirtyFields },
   } = useForm<HostFormValues>({
     resolver: zodResolver(hostFormSchema),
@@ -450,6 +456,13 @@ export default function HostForm({
       }
       if (turnedOn) await recordAgentForwarding(host.id, true);
       else if (turnedOff) await recordAgentForwarding(host.id, null);
+      // This device's own port choice would otherwise keep overriding the edited Port.
+      if (
+        isSerial &&
+        data.serialPath !== host.serial?.path &&
+        serialPortChoice(host.id)
+      )
+        await rememberSerialPort(host.id, data.serialPath);
     } else {
       const created = await createHost(hostData);
       if (!created) {
@@ -517,6 +530,13 @@ export default function HostForm({
                           // An SSH password is never sent over Telnet unless typed again.
                           if (field.value === "ssh" && p.value !== "ssh")
                             setValue("password", "", { shouldDirty: true });
+                          // The old protocol's own port (22, 23) would dial the wrong service.
+                          const oldDefault = DEFAULT_PORTS[field.value];
+                          if (
+                            oldDefault &&
+                            String(getValues("port")) === String(oldDefault)
+                          )
+                            setValue("port", "", { shouldDirty: true });
                           field.onChange(p.value);
                         }}
                         className={`h-7 px-3 rounded-md border text-xs transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${

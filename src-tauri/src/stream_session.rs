@@ -52,6 +52,35 @@ impl StreamSessions {
         Ok(())
     }
 
+    /// Takes a pane before connecting, so closing the pane while the connect runs cancels it.
+    fn claim(
+        &self,
+        session_id: &str,
+    ) -> Result<(UnboundedSender<StreamCmd>, UnboundedReceiver<StreamCmd>), String> {
+        let (tx, rx) = unbounded_channel();
+        self.insert(session_id, tx.clone())?;
+        Ok((tx, rx))
+    }
+
+    /// Whether the pane is still this connect's: not closed or taken by a newer one since.
+    fn still_claimed(&self, session_id: &str, tx: &UnboundedSender<StreamCmd>) -> bool {
+        self.sessions
+            .lock()
+            .is_ok_and(|s| s.get(session_id).is_some_and(|t| t.same_channel(tx)))
+    }
+
+    fn close(&self, session_id: &str) -> Result<(), String> {
+        let tx = self
+            .sessions
+            .lock()
+            .map_err(|e| e.to_string())?
+            .remove(session_id);
+        if let Some(tx) = tx {
+            let _ = tx.send(StreamCmd::Close);
+        }
+        Ok(())
+    }
+
     /// Forgets a finished session, unless a newer one already took its pane.
     fn remove_if_same(&self, session_id: &str, tx: &UnboundedSender<StreamCmd>) {
         if let Ok(mut sessions) = self.sessions.lock() {
@@ -274,21 +303,25 @@ pub async fn connect_telnet(
     crypto: tauri::State<'_, CryptoState>,
     state: tauri::State<'_, StreamSessions>,
 ) -> Result<(), String> {
-    if let Some(reason) = route_block(&db, &crypto, &host_id)? {
-        return Err(reason);
+    let (tx, rx) = state.claim(&session_id)?;
+    let connected = async {
+        if let Some(reason) = route_block(&db, &crypto, &host_id)? {
+            return Err(reason);
+        }
+        let target = load_telnet_target(&db, &crypto, &host_id)?;
+        let place = format!("{}:{}", target.address, target.port);
+        let timeout = crate::ssh_options::connect_timeout(&crate::ssh_options::defaults());
+        let stream = tokio::time::timeout(
+            timeout,
+            tokio::net::TcpStream::connect((target.address.as_str(), target.port)),
+        )
+        .await
+        .map_err(|_| format!("Connecting to {place} timed out"))?
+        .map_err(|e| format!("Couldn't connect to {place}: {e}"))?;
+        Ok((target, stream))
     }
-    let target = load_telnet_target(&db, &crypto, &host_id)?;
-    let place = format!("{}:{}", target.address, target.port);
-    let timeout = crate::ssh_options::connect_timeout(&crate::ssh_options::defaults());
-    let stream = tokio::time::timeout(
-        timeout,
-        tokio::net::TcpStream::connect((target.address.as_str(), target.port)),
-    )
-    .await
-    .map_err(|_| format!("Connecting to {place} timed out"))?
-    .map_err(|e| format!("Couldn't connect to {place}: {e}"))?;
-    let (tx, rx) = unbounded_channel();
-    state.insert(&session_id, tx.clone())?;
+    .await;
+    let (target, stream) = claimed(&state, &session_id, &tx, connected)?;
     let out = emitter(app.clone(), session_id.clone());
     tauri::async_runtime::spawn(async move {
         run_telnet(stream, target, cols, rows, rx, out).await;
@@ -323,12 +356,17 @@ pub async fn connect_serial(
     crypto: tauri::State<'_, CryptoState>,
     state: tauri::State<'_, StreamSessions>,
 ) -> Result<(), String> {
-    let settings = load_serial(&db, &crypto, &host_id, path.as_deref())?;
-    let port = tauri::async_runtime::spawn_blocking(move || crate::serial::open(&settings))
-        .await
-        .map_err(|e| e.to_string())??;
-    let (tx, rx) = unbounded_channel();
-    state.insert(&session_id, tx.clone())?;
+    let (tx, rx) = state.claim(&session_id)?;
+    let opened = match load_serial(&db, &crypto, &host_id, path.as_deref()) {
+        Ok(settings) => {
+            tauri::async_runtime::spawn_blocking(move || crate::serial::open(&settings))
+                .await
+                .map_err(|e| e.to_string())
+                .and_then(|r| r)
+        }
+        Err(e) => Err(e),
+    };
+    let port = claimed(&state, &session_id, &tx, opened)?;
     let out = emitter(app.clone(), session_id.clone());
     std::thread::spawn(move || {
         crate::serial::run_serial(port, rx, out);
@@ -336,6 +374,21 @@ pub async fn connect_serial(
             .remove_if_same(&session_id, &tx);
     });
     Ok(())
+}
+
+/// A connect's result, unless its pane was closed meanwhile (the stream or port is then dropped).
+fn claimed<T>(
+    state: &StreamSessions,
+    session_id: &str,
+    tx: &UnboundedSender<StreamCmd>,
+    result: Result<T, String>,
+) -> Result<T, String> {
+    if result.is_err() {
+        state.remove_if_same(session_id, tx);
+    } else if !state.still_claimed(session_id, tx) {
+        return Err("Closed while connecting".into());
+    }
+    result
 }
 
 #[tauri::command]
@@ -370,15 +423,7 @@ pub fn stream_disconnect(
     session_id: String,
     state: tauri::State<'_, StreamSessions>,
 ) -> Result<(), String> {
-    let tx = state
-        .sessions
-        .lock()
-        .map_err(|e| e.to_string())?
-        .remove(&session_id);
-    if let Some(tx) = tx {
-        let _ = tx.send(StreamCmd::Close);
-    }
-    Ok(())
+    state.close(&session_id)
 }
 
 #[cfg(test)]
@@ -686,5 +731,15 @@ mod tests {
             json!({"protocol": "telnet", "address": "r2.lab"}),
         );
         assert_eq!(route_block(&db, &crypto, "t2").unwrap(), None);
+    }
+
+    #[test]
+    fn closing_a_pane_while_it_connects_cancels_the_connect() {
+        let s = StreamSessions::default();
+        let (tx, _rx) = s.claim("p").unwrap();
+        s.close("p").unwrap();
+        assert!(!s.still_claimed("p", &tx));
+        let (tx2, _rx2) = s.claim("p").unwrap();
+        assert!(s.still_claimed("p", &tx2));
     }
 }

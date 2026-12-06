@@ -22,6 +22,7 @@ const TTYPE_SEND: u8 = 1;
 pub(crate) const TERMINAL_TYPE: &[u8] = b"xterm-256color";
 
 /// How long login auto-fill waits for prompts.
+const SUB_MAX: usize = 1024;
 const AUTO_FILL_WINDOW: Duration = Duration::from_secs(60);
 
 enum State {
@@ -97,7 +98,7 @@ impl Telnet {
                 }
                 State::Sub if b == IAC => State::SubIac,
                 State::Sub => {
-                    self.sub.push(b);
+                    self.push_sub(b);
                     State::Sub
                 }
                 State::SubIac => match b {
@@ -106,7 +107,7 @@ impl Telnet {
                         State::Data
                     }
                     IAC => {
-                        self.sub.push(IAC);
+                        self.push_sub(IAC);
                         State::Sub
                     }
                     _ => State::Sub,
@@ -163,6 +164,14 @@ impl Telnet {
                     reply.extend([IAC, WONT, option]);
                 }
             }
+        }
+    }
+
+    /// Keeps a subnegotiation to what the options we answer need; a server that never ends one
+    /// can't grow it without limit.
+    fn push_sub(&mut self, b: u8) {
+        if self.sub.len() < SUB_MAX {
+            self.sub.push(b);
         }
     }
 
@@ -507,5 +516,13 @@ mod tests {
         let later = now + Duration::from_secs(61);
         assert!(a.finished(later));
         assert!(a.on_output("login: ", later).is_none());
+    }
+
+    #[test]
+    fn endless_subnegotiation_is_capped() {
+        let mut t = Telnet::new(80, 24);
+        t.receive(&[IAC, SB, TTYPE]);
+        t.receive(&vec![b'x'; 100_000]);
+        assert!(t.sub.len() <= 1024, "{}", t.sub.len());
     }
 }

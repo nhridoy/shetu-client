@@ -161,14 +161,13 @@ pub(crate) fn run_serial(
     out(StreamEvent::Connected);
     let mut buf = [0u8; 4096];
     let mut pending = Vec::new();
+    // Typed bytes not yet sent: flow control (CTS low, XOFF) can hold the line for any time,
+    // so writes go out a little at a time and never stop reads, Break or Close.
+    let mut outbox = Vec::new();
     loop {
         loop {
             match cmds.try_recv() {
-                Ok(StreamCmd::Input(bytes)) => {
-                    if port.write_all(&bytes).and_then(|_| port.flush()).is_err() {
-                        return gone(&mut out);
-                    }
-                }
+                Ok(StreamCmd::Input(bytes)) => outbox.extend_from_slice(&bytes),
                 Ok(StreamCmd::Break) => {
                     // A break the device can't send isn't worth ending the session over.
                     if port.set_break().is_ok() {
@@ -181,6 +180,14 @@ pub(crate) fn run_serial(
                 Err(TryRecvError::Empty) => break,
             }
         }
+        if !outbox.is_empty() {
+            let chunk = outbox.len().min(WRITE_CHUNK);
+            match port.write(&outbox[..chunk]) {
+                Ok(n) => drop(outbox.drain(..n)),
+                Err(e) if transient(&e) => {}
+                Err(_) => return gone(&mut out),
+            }
+        }
         match port.read(&mut buf) {
             Ok(0) => return gone(&mut out),
             Ok(n) => {
@@ -190,14 +197,20 @@ pub(crate) fn run_serial(
                     out(StreamEvent::Output(text));
                 }
             }
-            Err(e)
-                if matches!(
-                    e.kind(),
-                    ErrorKind::TimedOut | ErrorKind::WouldBlock | ErrorKind::Interrupted
-                ) => {}
+            Err(e) if transient(&e) => {}
             Err(_) => return gone(&mut out),
         }
     }
+}
+
+/// Small enough that the kernel takes it whole once the port reports room.
+const WRITE_CHUNK: usize = 256;
+
+fn transient(e: &std::io::Error) -> bool {
+    matches!(
+        e.kind(),
+        ErrorKind::TimedOut | ErrorKind::WouldBlock | ErrorKind::Interrupted
+    )
 }
 
 #[cfg(test)]
@@ -317,5 +330,26 @@ mod tests {
                 "Serial port disconnected".into()
             )))
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stalled_writes_dont_block_close() {
+        let (theirs, tx, events, worker) = start();
+        wait_for(&events, |e| e.first() == Some(&StreamEvent::Connected));
+        // Nobody reads the other end, so the line fills and writes stall, as with CTS held low.
+        tx.send(StreamCmd::Input(vec![b'x'; 1 << 20])).unwrap();
+        std::thread::sleep(Duration::from_millis(200));
+        tx.send(StreamCmd::Close).unwrap();
+        let (done_tx, done) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            worker.join().unwrap();
+            let _ = done_tx.send(());
+        });
+        assert!(
+            done.recv_timeout(Duration::from_secs(3)).is_ok(),
+            "session stuck writing"
+        );
+        drop(theirs);
     }
 }

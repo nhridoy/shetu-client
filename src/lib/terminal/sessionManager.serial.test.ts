@@ -10,6 +10,7 @@ const m = vi.hoisted(() => ({
 vi.mock("@tauri-apps/api/core", () => ({ invoke: m.invoke }));
 vi.mock("@tauri-apps/api/event", () => ({
   listen: vi.fn(() => Promise.resolve(() => {})),
+  emit: vi.fn(),
 }));
 vi.mock("@xterm/xterm", () => ({
   Terminal: class {
