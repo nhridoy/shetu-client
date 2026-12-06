@@ -249,6 +249,19 @@ pub(crate) async fn run_telnet<S>(
             out(StreamEvent::Connected);
         }
         let write = tokio::select! {
+            // Commands first: a queued Close must win over a ready read, which could
+            // otherwise still auto-fill the login on a closed pane's connection.
+            biased;
+            cmd = cmds.recv() => match cmd {
+                None | Some(StreamCmd::Close) => return,
+                Some(StreamCmd::Input(data)) => {
+                    fill.user_typed();
+                    telnet.encode_input(&data)
+                }
+                Some(StreamCmd::Resize(cols, rows)) => telnet.resize(cols, rows),
+                // Telnet "Break" (IAC BRK).
+                Some(StreamCmd::Break) => vec![255, 243],
+            },
             wrote = writer.write(&outbox), if !outbox.is_empty() => match wrote {
                 Ok(0) | Err(_) => {
                     out(StreamEvent::Disconnected(None));
@@ -280,16 +293,6 @@ pub(crate) async fn run_telnet<S>(
                     }
                     reply
                 }
-            },
-            cmd = cmds.recv() => match cmd {
-                None | Some(StreamCmd::Close) => return,
-                Some(StreamCmd::Input(data)) => {
-                    fill.user_typed();
-                    telnet.encode_input(&data)
-                }
-                Some(StreamCmd::Resize(cols, rows)) => telnet.resize(cols, rows),
-                // Telnet "Break" (IAC BRK).
-                Some(StreamCmd::Break) => vec![255, 243],
             },
             _ = tick.tick() => Vec::new(),
         };
@@ -821,5 +824,31 @@ mod tests {
             .await
             .expect("Close stuck behind input")
             .unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_queued_close_wins_over_a_ready_login_prompt() {
+        // select! picks randomly among ready branches unless told otherwise; repeat to catch it.
+        for _ in 0..50 {
+            let (client, mut server) = tokio::io::duplex(4096);
+            server.write_all(b"login: ").await.unwrap();
+            let (tx, rx) = unbounded_channel();
+            tx.send(StreamCmd::Close).unwrap();
+            run_telnet(
+                client,
+                target(Some("admin"), Some("pw")),
+                80,
+                24,
+                rx,
+                |_| {},
+            )
+            .await;
+            let mut sent = Vec::new();
+            server.read_to_end(&mut sent).await.unwrap();
+            assert!(
+                !sent.windows(5).any(|w| w == b"admin"),
+                "login sent after Close"
+            );
+        }
     }
 }
