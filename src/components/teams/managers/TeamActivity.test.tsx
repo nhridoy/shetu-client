@@ -91,7 +91,7 @@ describe("eventSentence", () => {
       ],
       [
         { action: "item_created", item_table: "port_forwards" },
-        "created port forward in Ops",
+        "created a port forward in Ops",
       ],
       [
         {
@@ -106,12 +106,34 @@ describe("eventSentence", () => {
     }
   });
 
+  it("words unresolved vaults and items without dangling names", () => {
+    expect(eventSentence(ev({ action: "vault_deleted" }), noNames)).toBe(
+      "deleted a vault",
+    );
+    expect(eventSentence(ev({ action: "vault_key_rotated" }), noNames)).toBe(
+      "rotated the key of a vault",
+    );
+    expect(
+      eventSentence(ev({}), {
+        vaults: { v1: "Ops" },
+        items: {},
+        gone: new Set(["h1"]),
+      }),
+    ).toBe("edited a host (deleted) in Ops");
+    expect(
+      eventSentence(ev({ action: "item_deleted" }), {
+        vaults: { v1: "Ops" },
+        items: { h1: { name: "prod-db", deleted: true } },
+      }),
+    ).toBe("deleted host prod-db in Ops");
+  });
+
   it("falls back for unknown actions and missing items", () => {
     expect(eventSentence(ev({ action: "future_thing" }), noNames)).toBe(
-      "Team activity",
+      "made a change",
     );
     expect(eventSentence(ev({}), { vaults: { v1: "Ops" }, items: {} })).toBe(
-      "edited host in Ops",
+      "edited a host in Ops",
     );
     expect(eventSentence(ev({ item_table: "mystery" }), noNames)).toBe(
       "edited an item in a shared vault",
@@ -169,6 +191,14 @@ describe("TeamActivity", () => {
     await act(async () => more.click());
     expect(api.audit).toHaveBeenLastCalledWith("t1", 7);
     expect(text()).toContain("created the team");
+  });
+
+  it("renders nothing when the server is too old to have the log", async () => {
+    api.audit.mockRejectedValue(
+      Object.assign(new Error("no"), { status: 404 }),
+    );
+    await setup();
+    expect(text()).toBe("");
   });
 
   it("renders nothing when the server says 403", async () => {

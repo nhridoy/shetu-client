@@ -14,6 +14,8 @@ import { useSharedVaultStore } from "@/stores/teams/sharedVaultStore";
 export interface AuditNames {
   vaults: Record<string, string>;
   items: Record<string, { name: string; deleted: boolean }>;
+  /** Items the loaded log shows as deleted, for entries with no local row. */
+  gone?: Set<string>;
 }
 
 const KINDS: Partial<Record<string, string>> = {
@@ -37,21 +39,24 @@ const person = (p: TeamAuditPerson | null) =>
 
 /** Plain-language description of an entry, without the actor. */
 export function eventSentence(e: TeamAuditEvent, names: AuditNames): string {
-  const vault = (e.vault_id && names.vaults[e.vault_id]) || "a shared vault";
-  const vaultName = (e.vault_id && names.vaults[e.vault_id]) || "a vault";
+  const known = e.vault_id ? names.vaults[e.vault_id] : undefined;
+  const vault = known ?? "a shared vault";
+  // "vault Ops" when known, "a vault" for one that's gone (every vault_deleted entry).
+  const vaultName = known ? `vault ${known}` : "a vault";
   const who = person(e.subject);
   switch (e.action) {
     case "item_created":
     case "item_updated":
     case "item_deleted": {
       const kind = KINDS[e.item_table];
+      if (!kind) return `${ITEM_VERBS[e.action]} an item in ${vault}`;
       const item = e.item_id ? names.items[e.item_id] : undefined;
-      const what = !kind
-        ? "an item"
-        : item?.name
-          ? `${kind} ${item.name}${item.deleted ? " (deleted)" : ""}`
-          : kind;
-      return `${ITEM_VERBS[e.action]} ${what} in ${vault}`;
+      const gone =
+        e.action !== "item_deleted" &&
+        (item ? item.deleted : !!e.item_id && !!names.gone?.has(e.item_id));
+      const article = /^[aeiou]/.test(kind) ? "an" : "a";
+      const what = item?.name ? `${kind} ${item.name}` : `${article} ${kind}`;
+      return `${ITEM_VERBS[e.action]} ${what}${gone ? " (deleted)" : ""} in ${vault}`;
     }
     case "invite_sent":
       return `invited ${who} as ${e.detail}`;
@@ -68,19 +73,20 @@ export function eventSentence(e: TeamAuditEvent, names: AuditNames): string {
     case "member_left":
       return "left the team";
     case "vault_created":
-      return `created vault ${vaultName}`;
+      return `created ${vaultName}`;
     case "vault_renamed":
-      return `renamed vault ${vaultName}`;
+      return `renamed ${vaultName}`;
     case "vault_deleted":
-      return `deleted vault ${vaultName}`;
+      return `deleted ${vaultName}`;
     case "vault_key_rotated":
-      return `rotated the key of ${vaultName}`;
+      return `rotated the key of ${known ?? "a vault"}`;
     case "team_created":
       return "created the team";
     case "team_renamed":
       return `renamed the team to ${e.detail}`;
     default:
-      return "Team activity";
+      // Follows the actor's name, so it reads as a sentence (newer server, unknown action).
+      return "made a change";
   }
 }
 
@@ -138,7 +144,9 @@ export default function TeamActivity({ teamId }: { teamId: string }) {
         );
         setNext(page.next);
       } catch (err) {
-        if ((err as { status?: number }).status === 403) setForbidden(true);
+        // 403: not an owner or admin. 404: a server from before the log existed.
+        const status = (err as { status?: number }).status;
+        if (status === 403 || status === 404) setForbidden(true);
         else setError(true);
       } finally {
         setBusy(false);
@@ -167,6 +175,11 @@ export default function TeamActivity({ teamId }: { teamId: string }) {
   const names: AuditNames = {
     vaults: Object.fromEntries(sharedVaults.map((v) => [v.id, v.name])),
     items,
+    gone: new Set(
+      events.flatMap((e) =>
+        e.action === "item_deleted" && e.item_id ? [e.item_id] : [],
+      ),
+    ),
   };
   return (
     <div className="space-y-3">
