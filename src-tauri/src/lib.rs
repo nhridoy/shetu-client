@@ -30,6 +30,7 @@ mod ssh_auth;
 mod ssh_config_import;
 mod ssh_options;
 mod ssh_route;
+mod serial;
 mod stream_session;
 mod sync;
 mod system_lock;
@@ -2012,6 +2013,9 @@ pub fn run() {
             export::export_hosts,
             keys::generate_ssh_key,
             stream_session::connect_telnet,
+            stream_session::connect_serial,
+            stream_session::stream_break,
+            serial::serial_ports,
             stream_session::stream_input,
             stream_session::stream_resize,
             stream_session::stream_disconnect,

@@ -28,7 +28,6 @@ pub(crate) enum StreamEvent {
     Output(String),
     Connected,
     Disconnected(Option<String>),
-    Error(String),
 }
 
 /// Running Telnet and Serial sessions by pane id.
@@ -73,7 +72,6 @@ pub(crate) fn emitter(
             StreamEvent::Output(text) => ("output", text),
             StreamEvent::Connected => ("connected", String::new()),
             StreamEvent::Disconnected(reason) => ("disconnected", reason.unwrap_or_default()),
-            StreamEvent::Error(message) => ("error", message),
         };
         let _ = app.emit(
             "ssh-output",
@@ -183,7 +181,7 @@ pub(crate) fn route_block(
 }
 
 /// Takes the complete UTF-8 text from `pending`, keeping an unfinished trailing character.
-fn take_utf8(pending: &mut Vec<u8>) -> String {
+pub(crate) fn take_utf8(pending: &mut Vec<u8>) -> String {
     let keep = match std::str::from_utf8(pending) {
         Err(e) if e.error_len().is_none() => pending.len() - e.valid_up_to(),
         _ => 0,
@@ -298,6 +296,54 @@ pub async fn connect_telnet(
             .remove_if_same(&session_id, &tx);
     });
     Ok(())
+}
+
+/// A Serial host's settings, with this device's own port choice when given.
+pub(crate) fn load_serial(
+    db: &LocalDb,
+    crypto: &CryptoState,
+    host_id: &str,
+    path_override: Option<&str>,
+) -> Result<crate::serial::SerialSettings, String> {
+    let (_, payload) = host_payload(db, crypto, host_id)?;
+    if crate::host_inherit::protocol(&payload) != "serial" {
+        return Err("Not a Serial host".into());
+    }
+    crate::serial::serial_settings(&payload, path_override)
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn connect_serial(
+    app: tauri::AppHandle,
+    session_id: String,
+    host_id: String,
+    path: Option<String>,
+    db: tauri::State<'_, LocalDb>,
+    crypto: tauri::State<'_, CryptoState>,
+    state: tauri::State<'_, StreamSessions>,
+) -> Result<(), String> {
+    let settings = load_serial(&db, &crypto, &host_id, path.as_deref())?;
+    let port = tauri::async_runtime::spawn_blocking(move || crate::serial::open(&settings))
+        .await
+        .map_err(|e| e.to_string())??;
+    let (tx, rx) = unbounded_channel();
+    state.insert(&session_id, tx.clone())?;
+    let out = emitter(app.clone(), session_id.clone());
+    std::thread::spawn(move || {
+        crate::serial::run_serial(port, rx, out);
+        app.state::<StreamSessions>()
+            .remove_if_same(&session_id, &tx);
+    });
+    Ok(())
+}
+
+#[tauri::command]
+pub fn stream_break(
+    session_id: String,
+    state: tauri::State<'_, StreamSessions>,
+) -> Result<(), String> {
+    state.send(&session_id, StreamCmd::Break)
 }
 
 #[tauri::command]
@@ -488,6 +534,43 @@ mod tests {
             e.last() == Some(&StreamEvent::Disconnected(None))
         })
         .await;
+    }
+
+    #[test]
+    fn load_serial_refuses_non_serial_hosts() {
+        let (db, crypto, vault) = fixture();
+        host_in(
+            &db,
+            &crypto,
+            "s1",
+            &vault,
+            "none",
+            None,
+            None,
+            json!({"address": "/dev/ttyUSB0", "protocol": "serial", "serial": {"path": "/dev/ttyUSB0", "baud": 115200}}),
+        );
+        host_in(
+            &db,
+            &crypto,
+            "t1",
+            &vault,
+            "none",
+            None,
+            None,
+            json!({"address": "r", "protocol": "telnet"}),
+        );
+        let s = load_serial(&db, &crypto, "s1", None).unwrap();
+        assert_eq!((s.path.as_str(), s.baud), ("/dev/ttyUSB0", 115200));
+        assert_eq!(
+            load_serial(&db, &crypto, "s1", Some("/dev/ttyACM0"))
+                .unwrap()
+                .path,
+            "/dev/ttyACM0"
+        );
+        assert_eq!(
+            load_serial(&db, &crypto, "t1", None).err().as_deref(),
+            Some("Not a Serial host")
+        );
     }
 
     #[test]
