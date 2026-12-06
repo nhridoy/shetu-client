@@ -12,7 +12,8 @@ fn empty(origin: &str) -> ImportPreview {
 fn session(name: &str, folder: Vec<String>, values: &HashMap<String, String>, port_radix: u32, out: &mut ImportPreview) {
     let get = |k: &str| values.get(k).map(|v| v.trim()).filter(|v| !v.is_empty());
     let protocol = get("Protocol Name").unwrap_or("SSH2");
-    if !protocol.eq_ignore_ascii_case("SSH2") && !protocol.eq_ignore_ascii_case("SSH1") {
+    let telnet = protocol.eq_ignore_ascii_case("Telnet");
+    if !telnet && !protocol.eq_ignore_ascii_case("SSH2") && !protocol.eq_ignore_ascii_case("SSH1") {
         out.skipped.push(Skipped { name: name.into(), reason: format!("{protocol} session") });
         return;
     }
@@ -24,21 +25,23 @@ fn session(name: &str, folder: Vec<String>, values: &HashMap<String, String>, po
         out.skipped.push(Skipped { name: name.into(), reason: "Proxy not imported".into() });
     }
     // `C:\k\id_rsa.pub::rawkey`: the private key sits next to the public one SecureCRT names.
-    let key = get("Identity Filename V2").or(get("Identity Filename")).map(|v| {
+    let key = get("Identity Filename V2").or(get("Identity Filename")).filter(|_| !telnet).map(|v| {
         let path = v.split("::").next().unwrap_or(v);
         path.strip_suffix(".pub").unwrap_or(path).to_string()
     });
     let id = folder.iter().map(String::as_str).chain([name]).collect::<Vec<_>>().join("/");
     out.hosts.push(ImportedHost {
+        protocol: telnet.then(|| "telnet".into()),
         id,
         name: name.into(),
         hostname: hostname.into(),
         port: get("[SSH2] Port")
+            .filter(|_| !telnet)
             .or(get("Port"))
             .and_then(|p| u32::from_str_radix(p, port_radix).ok())
             .and_then(|p| u16::try_from(p).ok())
             .filter(|p| *p != 0)
-            .unwrap_or(22),
+            .unwrap_or(if telnet { 23 } else { 22 }),
         user: get("Username").map(String::from),
         key: key.map(|k| super::describe_key(Path::new(&k))),
         jump: None,
@@ -213,12 +216,21 @@ mod tests {
     }
 
     #[test]
-    fn telnet_skipped() {
+    fn securecrt_imports_telnet_sessions() {
         let dir = temp_dir();
-        std::fs::write(dir.join("switch.ini"), "S:\"Protocol Name\"=Telnet\nS:\"Hostname\"=10.9.9.9\n").unwrap();
+        std::fs::write(
+            dir.join("switch.ini"),
+            "S:\"Protocol Name\"=Telnet\nS:\"Hostname\"=10.9.9.9\nD:\"Port\"=00000913\nS:\"Username\"=admin\n",
+        )
+        .unwrap();
+        std::fs::write(dir.join("plain.ini"), "S:\"Protocol Name\"=Telnet\nS:\"Hostname\"=10.9.9.8\n").unwrap();
         let p = parse_sessions_dir(&dir);
-        assert!(p.hosts.is_empty());
-        assert!(p.skipped.contains(&Skipped { name: "switch".into(), reason: "Telnet session".into() }));
+        let switch = host(&p, "switch");
+        assert_eq!(switch.protocol.as_deref(), Some("telnet"));
+        assert_eq!((switch.hostname.as_str(), switch.port), ("10.9.9.9", 2323));
+        assert_eq!(switch.user.as_deref(), Some("admin"));
+        assert_eq!(host(&p, "plain").port, 23);
+        assert!(p.skipped.is_empty(), "{p:?}");
     }
 
     #[test]

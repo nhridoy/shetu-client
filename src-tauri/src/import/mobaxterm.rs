@@ -13,10 +13,11 @@ fn key_path(raw: &str, home: &Path) -> String {
 }
 
 fn session(name: &str, value: &str, folder: &[String], home: &Path, out: &mut ImportPreview) {
-    // `#<icon>#<type>%host%port%user%…#<terminal settings>#…`; type 0 is SSH (the icon can be changed).
+    // `#<icon>#<type>%host%port%user%…#<terminal settings>#…`; type 0 is SSH, 1 Telnet (the icon can be changed).
     let fields: Vec<&str> = value.split('#').nth(2).unwrap_or("").split('%').collect();
     let field = |i: usize| fields.get(i).map(|v| v.trim()).filter(|v| !v.is_empty());
-    if fields.first() != Some(&"0") {
+    let telnet = fields.first() == Some(&"1");
+    if fields.first() != Some(&"0") && !telnet {
         out.skipped.push(Skipped { name: name.into(), reason: "Not an SSH session".into() });
         return;
     }
@@ -24,17 +25,18 @@ fn session(name: &str, value: &str, folder: &[String], home: &Path, out: &mut Im
         out.skipped.push(Skipped { name: name.into(), reason: "No host name".into() });
         return;
     };
-    if field(8).is_some() {
+    if !telnet && field(8).is_some() {
         out.skipped.push(Skipped { name: name.into(), reason: "SSH gateway not imported".into() });
     }
     let id = folder.iter().map(String::as_str).chain([name]).collect::<Vec<_>>().join("/");
     out.hosts.push(ImportedHost {
+        protocol: telnet.then(|| "telnet".into()),
         id,
         name: name.into(),
         hostname: hostname.into(),
-        port: field(2).and_then(|p| p.parse().ok()).unwrap_or(22),
+        port: field(2).and_then(|p| p.parse().ok()).unwrap_or(if telnet { 23 } else { 22 }),
         user: field(3).map(String::from),
-        key: field(14).map(|k| super::describe_key(Path::new(&key_path(k, home)))),
+        key: field(14).filter(|_| !telnet).map(|k| super::describe_key(Path::new(&key_path(k, home)))),
         jump: None,
         proxy_command: None,
         folder: folder.to_vec(),
@@ -136,5 +138,17 @@ mod tests {
         let p = parse(&sample(), "f", Path::new("/home/u"));
         let key = host(&p, "profile").key.as_ref().unwrap().path.clone();
         assert!(key.starts_with("/home/u") && key.ends_with("id_ed25519"), "{key}");
+    }
+
+    #[test]
+    fn mobaxterm_imports_telnet_sessions() {
+        // Session type 1 is Telnet: `#<icon>#1%host%port%user%…`.
+        let p = parse("[Bookmarks]\nSubRep=\nImgNum=42\nswitch=#98#1%10.9.9.9%2323%admin%%#MobaFont%10#0# #-1\nbare=#98#1%10.9.9.8%%%%#MobaFont%10#0# #-1\n", "f", Path::new("/home/u"));
+        let switch = host(&p, "switch");
+        assert_eq!(switch.protocol.as_deref(), Some("telnet"));
+        assert_eq!((switch.hostname.as_str(), switch.port), ("10.9.9.9", 2323));
+        assert_eq!(switch.user.as_deref(), Some("admin"));
+        assert!(switch.key.is_none());
+        assert_eq!(host(&p, "bare").port, 23);
     }
 }

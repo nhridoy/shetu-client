@@ -25,6 +25,8 @@ export type ImportedHost = {
   proxyCommand?: string | null;
   folder: string[];
   tags: string[];
+  /** `"telnet"` for a Telnet session; absent/null is SSH. */
+  protocol?: "telnet" | "serial" | null;
 };
 
 export type ImportPreview = {
@@ -51,6 +53,7 @@ export type ImportRow = {
   folder: string[];
   tags: string[];
   existing: boolean;
+  protocol?: "telnet" | "serial" | null;
 };
 
 type GroupRef = { id: string; name: string; parentId?: string | null };
@@ -203,6 +206,7 @@ export function planImport(
         : h.proxyCommand?.trim() || null,
       folder: h.folder,
       tags: h.tags,
+      protocol: h.protocol,
       // A folder group that doesn't exist yet can't hold a duplicate.
       existing:
         target !== undefined &&
@@ -458,7 +462,9 @@ export async function runImport(
         // ssh_config keeps its old default; other apps leave it to the connect prompt.
         // "" (not missing, which the store turns into root) means "ask when connecting".
         username: r.user ?? (deps.source === "ssh_config" ? "root" : ""),
-        authType: keyId ? "key" : "password",
+        protocol: r.protocol ?? "ssh",
+        // A Telnet login is typed at the prompt; nothing is saved for it on import.
+        authType: r.protocol ? "none" : keyId ? "key" : "password",
         keyId,
         // A refused chain saves "no jump host", as its note says; a group's chain mustn't apply.
         jumpChain: r.jumpNote ? [] : (hopIds as string[] | undefined),

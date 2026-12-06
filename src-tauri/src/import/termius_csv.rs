@@ -45,7 +45,8 @@ pub(crate) fn parse_csv(text: &str, origin: &str) -> Result<ImportPreview, Strin
         if record.iter().all(|v| v.trim().is_empty()) {
             continue;
         }
-        if let Some(p) = field(protocol).map(str::to_ascii_lowercase).filter(|p| p != "ssh") {
+        let telnet = field(protocol).is_some_and(|p| p.eq_ignore_ascii_case("telnet"));
+        if let Some(p) = field(protocol).map(str::to_ascii_lowercase).filter(|p| p != "ssh" && !telnet) {
             out.skipped.push(Skipped { name: label, reason: format!("{p} row") });
             continue;
         }
@@ -58,10 +59,11 @@ pub(crate) fn parse_csv(text: &str, origin: &str) -> Result<ImportPreview, Strin
                 .unwrap_or_default()
         };
         out.hosts.push(ImportedHost {
+            protocol: telnet.then(|| "telnet".into()),
             id: format!("row{}", n + 1),
             name: label,
             hostname: hostname.to_string(),
-            port: field(port).and_then(|p| p.parse().ok()).unwrap_or(22),
+            port: field(port).and_then(|p| p.parse().ok()).unwrap_or(if telnet { 23 } else { 22 }),
             user: field(user).map(String::from),
             key: None,
             jump: None,
@@ -111,13 +113,23 @@ mod tests {
     fn termius_csv_protocol_filter() {
         let p = parse_csv("label,address,protocol\na,1.1.1.1,ssh\nb,2.2.2.2,telnet\nc,3.3.3.3,\nd,,ssh\n", "f").unwrap();
         let names: Vec<_> = p.hosts.iter().map(|h| h.name.as_str()).collect();
-        assert_eq!(names, ["a", "c"]);
-        assert!(p.skipped.contains(&Skipped { name: "b".into(), reason: "telnet row".into() }));
+        assert_eq!(names, ["a", "b", "c"]);
         assert!(p.skipped.contains(&Skipped { name: "d".into(), reason: "No address".into() }));
     }
 
     #[test]
     fn termius_csv_requires_address_column() {
         assert_eq!(parse_csv("label,port\na,22\n", "f").unwrap_err(), "The CSV has no address column");
+    }
+
+    #[test]
+    fn termius_csv_imports_telnet_rows() {
+        let p = parse_csv("label,address,port,username,protocol\nsw,10.9.9.9,2323,admin,telnet\nsw2,10.9.9.8,,,Telnet\nm,1.1.1.1,,,mosh\n", "f").unwrap();
+        let sw = host(&p, "sw");
+        assert_eq!(sw.protocol.as_deref(), Some("telnet"));
+        assert_eq!((sw.hostname.as_str(), sw.port), ("10.9.9.9", 2323));
+        assert_eq!(sw.user.as_deref(), Some("admin"));
+        assert_eq!(host(&p, "sw2").port, 23);
+        assert!(p.skipped.contains(&Skipped { name: "m".into(), reason: "mosh row".into() }));
     }
 }

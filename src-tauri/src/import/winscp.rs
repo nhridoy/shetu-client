@@ -38,6 +38,7 @@ fn site(encoded: &str, values: &HashMap<String, String>, out: &mut ImportPreview
         out.skipped.push(Skipped { name: name.clone(), reason: "Tunnel host not imported".into() });
     }
     out.hosts.push(ImportedHost {
+        protocol: None,
         id: path.clone(),
         name,
         hostname,

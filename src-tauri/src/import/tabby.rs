@@ -52,7 +52,8 @@ pub(crate) fn parse(text: &str, origin: &str) -> Result<ImportPreview, String> {
     for profile in doc["profiles"].as_vec().into_iter().flatten() {
         let name = text_of(&profile["name"]).unwrap_or_default();
         let kind = text_of(&profile["type"]).unwrap_or_default();
-        if kind != "ssh" {
+        let telnet = kind == "telnet";
+        if kind != "ssh" && !telnet {
             if !BUILT_IN.contains(&kind.as_str()) {
                 out.skipped.push(Skipped { name, reason: format!("{kind} profile") });
             }
@@ -64,18 +65,19 @@ pub(crate) fn parse(text: &str, origin: &str) -> Result<ImportPreview, String> {
             continue;
         };
         let group = text_of(&profile["group"]).map(|g| groups.iter().find(|(id, _)| *id == g).map_or(g.clone(), |(_, n)| n.clone()));
-        let key = options["privateKeys"].as_vec().and_then(|keys| keys.first()).and_then(text_of).map(|k| {
+        let key = options["privateKeys"].as_vec().filter(|_| !telnet).and_then(|keys| keys.first()).and_then(text_of).map(|k| {
             let path = k.strip_prefix("file://").unwrap_or(&k);
             super::encoding::percent_decode(path)
         });
         out.hosts.push(ImportedHost {
+            protocol: telnet.then(|| "telnet".into()),
             id: text_of(&profile["id"]).unwrap_or_else(|| name.clone()),
             name,
             hostname,
-            port: options["port"].as_i64().and_then(|p| u16::try_from(p).ok()).filter(|p| *p != 0).unwrap_or(22),
+            port: options["port"].as_i64().and_then(|p| u16::try_from(p).ok()).filter(|p| *p != 0).unwrap_or(if telnet { 23 } else { 22 }),
             user: text_of(&options["user"]),
             key: key.map(|k| super::describe_key(Path::new(&k))),
-            jump: text_of(&options["jumpHost"]),
+            jump: text_of(&options["jumpHost"]).filter(|_| !telnet),
             proxy_command: None,
             folder: group.into_iter().collect(),
             tags: Vec::new(),
@@ -189,5 +191,14 @@ groups:
     fn malformed_yaml_errors() {
         assert!(parse("profiles: [ {type: ssh", "f").is_err());
         assert!(parse("just: text", "f").unwrap().hosts.is_empty());
+    }
+
+    #[test]
+    fn tabby_imports_telnet_profiles() {
+        let p = parse("profiles:\n  - type: telnet\n    name: switch\n    id: telnet:custom:switch:1\n    options: {host: 10.9.9.9, port: 2323}\n  - type: telnet\n    name: bare\n    options: {host: 10.9.9.8}\n", "f").unwrap();
+        let switch = host(&p, "switch");
+        assert_eq!(switch.protocol.as_deref(), Some("telnet"));
+        assert_eq!((switch.hostname.as_str(), switch.port), ("10.9.9.9", 2323));
+        assert_eq!(host(&p, "bare").port, 23);
     }
 }

@@ -71,7 +71,7 @@ Termius-style client notice it.
 ### C. Connections (client)
 | Feature | Size | Value |
 |---|---|---|
-| Telnet | M | med |
+| Telnet — **done** (2026-12-06, `feat/telnet`) | M | med |
 | Serial | M | med (network gear users) |
 | Mosh (needs local mosh-client) | L | med |
 | WSL as local shell (Windows) | S | med on Windows |

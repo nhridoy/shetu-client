@@ -44,6 +44,8 @@ pub struct ImportedHost {
     /// Folder path from the root, e.g. ["Prod", "Web"].
     pub folder: Vec<String>,
     pub tags: Vec<String>,
+    /// `"telnet"` for a Telnet session; `None` is SSH.
+    pub protocol: Option<String>,
 }
 
 #[derive(Serialize, Debug, Clone, PartialEq)]
@@ -477,6 +479,7 @@ mod tests {
     #[test]
     fn duplicate_row_ids_are_made_unique() {
         let host = |id: &str| ImportedHost {
+            protocol: None,
             id: id.into(),
             name: "n".into(),
             hostname: "h".into(),

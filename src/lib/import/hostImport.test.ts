@@ -879,3 +879,39 @@ describe("certificates", () => {
     });
   });
 });
+
+describe("telnet sessions", () => {
+  it("telnet import creates a telnet host without a key", async () => {
+    const rows = planImport(
+      preview(
+        [host("switch", { port: 2323, user: "admin", protocol: "telnet" })],
+        "putty",
+      ),
+      { rootGroupId: null, groups: [], hosts: [] },
+    );
+    const { deps, createHost } = makeDeps({ groupId: null });
+    await runImport(rows, {}, { ...deps, source: "putty" });
+    const created = createHost.mock.calls[0][0];
+    expect(created).toMatchObject({
+      name: "switch",
+      port: 2323,
+      username: "admin",
+      protocol: "telnet",
+      authType: "none",
+    });
+    expect(created.keyId).toBeUndefined();
+    expect(created.jumpChain).toBeUndefined();
+    expect(created.proxy).toBeUndefined();
+  });
+
+  it("an SSH import saves protocol ssh", async () => {
+    const rows = planImport(preview([host("web")], "putty"), {
+      rootGroupId: null,
+      groups: [],
+      hosts: [],
+    });
+    const { deps, createHost } = makeDeps({ groupId: null });
+    await runImport(rows, {}, { ...deps, source: "putty" });
+    expect(createHost.mock.calls[0][0].protocol).toBe("ssh");
+  });
+});

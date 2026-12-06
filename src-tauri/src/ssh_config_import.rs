@@ -243,6 +243,7 @@ pub(crate) fn to_preview(home: &Path) -> Result<crate::import::ImportPreview, St
                 cert_note(&h.alias, "its key isn't imported");
             }
             ImportedHost {
+                protocol: None,
                 id: h.alias.clone(),
                 name: h.alias.clone(),
                 hostname: h.hostname.clone(),
