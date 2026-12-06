@@ -8,7 +8,7 @@ export interface SessionHistoryItem {
   vault_id: string;
   host_id: string;
   host_label: string;
-  connection_type: "ssh" | "local";
+  connection_type: "ssh" | "local" | "telnet" | "serial";
   state: "connecting" | "connected" | "ended" | "failed" | "interrupted";
   started_at: string;
   connected_at: string | null;

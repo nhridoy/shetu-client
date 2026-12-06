@@ -3,7 +3,7 @@ import { useSessionStore } from "@/stores/sessions/sessionStore";
 import { useSettingsStore } from "@/stores/settings/settingsStore";
 import { useVaultStore } from "@/stores/vault/vaultStore";
 
-type ConnectionType = "ssh" | "local";
+type ConnectionType = "ssh" | "local" | "telnet" | "serial";
 type Attempt = {
   vaultId: string;
   paneId?: string;

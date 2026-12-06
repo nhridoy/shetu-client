@@ -41,7 +41,7 @@ export interface LeafNode {
   hostUsername?: string;
   authType?: "inherit" | "password" | "key" | "both" | "none" | "identity";
   keyId?: string;
-  connectionType?: "ssh" | "local";
+  connectionType?: "ssh" | "local" | "telnet" | "serial";
   shell?: string;
   title: string;
   connectionStatus: ConnectionStatus;
@@ -222,7 +222,7 @@ interface ConnectOptions {
   hostUsername?: string;
   authType?: "inherit" | "password" | "key" | "both" | "none" | "identity";
   keyId?: string;
-  connectionType?: "ssh" | "local";
+  connectionType?: "ssh" | "local" | "telnet" | "serial";
   shell?: string;
 }
 

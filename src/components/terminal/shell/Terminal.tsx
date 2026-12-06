@@ -53,7 +53,7 @@ interface TerminalProps {
   hostUsername?: string;
   authType?: "inherit" | "password" | "key" | "both" | "none" | "identity";
   keyId?: string;
-  connectionType?: "ssh" | "local";
+  connectionType?: "ssh" | "local" | "telnet" | "serial";
   shell?: string;
   isActive?: boolean;
 }

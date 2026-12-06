@@ -5,7 +5,11 @@ import { Terminal as XTerminal } from "@xterm/xterm";
 import { toast } from "sonner";
 import { autoStartWithTerminal } from "@/lib/forwarding/autoStart";
 import "@xterm/xterm/css/xterm.css";
-import { useHostStore } from "@/stores/hosts/hostStore";
+import {
+  type HostProtocol,
+  hostProtocol,
+  useHostStore,
+} from "@/stores/hosts/hostStore";
 import {
   broadcastTargets,
   useTerminalStore,
@@ -39,7 +43,7 @@ export interface SessionParams {
   hostUsername?: string;
   authType?: "inherit" | "password" | "key" | "both" | "none" | "identity";
   keyId?: string;
-  connectionType?: "ssh" | "local";
+  connectionType?: "ssh" | "local" | "telnet" | "serial";
   shell?: string;
 }
 
@@ -112,6 +116,18 @@ function createSession(params: SessionParams): Session {
   return session;
 }
 
+/** A saved host's kind; the host list may not have read it from the payload yet. */
+async function sessionKind(params: SessionParams): Promise<HostProtocol> {
+  if (params.connectionType && params.connectionType !== "local")
+    return params.connectionType;
+  if (!params.hostId || params.hostId.startsWith("direct_")) return "ssh";
+  const store = useHostStore.getState();
+  const listed = store.hosts.find((h) => h.id === params.hostId)?.protocol;
+  if (listed) return listed;
+  const host = await store.getDecryptedHost(params.hostId).catch(() => null);
+  return host ? hostProtocol(host) : "ssh";
+}
+
 async function connectViaTauri(session: Session) {
   const { invoke } = await import("@tauri-apps/api/core");
   const { listen } = await import("@tauri-apps/api/event");
@@ -123,6 +139,10 @@ async function connectViaTauri(session: Session) {
   const update = useTerminalStore.getState().updatePaneConnectionStatus;
   const updateReconnect = useTerminalStore.getState().updatePaneReconnectState;
   update(params.tabId, params.paneId, "connecting");
+  const kind = await sessionKind(params);
+  // destroySession reads it to close the right kind of session.
+  params.connectionType = kind;
+  const stream = kind !== "ssh";
 
   let reconnectCleanup: (() => void) | null = null;
   let destroyed = false;
@@ -141,7 +161,7 @@ async function connectViaTauri(session: Session) {
     const attemptId = await beginHistoryAttempt(
       params.hostId,
       params.hostName,
-      "ssh",
+      kind,
       params.paneId,
     );
     // Pane closed while the start was pending: destroySession saw no attempt to finish.
@@ -157,7 +177,14 @@ async function connectViaTauri(session: Session) {
     try {
       // Any saved host goes through Rust's saved route (its proxy too), even when this vault's
       // host list doesn't hold it; only direct connections open a plain socket.
-      if (params.hostId && !params.hostId.startsWith("direct_")) {
+      if (kind === "telnet") {
+        await invoke("connect_telnet", {
+          sessionId: params.paneId,
+          hostId: params.hostId,
+          cols,
+          rows,
+        });
+      } else if (params.hostId && !params.hostId.startsWith("direct_")) {
         await connectSavedTerminal(
           {
             sessionId: params.paneId,
@@ -282,6 +309,8 @@ async function connectViaTauri(session: Session) {
           clearReconnect();
           updateReconnect(params.tabId, params.paneId, null);
           update(params.tabId, params.paneId, "connected");
+          // Credential saving, tunnels and OS detection are SSH-only.
+          if (stream) break;
           const saving = savePendingCredentials(params.paneId);
           // This host's "With a terminal" tunnels come up with it (and again after a
           // reconnect), once a password typed just now is saved for them to log in with.
@@ -326,7 +355,10 @@ async function connectViaTauri(session: Session) {
 
     session.send = (data) => {
       // A closed session rejects; nothing to do.
-      invoke("send_input", { sessionId: params.paneId, data }).catch(() => {});
+      invoke(stream ? "stream_input" : "send_input", {
+        sessionId: params.paneId,
+        data,
+      }).catch(() => {});
     };
     xterm.onData((data) => sendInput(session, data));
 
@@ -335,7 +367,7 @@ async function connectViaTauri(session: Session) {
       if (newCols === lastResize.cols && newRows === lastResize.rows) return;
       lastResize = { cols: newCols, rows: newRows };
       try {
-        await invoke("resize", {
+        await invoke(stream ? "stream_resize" : "resize", {
           sessionId: params.paneId,
           cols: newCols,
           rows: newRows,
@@ -647,8 +679,11 @@ export async function destroySession(paneId: string) {
 
   try {
     const { invoke } = await import("@tauri-apps/api/core");
-    if (session.params.connectionType === "local") {
+    const kind = session.params.connectionType;
+    if (kind === "local") {
       await invoke("disconnect_local", { sessionId: paneId });
+    } else if (kind === "telnet" || kind === "serial") {
+      await invoke("stream_disconnect", { sessionId: paneId });
     } else {
       await invoke("disconnect", { sessionId: paneId });
     }
