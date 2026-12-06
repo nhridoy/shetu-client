@@ -19,6 +19,14 @@ struct KnownHostEntry {
     fingerprint: String,
 }
 
+/// A saved host key, as Settings → SSH lists it.
+#[derive(serde::Serialize, Debug, PartialEq)]
+pub struct KnownHostView {
+    pub host: String,
+    pub port: u16,
+    pub fingerprint: String,
+}
+
 #[derive(PartialEq, Debug)]
 pub enum HostKeyStatus {
     Unknown,
@@ -108,6 +116,27 @@ impl KnownHosts {
             fingerprint: fingerprint.to_string(),
         });
         self.persist();
+    }
+
+    pub fn list(&self) -> Vec<KnownHostView> {
+        let mut out: Vec<KnownHostView> = self
+            .entries
+            .iter()
+            .map(|e| KnownHostView { host: e.host.clone(), port: e.port, fingerprint: e.fingerprint.clone() })
+            .collect();
+        out.sort_by(|a, b| a.host.cmp(&b.host).then(a.port.cmp(&b.port)));
+        out
+    }
+
+    /// Forgets one host's key, so the next connection asks to verify it again.
+    /// Returns whether an entry was removed; the file is rewritten only then.
+    pub fn remove(&mut self, host: &str, port: u16) -> std::io::Result<bool> {
+        let before = self.entries.len();
+        self.entries.retain(|e| !(e.host == host && e.port == port));
+        if self.entries.len() == before {
+            return Ok(false);
+        }
+        self.write_file().map(|_| true)
     }
 
     /// Memory is emptied even if the file rewrite fails; the error is returned.
@@ -311,6 +340,40 @@ mod tests {
         assert_eq!(kh.get_fingerprint("web", 22), Some("fp-a".to_string()));
         // same host different port is a separate entry
         assert_eq!(kh.check("web", 2222, "fp-a"), HostKeyStatus::Unknown);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn known_hosts_list_sorted() {
+        let path = tmp_path();
+        let mut kh = KnownHosts::load(&path);
+        kh.accept("web", 2222, "fp-b");
+        kh.accept("db", 22, "fp-c");
+        kh.accept("web", 22, "fp-a");
+        let listed: Vec<(String, u16, String)> =
+            kh.list().into_iter().map(|e| (e.host, e.port, e.fingerprint)).collect();
+        assert_eq!(
+            listed,
+            vec![
+                ("db".to_string(), 22, "fp-c".to_string()),
+                ("web".to_string(), 22, "fp-a".to_string()),
+                ("web".to_string(), 2222, "fp-b".to_string()),
+            ]
+        );
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn known_hosts_remove_persists() {
+        let path = tmp_path();
+        let mut kh = KnownHosts::load(&path);
+        kh.accept("web", 22, "fp-a");
+        kh.accept("web", 2222, "fp-b");
+        assert!(kh.remove("web", 22).unwrap());
+        assert!(!kh.remove("web", 22).unwrap());
+        let reloaded = KnownHosts::load(&path);
+        assert_eq!(reloaded.check("web", 22, "fp-a"), HostKeyStatus::Unknown);
+        assert_eq!(reloaded.check("web", 2222, "fp-b"), HostKeyStatus::Known);
         let _ = std::fs::remove_file(&path);
     }
 
@@ -1531,6 +1594,21 @@ pub async fn accept_host_key(
         settle_pending(senders, &fingerprint, accepted);
     }
     Ok(())
+}
+
+#[tauri::command]
+pub fn list_known_hosts(state: tauri::State<'_, SshSessions>) -> Result<Vec<KnownHostView>, String> {
+    Ok(state.known_hosts.lock().map_err(|e| e.to_string())?.list())
+}
+
+#[tauri::command]
+pub fn remove_known_host(host: String, port: u16, state: tauri::State<'_, SshSessions>) -> Result<(), String> {
+    state.known_hosts.lock().map_err(|e| e.to_string())?.remove(&host, port).map(|_| ()).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn clear_known_hosts(state: tauri::State<'_, SshSessions>) -> Result<(), String> {
+    state.known_hosts.lock().map_err(|e| e.to_string())?.clear().map_err(|e| e.to_string())
 }
 
 #[tauri::command]
