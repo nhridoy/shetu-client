@@ -1399,3 +1399,152 @@ describe("HostForm inherits from its group", () => {
     });
   });
 });
+
+describe("HostForm Telnet", () => {
+  const protocolButton = (label: string) =>
+    [...document.querySelectorAll("button[aria-pressed]")].find(
+      (b) => b.textContent === label,
+    );
+  const SSH_HOST = {
+    id: "h1",
+    name: "box",
+    address: "10.0.0.1",
+    port: 22,
+    username: "u",
+    password: "s3cret",
+    authType: "password",
+    color: "#64748b",
+    tags: "[]",
+  };
+  async function mountHost(
+    host?: Record<string, unknown>,
+    state: Record<string, unknown> = {},
+  ) {
+    const createHost = vi.fn(async () => ({ id: "new" }));
+    const updateHost = vi.fn(async () => true);
+    useHostStore.setState({
+      createHost,
+      updateHost,
+      hosts: [],
+      groups: [],
+      ...state,
+    } as never);
+    useVaultStore.setState({ currentVaultId: "v1" });
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    roots.push(root);
+    await act(async () => {
+      root.render(<HostForm host={host as never} onClose={() => {}} />);
+    });
+    return { createHost, updateHost };
+  }
+  const headings = () =>
+    [...document.querySelectorAll("aside section h3")].map(
+      (h) => h.textContent,
+    );
+
+  it("telnet hides SSH cards and shows the unencrypted note", async () => {
+    await mountHost();
+    click(protocolButton("Telnet"));
+    expect(headings()).not.toContain("Credentials");
+    expect(headings()).not.toContain("Connection");
+    expect(headings()).not.toContain("On connect");
+    expect(headings()).not.toContain("Environment");
+    expect(document.body.textContent).toContain(
+      "Telnet sends your username, password and everything you type unencrypted.",
+    );
+    expect(input("port")?.placeholder).toBe("23");
+    expect(input("username")).toBeTruthy();
+    expect(input("password")).toBeTruthy();
+    expect(protocolButton("Serial")?.hasAttribute("disabled")).toBe(true);
+  });
+
+  it("switching to Telnet clears the saved password", async () => {
+    await mountHost(SSH_HOST);
+    click(protocolButton("Telnet"));
+    expect(input("password")?.value).toBe("");
+  });
+
+  it("group jump chain warns on a Telnet host", async () => {
+    fetchInherited.mockResolvedValue({
+      ...EMPTY,
+      jumpChain: ["j1"],
+      jumpChainFrom: "Lab",
+    });
+    await mountHost(
+      { ...SSH_HOST, groupId: "g1" },
+      { groups: [{ id: "g1", name: "Lab" }] },
+    );
+    click(protocolButton("Telnet"));
+    expect(document.body.textContent).toContain(
+      `Telnet can't go through a jump host or proxy (set by group "Lab")`,
+    );
+  });
+
+  it("a group that turns jump hosts off doesn't warn", async () => {
+    fetchInherited.mockResolvedValue({
+      ...EMPTY,
+      jumpChain: [],
+      jumpChainFrom: "Lab",
+    });
+    await mountHost(
+      { ...SSH_HOST, groupId: "g1" },
+      { groups: [{ id: "g1", name: "Lab" }] },
+    );
+    click(protocolButton("Telnet"));
+    expect(document.body.textContent).not.toContain("Telnet can't go through");
+  });
+
+  it("switching a jump host to Telnet lists its users", async () => {
+    await mountHost(SSH_HOST, {
+      hosts: [{ id: "h2", name: "h2", vaultId: "v1", jumpChain: ["h1"] }],
+    });
+    expect(document.body.textContent).not.toContain("Other hosts use this");
+    click(protocolButton("Telnet"));
+    expect(document.body.textContent).toContain(
+      "Other hosts use this as a jump host: h2.",
+    );
+    expect(document.body.textContent).toContain(
+      "They stop working once it isn't an SSH host.",
+    );
+  });
+
+  it("telnet save sends only Telnet fields", async () => {
+    const { updateHost } = await mountHost(SSH_HOST);
+    click(protocolButton("Telnet"));
+    changeInput(input("password") as HTMLInputElement, "pw");
+    await submit();
+    expect(updateHost).toHaveBeenCalledTimes(1);
+    const patch = (updateHost.mock.calls[0] as unknown[])[1] as Record<
+      string,
+      unknown
+    >;
+    expect(patch.protocol).toBe("telnet");
+    expect(patch.password).toBe("pw");
+    expect(patch.authType).toBe("password");
+    expect(patch.keyId).toBeNull();
+    expect(patch).not.toHaveProperty("jumpChain");
+    expect(patch).not.toHaveProperty("env");
+  });
+
+  it("switching back to SSH saves protocol ssh", async () => {
+    const { updateHost } = await mountHost({
+      ...SSH_HOST,
+      password: "",
+      authType: "none",
+      port: 23,
+      protocol: "telnet",
+    });
+    expect(protocolButton("Telnet")?.getAttribute("aria-pressed")).toBe("true");
+    click(protocolButton("SSH"));
+    expect(headings()).toContain("Credentials");
+    await submit();
+    expect(updateHost).toHaveBeenCalledTimes(1);
+    const patch = (updateHost.mock.calls[0] as unknown[])[1] as Record<
+      string,
+      unknown
+    >;
+    expect(patch.protocol).toBe("ssh");
+  });
+});

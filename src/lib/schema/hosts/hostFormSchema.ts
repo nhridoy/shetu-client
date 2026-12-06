@@ -61,8 +61,17 @@ export const JUMP_CHAIN_ERROR = {
   path: ["jumpChain"],
 };
 
+export const hostProtocolSchema = z.enum(["ssh", "telnet", "serial"]);
+
+/** SSH-only checks don't apply to a Telnet/Serial host: those fields are hidden and not saved. */
+const sshOnly =
+  <T>(check: (d: T) => boolean) =>
+  (d: T & { protocol: string }) =>
+    d.protocol !== "ssh" || check(d);
+
 export const hostFormSchema = z
   .object({
+    protocol: hostProtocolSchema,
     name: z
       .string()
       .trim()
@@ -98,17 +107,21 @@ export const hostFormSchema = z
     startupSnippetId: z.string().optional(),
     startupCommand: z.string().optional(),
   })
-  .refine((d) => d.startupMode !== "snippet" || !!d.startupSnippetId, {
-    error: "Select a snippet",
-    path: ["startupSnippetId"],
-  })
-  .refine(jumpChainSet, JUMP_CHAIN_ERROR)
-  .refine(proxySet, PROXY_ERROR);
+  .refine(
+    sshOnly(
+      (d: { startupMode: string; startupSnippetId?: string }) =>
+        d.startupMode !== "snippet" || !!d.startupSnippetId,
+    ),
+    { error: "Select a snippet", path: ["startupSnippetId"] },
+  )
+  .refine(sshOnly(jumpChainSet), JUMP_CHAIN_ERROR)
+  .refine(sshOnly(proxySet), PROXY_ERROR);
 
 export type HostFormSchema = z.infer<typeof hostFormSchema>;
 export type HostFormValues = z.input<typeof hostFormSchema>;
 
 export const hostFormDefaultValues: HostFormSchema = {
+  protocol: "ssh",
   name: "",
   address: "",
   port: "",

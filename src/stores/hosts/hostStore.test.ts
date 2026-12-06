@@ -41,7 +41,7 @@ beforeEach(() => {
 });
 
 describe("hostStore", () => {
-  it("fetchHosts reads plaintext columns without decrypting", async () => {
+  it("fetchHosts lists hosts from plaintext columns", async () => {
     mockList.mockResolvedValue([
       {
         id: "h1",
@@ -63,7 +63,6 @@ describe("hostStore", () => {
     ]);
     await useHostStore.getState().fetchHosts("v1");
     expect(mockList).toHaveBeenCalledWith("hosts", "v1");
-    expect(mockDecrypt).not.toHaveBeenCalled();
     const host = useHostStore.getState().hosts[0];
     expect(host.address).toBe("");
     expect(host.port).toBe(22);
@@ -1214,5 +1213,122 @@ describe("post-save os probe", () => {
     await vi.waitFor(() => {
       expect(useHostStore.getState().hosts[0]?.os).toBe("debian");
     });
+  });
+});
+
+describe("telnet hosts", () => {
+  const row = {
+    id: "h1",
+    revision: 1,
+    vault_id: "v1",
+    created_at: "1970-01-01T00:00:01.000Z",
+    updated_at: "1970-01-01T00:00:01.000Z",
+    deleted_at: null,
+    name: "x",
+    os: null,
+    sort_order: 0,
+    auth_type: "key",
+    key_id: "k1",
+    data: "enc",
+    tags: "[]",
+  };
+  const savedPlain = () =>
+    JSON.parse(
+      (mockUpsert.mock.calls[0][2] as { plaintext: string }).plaintext,
+    );
+
+  it("updateHost to telnet drops SSH-only fields", async () => {
+    mockGet.mockResolvedValue(row as never);
+    mockUpsert.mockResolvedValue(row as never);
+    mockDecrypt.mockResolvedValue({
+      address: "1.2.3.4",
+      username: "root",
+      privateKey: "PRIVATE",
+      passphrase: "pp",
+      identityId: "i1",
+      jumpChain: ["j1"],
+      proxy: { id: "p1" },
+      keepaliveSecs: 30,
+      forwardAgent: true,
+      env: [{ name: "LANG", value: "C" }],
+      startup: { command: "ls" },
+    });
+    await useHostStore
+      .getState()
+      .updateHost("h1", { protocol: "telnet", password: "pw" });
+    const plain = savedPlain();
+    expect(plain.protocol).toBe("telnet");
+    for (const k of [
+      "privateKey",
+      "passphrase",
+      "identityId",
+      "jumpChain",
+      "proxy",
+      "keepaliveSecs",
+      "forwardAgent",
+      "env",
+      "startup",
+    ])
+      expect(plain).not.toHaveProperty(k);
+    const saved = mockUpsert.mock.calls[0][1] as {
+      key_id: unknown;
+      auth_type: string;
+    };
+    expect(saved.key_id).toBeNull();
+    expect(saved.auth_type).toBe("password");
+  });
+
+  it("no OS probe for telnet", async () => {
+    mockUpsert.mockResolvedValue(row as never);
+    useVaultStore.setState({ currentVaultId: "v1" });
+    await useHostStore
+      .getState()
+      .createHost({ name: "x", address: "1.2.3.4", protocol: "telnet" });
+    await new Promise((r) => setTimeout(r, 0));
+    expect(invoke).not.toHaveBeenCalledWith(
+      "ping_host_saved",
+      expect.anything(),
+    );
+    expect(savedPlain().protocol).toBe("telnet");
+    expect(savedPlain()).not.toHaveProperty("jumpChain");
+  });
+
+  it("no OS probe after saving a telnet host", async () => {
+    mockGet.mockResolvedValue(row as never);
+    mockUpsert.mockResolvedValue(row as never);
+    mockDecrypt.mockResolvedValue({ address: "1.2.3.4", protocol: "telnet" });
+    await useHostStore.getState().updateHost("h1", { name: "y" });
+    await new Promise((r) => setTimeout(r, 0));
+    expect(invoke).not.toHaveBeenCalledWith(
+      "ping_host_saved",
+      expect.anything(),
+    );
+  });
+
+  it("fetchHosts lists hosts before their protocol and jump chain load", async () => {
+    let resolve: (v: unknown) => void = () => {};
+    mockList.mockResolvedValue([row] as never);
+    mockDecrypt.mockReturnValue(new Promise((r) => (resolve = r)));
+    await useHostStore.getState().fetchHosts("v1");
+    expect(useHostStore.getState().hosts[0].protocol).toBeUndefined();
+    resolve({ protocol: "telnet", jumpChain: ["j1"], password: "secret" });
+    await vi.waitFor(() =>
+      expect(useHostStore.getState().hosts[0].protocol).toBe("telnet"),
+    );
+    const host = useHostStore.getState().hosts[0];
+    expect(host.jumpChain).toEqual(["j1"]);
+    expect(host.password).toBeUndefined();
+  });
+
+  it("getDecryptedHost reads protocol, junk is SSH", async () => {
+    mockGet.mockResolvedValue(row as never);
+    mockDecrypt.mockResolvedValue({ address: "a", protocol: "telnet" });
+    expect(
+      (await useHostStore.getState().getDecryptedHost("h1"))?.protocol,
+    ).toBe("telnet");
+    mockDecrypt.mockResolvedValue({ address: "a", protocol: 7 });
+    expect(
+      (await useHostStore.getState().getDecryptedHost("h1"))?.protocol,
+    ).toBe("ssh");
   });
 });
