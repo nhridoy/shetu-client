@@ -35,6 +35,7 @@ mod system_lock;
 mod team_keys;
 mod team_sync;
 mod totp;
+mod telnet;
 mod transfers;
 mod update;
 
