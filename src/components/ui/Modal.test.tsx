@@ -129,3 +129,27 @@ describe("Modal (mac panel)", () => {
     expect(document.activeElement?.textContent).toBe("Child action");
   });
 });
+
+describe("Modal fullScreen", () => {
+  it("fills the window below the toolbar and never clicks a button on Enter", () => {
+    const danger = vi.fn();
+    mount(
+      <Modal fullScreen ariaLabel="Settings" onClose={() => {}}>
+        <input aria-label="Scrollback" />
+        <button type="button" onClick={danger}>
+          Delete account
+        </button>
+      </Modal>,
+    );
+    const dialog = document.querySelector('[role="dialog"]') as HTMLElement;
+    expect(dialog.className).toContain("top-[var(--toolbar-height)]");
+    const input = document.querySelector("input") as HTMLInputElement;
+    input.focus();
+    act(() => {
+      input.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Enter", bubbles: true }),
+      );
+    });
+    expect(danger).not.toHaveBeenCalled();
+  });
+});
