@@ -8,7 +8,8 @@ import CommandPalette from "@/components/layout/palette/CommandPalette";
 import AppSidebar from "@/components/layout/shell/AppSidebar";
 import Header from "@/components/layout/shell/Header";
 
-import SettingsModal from "@/components/settings/modal/SettingsModal";
+import SettingsView from "@/components/settings/SettingsView";
+import Modal from "@/components/ui/Modal";
 import WorkspaceForm from "@/components/workspaces/forms/WorkspaceForm";
 import { useLayoutDragDrop } from "@/hooks/layout/useLayoutDragDrop";
 import { useWindowCloseGuard } from "@/hooks/layout/useWindowCloseGuard";
@@ -88,6 +89,9 @@ export default function Layout() {
   const presetModal = useModal();
   const settingsModal = useModal();
   useShortcut("app.settings", settingsModal.show);
+  // Settings sits over the page; a toolbar click that changes the page closes it.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: runs per route change
+  useEffect(() => settingsModal.hide(), [location.pathname]);
   const [presetTargetTabId, setPresetTargetTabId] = useState<string | null>(
     null,
   );
@@ -403,7 +407,9 @@ export default function Layout() {
         )}
 
         {settingsModal.open && (
-          <SettingsModal onClose={() => settingsModal.hide()} />
+          <Modal fullScreen ariaLabel="Settings" onClose={settingsModal.hide}>
+            <SettingsView onClose={settingsModal.hide} />
+          </Modal>
         )}
       </div>
       <UnsavedChangesDialog />

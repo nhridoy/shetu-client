@@ -41,8 +41,11 @@ export default function Switch({
       <span
         aria-hidden="true"
         className={cn(
-          "pointer-events-none block h-4 w-4 rounded-full bg-white shadow transition-transform",
-          checked ? "translate-x-4" : "translate-x-0.5",
+          "pointer-events-none block h-4 w-4 rounded-full shadow transition-transform",
+          // Theme tokens, not white: some themes use a near-white primary.
+          checked
+            ? "translate-x-4 bg-primary-text"
+            : "translate-x-0.5 bg-dark-400",
         )}
       />
     </button>

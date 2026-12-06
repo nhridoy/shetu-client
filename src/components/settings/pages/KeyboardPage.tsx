@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { SettingsGroup, SettingsPage } from "@/components/settings/ui";
 import { Button } from "@/components/ui/Button";
 import {
   bindingFromEvent,
@@ -27,7 +28,7 @@ type Pending = { id: ShortcutId; binding: string; others: ShortcutId[] };
 const names = (ids: ShortcutId[]) =>
   new Intl.ListFormat("en", { type: "conjunction" }).format(ids.map(labelOf));
 
-export default function KeyboardTab() {
+export default function KeyboardPage() {
   const mac = navigator.platform.includes("Mac");
   const store = useShortcutStore();
   const [recordingId, setRecordingId] = useState<ShortcutId | null>(null);
@@ -112,10 +113,11 @@ export default function KeyboardTab() {
       <div
         key={def.id}
         data-shortcut={def.id}
-        className="p-3 bg-dark-800 rounded-lg"
+        data-setting={`shortcut-${def.id}`}
+        className="group px-4 py-2.5"
       >
-        <div className="flex items-center justify-between gap-2">
-          <span className="text-white text-sm">{def.label}</span>
+        <div className="flex min-h-7 items-center justify-between gap-4">
+          <span className="text-sm text-white">{def.label}</span>
           {fixed ? (
             <span className="flex items-center gap-2 text-sm">
               <span className="font-mono text-dark-200">{def.macLabel}</span>
@@ -128,6 +130,7 @@ export default function KeyboardTab() {
                   type="button"
                   variant="ghost"
                   size="sm"
+                  className="opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
                   onClick={() => reset(def.id)}
                 >
                   Reset
@@ -138,6 +141,7 @@ export default function KeyboardTab() {
                   type="button"
                   variant="ghost"
                   size="sm"
+                  className="opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
                   onClick={() => void store.setBinding(def.id, "")}
                 >
                   Clear
@@ -148,7 +152,7 @@ export default function KeyboardTab() {
                 data-cap
                 variant="secondary"
                 size="sm"
-                className="font-mono min-w-24"
+                className="min-w-24 font-mono tracking-wide"
                 aria-label={`Change ${def.label} shortcut`}
                 onClick={() => startRecording(def.id)}
               >
@@ -194,29 +198,25 @@ export default function KeyboardTab() {
   };
 
   return (
-    <div className="space-y-6">
-      {CONTEXTS.map((context, i) => (
-        <div
-          key={context}
-          className={i ? "border-t border-dark-700 pt-6" : undefined}
-        >
-          <h3 className="text-sm font-medium text-white mb-3">
-            {CONTEXT_LABELS[context]}
-          </h3>
-          <div className="space-y-2">
-            {SHORTCUTS.filter((d) => d.context === context).map(row)}
-          </div>
-        </div>
+    <SettingsPage
+      title="Keyboard"
+      description="Click a shortcut, then press the new keys. Esc cancels."
+    >
+      {CONTEXTS.map((context) => (
+        <SettingsGroup key={context} title={CONTEXT_LABELS[context]}>
+          {SHORTCUTS.filter((d) => d.context === context).map(row)}
+        </SettingsGroup>
       ))}
-      <div className="border-t border-dark-700 pt-6 flex justify-end">
+      <div className="flex justify-end">
         <Button
           type="button"
           variant="ghost"
+          size="sm"
           onClick={() => void store.resetAll()}
         >
           Reset all
         </Button>
       </div>
-    </div>
+    </SettingsPage>
   );
 }
