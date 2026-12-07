@@ -9,6 +9,15 @@ const backup = vi.hoisted(() => ({
   applyBackup: vi.fn(),
 }));
 vi.mock("@/lib/settings/backup", () => backup);
+const fs = vi.hoisted(() => ({ writeTextFile: vi.fn(async () => {}) }));
+vi.mock("@tauri-apps/plugin-fs", () => fs);
+vi.mock("@/lib/sftp/localFs", () => ({
+  saveFilePicker: vi.fn(async () => "/home/me/shetu-settings.json"),
+}));
+vi.mock("@/lib/common/utils", async (orig) => ({
+  ...(await orig<typeof import("@/lib/common/utils")>()),
+  isTauriAvailable: () => true,
+}));
 vi.mock("@/lib/logging/logging", () => ({
   exportLogs: vi.fn(),
   reportProblem: vi.fn(),
@@ -69,7 +78,34 @@ it("reports what an import applied and skipped", async () => {
 it("explains a file that isn't a settings file", async () => {
   await pick("not json");
   expect(text()).toContain("Not a Shetu settings file");
-  backup.applyBackup.mockRejectedValue(new Error("Not a Shetu settings file"));
+  backup.applyBackup.mockRejectedValue(new Error("boom"));
   await pick("{}");
-  expect(text()).toContain("Not a Shetu settings file");
+  expect(text()).toContain("boom");
+});
+
+const button = (t: string) =>
+  [...document.querySelectorAll("button")].find(
+    (b) => b.textContent?.trim() === t,
+  ) as HTMLButtonElement;
+
+it("saves an export where the user picks and says where", async () => {
+  await act(async () => button("Export…").click());
+  expect(fs.writeTextFile).toHaveBeenCalledWith(
+    "/home/me/shetu-settings.json",
+    expect.stringContaining('"app": "shetu"'),
+  );
+  expect(text()).toContain("Saved to /home/me/shetu-settings.json");
+});
+
+it("blocks a second import until the first finishes", async () => {
+  let finish: (v: unknown) => void = () => {};
+  backup.applyBackup.mockReturnValue(
+    new Promise((r) => {
+      finish = r;
+    }),
+  );
+  await pick('{"app":"shetu","version":1}');
+  expect(button("Import…").disabled).toBe(true);
+  await act(async () => finish({ applied: 1, skipped: 0 }));
+  expect(button("Import…").disabled).toBe(false);
 });

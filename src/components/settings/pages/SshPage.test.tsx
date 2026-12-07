@@ -158,3 +158,24 @@ it("keeps the error visible when forgetting a host fails", async () => {
   await act(async () => button("Forget").click());
   expect(text()).toContain("Couldn't forget that host key.");
 });
+
+it("ignores a list response that arrives after a newer one", async () => {
+  let resolveFirst: (v: unknown) => void = () => {};
+  let calls = 0;
+  mocks.invoke.mockImplementation((cmd: string) => {
+    if (cmd !== "list_known_hosts") return Promise.resolve();
+    calls++;
+    if (calls === 1)
+      return new Promise((r) => {
+        resolveFirst = r;
+      });
+    return Promise.resolve([]);
+  });
+  await mount();
+  await act(async () => button("Refresh").click());
+  expect(text()).toContain("No saved host keys yet");
+  await act(async () =>
+    resolveFirst([{ host: "stale.example", port: 22, fingerprint: "x" }]),
+  );
+  expect(text()).not.toContain("stale.example");
+});

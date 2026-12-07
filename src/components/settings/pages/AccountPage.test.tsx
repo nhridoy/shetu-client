@@ -61,3 +61,16 @@ it("opens the delete-account dialog from the danger zone", async () => {
   await act(async () => button("Delete account…").click());
   expect(text()).toContain("delete dialog stub");
 });
+
+it("won't change the password while the profile is saving", async () => {
+  let finish: () => void = () => {};
+  auth.updateProfile.mockReturnValueOnce(
+    new Promise<void>((r) => {
+      finish = r;
+    }),
+  );
+  await act(async () => button("Save profile").click());
+  expect(button("Change password").disabled).toBe(true);
+  await act(async () => finish());
+  expect(button("Change password").disabled).toBe(false);
+});

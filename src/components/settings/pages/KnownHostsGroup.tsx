@@ -4,7 +4,7 @@ import {
   TrashIcon,
 } from "@phosphor-icons/react";
 import { invoke } from "@tauri-apps/api/core";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { SettingsGroup } from "@/components/settings/ui";
 import { Button } from "@/components/ui/Button";
 import ConfirmDialog from "@/components/ui/ConfirmDialog";
@@ -27,12 +27,16 @@ export default function KnownHostsGroup() {
   // null: no dialog; "all": clear everything; otherwise the host to forget.
   const [confirm, setConfirm] = useState<KnownHost | "all" | null>(null);
 
+  // Only the newest list request may update the view; an older one can land late.
+  const latest = useRef(0);
   const load = useCallback(async () => {
+    const request = ++latest.current;
     setError(false);
     try {
-      setHosts(await invoke<KnownHost[]>("list_known_hosts"));
+      const list = await invoke<KnownHost[]>("list_known_hosts");
+      if (request === latest.current) setHosts(list);
     } catch {
-      setError(true);
+      if (request === latest.current) setError(true);
     }
   }, []);
 

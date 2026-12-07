@@ -1,4 +1,5 @@
 import { getVersion } from "@tauri-apps/api/app";
+import { writeTextFile } from "@tauri-apps/plugin-fs";
 import { useEffect, useRef, useState } from "react";
 import {
   SettingsGroup,
@@ -6,8 +7,10 @@ import {
   SettingsRow,
 } from "@/components/settings/ui";
 import { Button } from "@/components/ui/Button";
+import { isTauriAvailable } from "@/lib/common/utils";
 import { exportLogs, reportProblem } from "@/lib/logging/logging";
 import { applyBackup, buildBackup } from "@/lib/settings/backup";
+import { saveFilePicker } from "@/lib/sftp/localFs";
 import { useUpdateStore } from "@/stores/update/updateStore";
 
 type Status = { ok: boolean; text: string } | null;
@@ -22,8 +25,11 @@ const StatusText = ({ status }: { status: Status }) =>
     </span>
   );
 
-function downloadJson(name: string, data: unknown) {
-  const blob = new Blob([JSON.stringify(data, null, 2)], {
+const EXPORT_NAME = "shetu-settings.json";
+
+// Browser builds only; the desktop app uses the native save dialog.
+function downloadJson(name: string, json: string) {
+  const blob = new Blob([json], {
     type: "application/json",
   });
   const url = URL.createObjectURL(blob);
@@ -40,6 +46,7 @@ export default function AboutPage() {
   const [version, setVersion] = useState<string | null>(null);
   const [status, setStatus] = useState<Status>(null);
   const [logStatus, setLogStatus] = useState<Status>(null);
+  const [importing, setImporting] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
   const updateStatus = useUpdateStore((s) => s.status);
   const updateError = useUpdateStore((s) => s.error);
@@ -50,7 +57,24 @@ export default function AboutPage() {
     getVersion().then(setVersion, () => {});
   }, []);
 
+  const exportSettings = async () => {
+    const json = JSON.stringify(buildBackup(), null, 2);
+    if (!isTauriAvailable()) return downloadJson(EXPORT_NAME, json);
+    try {
+      const path = await saveFilePicker(EXPORT_NAME);
+      if (!path) return;
+      await writeTextFile(path, json);
+      setStatus({ ok: true, text: `Saved to ${path}` });
+    } catch (err) {
+      setStatus({
+        ok: false,
+        text: `Could not export settings: ${err instanceof Error ? err.message : String(err)}`,
+      });
+    }
+  };
+
   const importFile = async (file: File) => {
+    setImporting(true);
     try {
       let raw: unknown;
       try {
@@ -70,6 +94,8 @@ export default function AboutPage() {
         ok: false,
         text: err instanceof Error ? err.message : String(err),
       });
+    } finally {
+      setImporting(false);
     }
   };
 
@@ -135,13 +161,13 @@ export default function AboutPage() {
         <SettingsRow
           id="export-settings"
           title="Export settings"
-          description="Saves appearance, terminal, SSH defaults, app lock and keyboard shortcuts to a JSON file. Approvals and device paths stay on this device."
+          description="Saves appearance, terminal, SSH defaults and keyboard shortcuts to a JSON file. Approvals and device paths stay on this device."
         >
           <Button
             type="button"
             variant="secondary"
             size="sm"
-            onClick={() => downloadJson("shetu-settings.json", buildBackup())}
+            onClick={() => void exportSettings()}
           >
             Export…
           </Button>
@@ -166,6 +192,7 @@ export default function AboutPage() {
             type="button"
             variant="secondary"
             size="sm"
+            disabled={importing}
             onClick={() => fileRef.current?.click()}
           >
             Import…

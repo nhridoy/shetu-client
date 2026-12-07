@@ -135,6 +135,20 @@ describe("SettingsView", () => {
     expect(onClose).toHaveBeenCalled();
   });
 
+  it("lands on a shortcut's key button, not Clear", async () => {
+    await mount();
+    await act(async () => search("Lock Shetu"));
+    await act(async () => navButton("Lock Shetu").click());
+    expect(document.activeElement?.hasAttribute("data-cap")).toBe(true);
+  });
+
+  it("lands on a visible control, skipping hidden file inputs", async () => {
+    await mount();
+    await act(async () => search("import settings"));
+    await act(async () => navButton("Import settings").click());
+    expect(document.activeElement?.textContent).toBe("Import…");
+  });
+
   it("says when nothing matches", async () => {
     await mount();
     await act(async () => search("zzzz"));

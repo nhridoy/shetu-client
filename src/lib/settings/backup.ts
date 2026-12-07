@@ -1,6 +1,5 @@
 import {
   type AppSettings,
-  LOCK_IDLE_MINUTES,
   useSettingsStore,
 } from "@/stores/settings/settingsStore";
 import {
@@ -32,8 +31,9 @@ const bool = (v: unknown) => typeof v === "boolean";
 /**
  * What a settings file may carry, each with its check. Left out on purpose:
  * per-device approvals (agent forwarding, ProxyCommand, serial ports, open-with
- * apps), the agent socket path, and trustNewHosts / recordTerminalOutput, which a
- * file from elsewhere must never switch on silently.
+ * apps), the agent socket path, app lock (a security choice for this device), and
+ * trustNewHosts / recordTerminalOutput, which a file from elsewhere must never
+ * switch on silently.
  */
 const PORTABLE: { [K in keyof AppSettings]?: (v: unknown) => boolean } = {
   fontFamily: oneOf(FONT_FAMILIES),
@@ -45,8 +45,6 @@ const PORTABLE: { [K in keyof AppSettings]?: (v: unknown) => boolean } = {
   sshKeepaliveSecs: (v) => typeof v === "number" && keepaliveValid(v),
   sshConnectTimeoutSecs: (v) => typeof v === "number" && connectTimeoutValid(v),
   sshTerminalType: oneOf(TERM_TYPES),
-  lockAfterIdleMinutes: oneOf(LOCK_IDLE_MINUTES),
-  lockOnSystemLock: bool,
 };
 
 export interface SettingsBackup {
@@ -84,7 +82,8 @@ export async function applyBackup(
   let skipped = 0;
 
   const { updateSetting } = useSettingsStore.getState();
-  if (isObject(raw.settings)) {
+  if (raw.settings !== undefined && !isObject(raw.settings)) skipped++;
+  else if (isObject(raw.settings)) {
     for (const [key, value] of Object.entries(raw.settings)) {
       // Own keys only: "toString" or "__proto__" must not reach a check or the store.
       const valid = Object.hasOwn(PORTABLE, key)
@@ -109,19 +108,32 @@ export async function applyBackup(
     const given = raw.shortcuts;
     const valid = sanitizeOverrides(given);
     const ids = Object.keys(valid) as (keyof typeof valid)[];
-    const shortcuts = useShortcutStore.getState();
-    await shortcuts.resetAll();
-    for (const id of ids) await shortcuts.setBinding(id, valid[id] as string);
-    // Checked once all are in, so a swap of two keys survives; a key that still
-    // clashes (e.g. a Linux override meeting a Mac default) goes back to default.
-    let clashes = 0;
-    for (const id of ids)
-      if (findConflicts(id, effectiveBinding(id)).length) {
-        await shortcuts.resetBinding(id);
-        clashes++;
+    const total = Object.keys(given).length;
+    // Nothing this version knows (e.g. a file from a newer one): keep the current
+    // keys rather than wipe them. An empty object still means "all defaults".
+    if (total > 0 && ids.length === 0) skipped += total;
+    else {
+      const shortcuts = useShortcutStore.getState();
+      await shortcuts.resetAll();
+      for (const id of ids) await shortcuts.setBinding(id, valid[id] as string);
+      // Checked once all are in, so a swap of two keys survives; a key that still
+      // clashes (e.g. a Linux override meeting a Mac default) goes back to default.
+      // Repeated until stable: a reset key's default can clash with another import.
+      const live = new Set(ids);
+      let clashes = 0;
+      for (let changed = true; changed; ) {
+        changed = false;
+        for (const id of live)
+          if (findConflicts(id, effectiveBinding(id)).length) {
+            await shortcuts.resetBinding(id);
+            live.delete(id);
+            clashes++;
+            changed = true;
+          }
       }
-    applied += ids.length - clashes;
-    skipped += Object.keys(given).length - ids.length + clashes;
+      applied += ids.length - clashes;
+      skipped += total - ids.length + clashes;
+    }
   }
   return { applied, skipped };
 }

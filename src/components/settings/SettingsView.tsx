@@ -62,10 +62,21 @@ export default function SettingsView({ onClose }: { onClose: () => void }) {
       `[data-setting="${focusId}"]`,
     );
     el?.scrollIntoView?.({ block: "center" });
-    // The results list just unmounted; keep keyboard users on the row they picked.
-    el?.querySelector<HTMLElement>(
-      "input, button, [tabindex]:not([tabindex='-1'])",
-    )?.focus();
+    // The results list just unmounted; keep keyboard users on the row they picked:
+    // a shortcut's key button, else the first usable control, else the row itself.
+    const controls = el?.querySelectorAll<HTMLElement>(
+      "input:not([type='file']), select, textarea, button, [tabindex]:not([tabindex='-1'])",
+    );
+    const target =
+      el?.querySelector<HTMLElement>("[data-cap]") ??
+      [...(controls ?? [])].find(
+        (c) => !c.matches(":disabled") && !c.closest("[hidden]"),
+      );
+    if (target) target.focus();
+    else if (el) {
+      el.tabIndex = -1;
+      el.focus();
+    }
     el?.animate?.(
       [
         {

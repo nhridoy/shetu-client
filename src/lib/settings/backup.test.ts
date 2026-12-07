@@ -12,8 +12,13 @@ vi.mock("@tauri-apps/plugin-store", () => ({
   }),
 }));
 
+import { SHORTCUTS } from "@/lib/shortcuts/registry";
 import { useSettingsStore } from "@/stores/settings/settingsStore";
-import { useShortcutStore } from "@/stores/shortcuts/shortcutStore";
+import {
+  effectiveBinding,
+  findConflicts,
+  useShortcutStore,
+} from "@/stores/shortcuts/shortcutStore";
 import { useThemeStore } from "@/stores/themeStore";
 import { applyBackup, buildBackup } from "./backup";
 
@@ -57,6 +62,8 @@ describe("buildBackup", () => {
       "serialPortChoices",
       "openWithApps",
       "theme",
+      "lockAfterIdleMinutes",
+      "lockOnSystemLock",
     ])
       expect(b.settings).not.toHaveProperty(key);
   });
@@ -155,6 +162,43 @@ describe("applyBackup", () => {
       "terminal.closePane": "ctrl+shift+t",
     });
     expect(swap).toEqual({ applied: 2, skipped: 0 });
+  });
+
+  it("counts a settings section that isn't an object as skipped", async () => {
+    const result = await applyBackup({
+      app: "shetu",
+      version: 1,
+      settings: [],
+      theme: "nord",
+    });
+    expect(result).toEqual({ applied: 1, skipped: 1 });
+  });
+
+  it("keeps custom shortcuts when the file has no shortcut this version knows", async () => {
+    useShortcutStore.setState({ overrides: { "app.lock": "ctrl+alt+l" } });
+    const result = await applyBackup({
+      app: "shetu",
+      version: 1,
+      shortcuts: { "future.thing": "ctrl+x" },
+    });
+    expect(useShortcutStore.getState().overrides).toEqual({
+      "app.lock": "ctrl+alt+l",
+    });
+    expect(result).toEqual({ applied: 0, skipped: 1 });
+  });
+
+  it("leaves no two shortcuts on one key after resetting clashes", async () => {
+    await applyBackup({
+      app: "shetu",
+      version: 1,
+      shortcuts: {
+        "terminal.newTab": "ctrl+shift+w",
+        "terminal.closePane": "ctrl+alt+l",
+        "terminal.splitRight": "ctrl+alt+l",
+      },
+    });
+    for (const d of SHORTCUTS)
+      expect(findConflicts(d.id, effectiveBinding(d.id)), d.id).toEqual([]);
   });
 
   it("rejects anything that isn't a Shetu settings file", async () => {

@@ -130,13 +130,21 @@ impl KnownHosts {
 
     /// Forgets one host's key, so the next connection asks to verify it again.
     /// Returns whether an entry was removed; the file is rewritten only then.
+    /// The entry stays in memory if the file rewrite fails, so memory never
+    /// claims a host is forgotten while the file still trusts it.
     pub fn remove(&mut self, host: &str, port: u16) -> std::io::Result<bool> {
-        let before = self.entries.len();
-        self.entries.retain(|e| !(e.host == host && e.port == port));
-        if self.entries.len() == before {
+        let (gone, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut self.entries)
+            .into_iter()
+            .partition(|e| e.host == host && e.port == port);
+        self.entries = kept;
+        if gone.is_empty() {
             return Ok(false);
         }
-        self.write_file().map(|_| true)
+        if let Err(e) = self.write_file() {
+            self.entries.extend(gone);
+            return Err(e);
+        }
+        Ok(true)
     }
 
     /// Memory is emptied even if the file rewrite fails; the error is returned.
@@ -361,6 +369,18 @@ mod tests {
             ]
         );
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn known_hosts_remove_keeps_entry_when_write_fails() {
+        // A directory at the file's path makes every write fail.
+        let path = tmp_path();
+        std::fs::create_dir_all(&path).unwrap();
+        let mut kh = KnownHosts::load(&path);
+        kh.accept("web", 22, "fp-a");
+        assert!(kh.remove("web", 22).is_err());
+        assert_eq!(kh.check("web", 22, "fp-a"), HostKeyStatus::Known);
+        let _ = std::fs::remove_dir_all(&path);
     }
 
     #[test]

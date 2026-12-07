@@ -88,11 +88,20 @@ export default function Layout() {
   const workspaceModal = useModal();
   const presetModal = useModal();
   const settingsModal = useModal();
-  useShortcut("app.settings", settingsModal.show);
+  // Not over Save Workspace / Save Preset: those paint above Settings, so it would
+  // take the keyboard while hidden behind them.
+  const openSettings = () => {
+    if (!workspaceModal.open && !presetModal.open) settingsModal.show();
+  };
+  useShortcut("app.settings", openSettings);
+  const activeTabId = useTerminalStore((s) => s.activeTabId);
   // Settings is a dialog over the page; a shortcut or palette action that changes
   // the page or the active terminal tab closes it.
   // biome-ignore lint/correctness/useExhaustiveDependencies: runs per view change
-  useEffect(() => settingsModal.hide(), [location.pathname, activeView]);
+  useEffect(
+    () => settingsModal.hide(),
+    [location.pathname, activeView, activeTabId],
+  );
   const [presetTargetTabId, setPresetTargetTabId] = useState<string | null>(
     null,
   );
@@ -245,7 +254,7 @@ export default function Layout() {
   // Updated after commit so the menu only ever sees committed route state.
   useLayoutEffect(() => {
     appActionRef.current = (id) => {
-      if (id === "settings") settingsModal.show();
+      if (id === "settings") openSettings();
       else if (id === "new-tab")
         guarded(() =>
           showTerminalTab(useTerminalStore.getState().addEmptyTab()),
@@ -330,7 +339,7 @@ export default function Layout() {
           setActiveView={setActiveView}
           sidebarOpen={sidebarOpen}
           setSidebarOpen={setSidebarOpen}
-          onOpenSettings={settingsModal.show}
+          onOpenSettings={openSettings}
           onSaveWorkspace={() => {
             const currentTabs = useTerminalStore.getState().tabs;
             const payload = serializeWorkspaceLayout(currentTabs);
@@ -360,7 +369,7 @@ export default function Layout() {
             isOpen={sidebarOpen}
             isMobile={isMobile}
             onClose={() => setSidebarOpen(false)}
-            onOpenSettings={settingsModal.show}
+            onOpenSettings={openSettings}
           />
         )}
 

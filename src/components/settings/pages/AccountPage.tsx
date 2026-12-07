@@ -57,6 +57,10 @@ export default function AccountPage() {
     defaultValues: changePasswordFormDefaultValues,
   });
 
+  // One account request at a time: both forms write the same user record.
+  const busy =
+    profileForm.formState.isSubmitting || passwordForm.formState.isSubmitting;
+
   const saveProfile = async (data: ProfileFormSchema) => {
     setProfileStatus(null);
     try {
@@ -127,11 +131,7 @@ export default function AccountPage() {
             </div>
             <div className="flex items-center justify-end gap-3">
               <StatusLine status={profileStatus} />
-              <Button
-                type="submit"
-                size="sm"
-                disabled={profileForm.formState.isSubmitting}
-              >
+              <Button type="submit" size="sm" disabled={busy}>
                 Save profile
               </Button>
             </div>
@@ -175,11 +175,7 @@ export default function AccountPage() {
             </div>
             <div className="flex items-center justify-end gap-3">
               <StatusLine status={passwordStatus} />
-              <Button
-                type="submit"
-                size="sm"
-                disabled={passwordForm.formState.isSubmitting}
-              >
+              <Button type="submit" size="sm" disabled={busy}>
                 Change password
               </Button>
             </div>
