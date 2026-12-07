@@ -121,11 +121,12 @@ export default function Layout() {
     } else if (location.pathname === "/editor") {
       setActiveView("editor");
     } else if (location.pathname === "/terminal") {
-      setActiveView(useTerminalStore.getState().activeTabId ?? "terminal");
+      // Also follows Next/Previous Tab shortcuts, which change the store only.
+      setActiveView(activeTabId ?? "terminal");
     } else if (isVaultPage) {
       setActiveView("vault");
     }
-  }, [location.pathname, isVaultPage]);
+  }, [location.pathname, isVaultPage, activeTabId]);
 
   useEffect(() => {
     const checkMobile = () => setIsMobile(window.innerWidth < 1024);

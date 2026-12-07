@@ -72,12 +72,45 @@ export function buildBackup(): SettingsBackup {
 const isObject = (v: unknown): v is Record<string, unknown> =>
   !!v && typeof v === "object" && !Array.isArray(v);
 
+// Older versions exported a flat object of these keys, with no app or version.
+const LEGACY_KEYS = [
+  "theme",
+  "fontSize",
+  "fontFamily",
+  "cursorStyle",
+  "cursorBlink",
+  "scrollback",
+  "bellStyle",
+];
+
+function normalize(raw: unknown): Record<string, unknown> | null {
+  if (!isObject(raw)) return null;
+  if (raw.app === "shetu" && raw.version === 1) return raw;
+  if (raw.app === undefined && LEGACY_KEYS.some((k) => Object.hasOwn(raw, k))) {
+    const { theme, ...settings } = raw;
+    return { app: "shetu", version: 1, settings, theme };
+  }
+  return null;
+}
+
+// One import at a time, even across remounts of the page: two files applied
+// together would interleave their shortcut resets and leave a mix of both.
+let queue: Promise<unknown> = Promise.resolve();
+
 /** Applies every value that passes its check; anything else is counted and left alone. */
-export async function applyBackup(
-  raw: unknown,
+export function applyBackup(
+  input: unknown,
 ): Promise<{ applied: number; skipped: number }> {
-  if (!isObject(raw) || raw.app !== "shetu" || raw.version !== 1)
-    throw new Error("Not a Shetu settings file");
+  const run = queue.then(() => apply(input));
+  queue = run.catch(() => {});
+  return run;
+}
+
+async function apply(
+  input: unknown,
+): Promise<{ applied: number; skipped: number }> {
+  const raw = normalize(input);
+  if (!raw) throw new Error("Not a Shetu settings file");
   let applied = 0;
   let skipped = 0;
 

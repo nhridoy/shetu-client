@@ -201,11 +201,44 @@ describe("applyBackup", () => {
       expect(findConflicts(d.id, effectiveBinding(d.id)), d.id).toEqual([]);
   });
 
+  it("imports a flat file exported by older versions", async () => {
+    const result = await applyBackup({
+      theme: "nord",
+      fontSize: 16,
+      cursorBlink: false,
+      bellStyle: "nope",
+    });
+    expect(useThemeStore.getState().currentTheme).toBe("nord");
+    expect(useSettingsStore.getState().settings.fontSize).toBe(16);
+    expect(useSettingsStore.getState().settings.cursorBlink).toBe(false);
+    expect(result).toEqual({ applied: 3, skipped: 1 });
+  });
+
+  it("runs imports one at a time so two files never mix", async () => {
+    await Promise.all([
+      applyBackup({
+        app: "shetu",
+        version: 1,
+        shortcuts: { "app.lock": "ctrl+alt+l" },
+      }),
+      applyBackup({
+        app: "shetu",
+        version: 1,
+        shortcuts: { "terminal.newTab": "ctrl+alt+n" },
+      }),
+    ]);
+    expect(useShortcutStore.getState().overrides).toEqual({
+      "terminal.newTab": "ctrl+alt+n",
+    });
+  });
+
   it("rejects anything that isn't a Shetu settings file", async () => {
     for (const raw of [
       null,
       "x",
       [],
+      {},
+      { other: 1 },
       { app: "other" },
       { app: "shetu", version: 2 },
     ])
