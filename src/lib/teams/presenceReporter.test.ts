@@ -390,4 +390,28 @@ describe("presence reporter", () => {
     for (const [body] of mocks.report.mock.calls)
       expect(body).toEqual({ visible: false, hosts: [] });
   });
+
+  it("hides again after a report whose outcome is unknown", async () => {
+    const off = () =>
+      useSettingsStore.setState((st) => ({
+        settings: { ...st.settings, sharePresence: false },
+      }));
+    off();
+    setTabs(tab(leaf("p1", "web")));
+    stop = startPresenceReporter();
+    await flush();
+    // The server may have applied this one even though the reply was lost.
+    mocks.report.mockRejectedValueOnce(new Error("connection reset"));
+    useSettingsStore.setState((st) => ({
+      settings: { ...st.settings, sharePresence: true },
+    }));
+    await flush();
+    off();
+    await flush();
+    expect(mocks.report).toHaveBeenCalledTimes(3);
+    expect(mocks.report).toHaveBeenLastCalledWith({
+      visible: false,
+      hosts: [],
+    });
+  });
 });

@@ -103,6 +103,8 @@ export function startPresenceReporter(): () => void {
       if (err instanceof TeamApiError && err.status >= 400 && err.status < 500)
         return;
       if (stopped) return;
+      // The server may have applied it anyway: don't let a match with the old report skip the next.
+      sent = null;
       retryTimer = setTimeout(enqueue, retryMs);
       retryMs = Math.min(retryMs * 2, RETRY_MAX_MS);
     }
