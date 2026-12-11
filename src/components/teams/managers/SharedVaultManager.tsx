@@ -23,6 +23,8 @@ export default function SharedVaultManager({
     deleteSharedVault,
     rotateSharedVault,
   } = useSharedVaultStore();
+  // A new or just-unblocked vault is opened only once the vault list has it.
+  const listedVaults = useVaultStore((s) => s.vaults);
   const [name, setName] = useState("");
   const pendingVaultId = useRef<string | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
@@ -219,6 +221,7 @@ export default function SharedVaultManager({
                     type="button"
                     variant="ghost"
                     size="sm"
+                    disabled={!listedVaults.some((v) => v.id === vault.id)}
                     onClick={() =>
                       void useVaultStore.getState().switchVault(vault.id)
                     }
