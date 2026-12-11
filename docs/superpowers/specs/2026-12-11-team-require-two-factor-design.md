@@ -42,9 +42,13 @@ port-forward allow-list and export ban can only be guard rails inside this app.
   `name` becomes optional; at least one field is required. Turning it on is refused with 409
   `TWO_FACTOR_NEEDED` unless the actor has two-factor. Audit action `policy_changed`, detail
   `require_two_factor=on|off`. The route group already sends `changed` to members.
-- Enforcement (one rule: no vault data while blocked):
-  - `sync.accessibleVault`: a team vault is not allowed for a blocked member (pull and push refuse,
-    as for a non-member).
+- Enforcement (one rule: no vault data while blocked). Blocked requests get **423**
+  `TWO_FACTOR_REQUIRED`, never 403: clients read a 403 on a vault as "access revoked" and mark the
+  vault revoked, which a later unblock at the same key epoch can't undo (found in review).
+  - item pull and push: 423 for a blocked member of the vault's team;
+  - `GET /vaults/:id/key-envelope`: 423;
+  - key rotation (snapshot, stage, commit; it reads every encrypted row): 423;
+  - `GET /teams/:id/vaults`: empty list for a blocked member.
   - `staleTeamEnvelopes`: skips blocked teams' vaults (no keys).
   - `teamSyncSnapshot`: each team gets `blocked` (omitted when empty); a blocked team's `vaults` are
     left out. Members stay, so the client's member list and key rotation keep working.
@@ -70,5 +74,10 @@ port-forward allow-list and export ban can only be guard rails inside this app.
 ## Known limits
 
 - Data already on a blocked member's device stays there (hidden in the app, not erased).
-- Older clients ignore `blocked`; they keep showing cached data and get refused on sync.
+- Older clients ignore `blocked`; they keep showing cached data, and their syncs of that vault fail
+  with 423 and retry (nothing is marked revoked).
+- `team_vault_blocked` matches the team by id across local accounts; two accounts on one device in
+  the same team could see each other's blocked flag (rare; left for later).
+- `GET /teams/:id/presence` still shows a blocked member which host ids teammates are on (opaque
+  ids, no names without vault data).
 - Server must deploy before the client release.
