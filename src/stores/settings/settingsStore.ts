@@ -32,6 +32,8 @@ export interface AppSettings {
   lockOnSystemLock: boolean;
   /** "Open with…" app per file extension, for remote edits. */
   openWithApps: Record<string, string>;
+  /** Teammates see this device online and the shared hosts it is connected to. Device-local. */
+  sharePresence: boolean;
 }
 
 export const LOCK_IDLE_MINUTES = [0, 1, 5, 15, 30, 60] as const;
@@ -56,6 +58,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   lockAfterIdleMinutes: 0,
   lockOnSystemLock: true,
   openWithApps: {},
+  sharePresence: true,
 };
 
 const SSH_TERMS: string[] = ["xterm-256color", "xterm", "vt100"];
@@ -162,7 +165,8 @@ function parseValue(key: string, value: unknown): unknown {
     key === "cursorBlink" ||
     key === "recordTerminalOutput" ||
     key === "trustNewHosts" ||
-    key === "lockOnSystemLock"
+    key === "lockOnSystemLock" ||
+    key === "sharePresence"
   ) {
     return typeof value === "boolean" ? value : value === "true";
   }
