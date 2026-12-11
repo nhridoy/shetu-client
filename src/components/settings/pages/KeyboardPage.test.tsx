@@ -9,7 +9,7 @@ vi.mock("@tauri-apps/plugin-store", () => ({
 
 import { useKeyboardShortcuts } from "@/hooks/useKeyboardShortcuts";
 import { useShortcutStore } from "@/stores/shortcuts/shortcutStore";
-import KeyboardTab from "./KeyboardTab";
+import KeyboardPage from "./KeyboardPage";
 
 (
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
@@ -48,7 +48,7 @@ function setup(onNewTab?: () => void) {
   act(() =>
     root.render(
       <>
-        <KeyboardTab />
+        <KeyboardPage />
         {onNewTab && <NewTabProbe onNewTab={onNewTab} />}
       </>,
     ),
@@ -77,7 +77,7 @@ function setup(onNewTab?: () => void) {
 
 const overrides = () => useShortcutStore.getState().overrides;
 
-describe("KeyboardTab", () => {
+describe("KeyboardPage", () => {
   it("lists_every_shortcut_by_context", () => {
     const { container } = setup();
     for (const h of ["App-wide", "Terminal", "File browser", "Editor"])

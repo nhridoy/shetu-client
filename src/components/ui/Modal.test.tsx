@@ -129,3 +129,31 @@ describe("Modal (mac panel)", () => {
     expect(document.activeElement?.textContent).toBe("Child action");
   });
 });
+
+describe("Modal bare", () => {
+  it("is a fixed-height centred panel that never clicks a button on Enter", () => {
+    const danger = vi.fn();
+    mount(
+      <Modal bare ariaLabel="Settings" maxWidth="max-w-5xl" onClose={() => {}}>
+        <input aria-label="Scrollback" />
+        <button type="button" onClick={danger}>
+          Delete account
+        </button>
+      </Modal>,
+    );
+    const dialog = document.querySelector('[role="dialog"]') as HTMLElement;
+    expect(dialog.className).toContain("inset-0");
+    expect(dialog.className).toContain("items-center");
+    const panel = dialog.firstElementChild as HTMLElement;
+    expect(panel.className).toContain("max-w-5xl");
+    expect(panel.className).toContain("h-[min(800px,90vh)]");
+    const input = document.querySelector("input") as HTMLInputElement;
+    input.focus();
+    act(() => {
+      input.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Enter", bubbles: true }),
+      );
+    });
+    expect(danger).not.toHaveBeenCalled();
+  });
+});

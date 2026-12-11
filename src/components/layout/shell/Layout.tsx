@@ -8,7 +8,8 @@ import CommandPalette from "@/components/layout/palette/CommandPalette";
 import AppSidebar from "@/components/layout/shell/AppSidebar";
 import Header from "@/components/layout/shell/Header";
 
-import SettingsModal from "@/components/settings/modal/SettingsModal";
+import SettingsView from "@/components/settings/SettingsView";
+import Modal from "@/components/ui/Modal";
 import WorkspaceForm from "@/components/workspaces/forms/WorkspaceForm";
 import { useLayoutDragDrop } from "@/hooks/layout/useLayoutDragDrop";
 import { useWindowCloseGuard } from "@/hooks/layout/useWindowCloseGuard";
@@ -87,7 +88,20 @@ export default function Layout() {
   const workspaceModal = useModal();
   const presetModal = useModal();
   const settingsModal = useModal();
-  useShortcut("app.settings", settingsModal.show);
+  // Not over Save Workspace / Save Preset: those paint above Settings, so it would
+  // take the keyboard while hidden behind them.
+  const openSettings = () => {
+    if (!workspaceModal.open && !presetModal.open) settingsModal.show();
+  };
+  useShortcut("app.settings", openSettings);
+  const activeTabId = useTerminalStore((s) => s.activeTabId);
+  // Settings is a dialog over the page; a shortcut or palette action that changes
+  // the page or the active terminal tab closes it.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: runs per view change
+  useEffect(
+    () => settingsModal.hide(),
+    [location.pathname, activeView, activeTabId],
+  );
   const [presetTargetTabId, setPresetTargetTabId] = useState<string | null>(
     null,
   );
@@ -107,11 +121,12 @@ export default function Layout() {
     } else if (location.pathname === "/editor") {
       setActiveView("editor");
     } else if (location.pathname === "/terminal") {
-      setActiveView(useTerminalStore.getState().activeTabId ?? "terminal");
+      // Also follows Next/Previous Tab shortcuts, which change the store only.
+      setActiveView(activeTabId ?? "terminal");
     } else if (isVaultPage) {
       setActiveView("vault");
     }
-  }, [location.pathname, isVaultPage]);
+  }, [location.pathname, isVaultPage, activeTabId]);
 
   useEffect(() => {
     const checkMobile = () => setIsMobile(window.innerWidth < 1024);
@@ -240,7 +255,7 @@ export default function Layout() {
   // Updated after commit so the menu only ever sees committed route state.
   useLayoutEffect(() => {
     appActionRef.current = (id) => {
-      if (id === "settings") settingsModal.show();
+      if (id === "settings") openSettings();
       else if (id === "new-tab")
         guarded(() =>
           showTerminalTab(useTerminalStore.getState().addEmptyTab()),
@@ -325,7 +340,7 @@ export default function Layout() {
           setActiveView={setActiveView}
           sidebarOpen={sidebarOpen}
           setSidebarOpen={setSidebarOpen}
-          onOpenSettings={settingsModal.show}
+          onOpenSettings={openSettings}
           onSaveWorkspace={() => {
             const currentTabs = useTerminalStore.getState().tabs;
             const payload = serializeWorkspaceLayout(currentTabs);
@@ -355,7 +370,7 @@ export default function Layout() {
             isOpen={sidebarOpen}
             isMobile={isMobile}
             onClose={() => setSidebarOpen(false)}
-            onOpenSettings={settingsModal.show}
+            onOpenSettings={openSettings}
           />
         )}
 
@@ -376,6 +391,17 @@ export default function Layout() {
           <Outlet />
         </main>
 
+        {/* Before the other dialogs, so one opened over Settings paints above it. */}
+        {settingsModal.open && (
+          <Modal
+            bare
+            ariaLabel="Settings"
+            maxWidth="max-w-5xl"
+            onClose={settingsModal.hide}
+          >
+            <SettingsView onClose={settingsModal.hide} />
+          </Modal>
+        )}
         {workspaceModal.open && (
           <WorkspaceForm
             title="Save Workspace"
@@ -400,10 +426,6 @@ export default function Layout() {
               setPresetTargetTabId(null);
             }}
           />
-        )}
-
-        {settingsModal.open && (
-          <SettingsModal onClose={() => settingsModal.hide()} />
         )}
       </div>
       <UnsavedChangesDialog />

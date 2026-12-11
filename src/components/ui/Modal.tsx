@@ -13,6 +13,11 @@ interface ModalProps {
   closeOnBackdrop?: boolean;
   hideClose?: boolean;
   zClass?: string;
+  /**
+   * The children own the whole panel (no title bar or padding) at a fixed height, so
+   * a dialog with its own sidebar doesn't resize as its pages change.
+   */
+  bare?: boolean;
 }
 
 const FOCUSABLE_SELECTOR =
@@ -56,6 +61,7 @@ export default function Modal({
   closeOnBackdrop = false,
   hideClose = false,
   zClass = "z-50",
+  bare = false,
 }: ModalProps) {
   const titleId = useId();
   const overlayRef = useRef<HTMLDivElement>(null);
@@ -65,6 +71,8 @@ export default function Modal({
   onCloseRef.current = onClose;
   const hideCloseRef = useRef(hideClose);
   hideCloseRef.current = hideClose;
+  const bareRef = useRef(bare);
+  bareRef.current = bare;
 
   useEffect(() => {
     if (!open) return;
@@ -96,7 +104,8 @@ export default function Modal({
         if (!hideCloseRef.current) onCloseRef.current();
         return;
       }
-      if (e.key === "Enter") {
+      // A bare dialog has many independent actions, none of them "primary".
+      if (e.key === "Enter" && !bareRef.current) {
         if (panelRef.current && !panelRef.current.contains(e.target as Node))
           return;
         const tag = (e.target as HTMLElement).tagName;
@@ -150,7 +159,7 @@ export default function Modal({
       <div
         ref={panelRef}
         tabIndex={-1}
-        className={`bg-dark-900 rounded-[10px] border border-dark-700/60 shadow-2xl shadow-black/40 w-full ${maxWidth} max-h-[90vh] flex flex-col outline-none`}
+        className={`bg-dark-900 rounded-[10px] border border-dark-700/60 shadow-2xl shadow-black/40 w-full ${maxWidth} ${bare ? "h-[min(800px,90vh)] overflow-hidden" : "max-h-[90vh]"} flex flex-col outline-none`}
       >
         {title && (
           <div className="flex items-center justify-between h-11 px-4 border-b border-dark-700 shrink-0">
@@ -170,7 +179,10 @@ export default function Modal({
             )}
           </div>
         )}
-        <div ref={bodyRef} className="overflow-y-auto p-5">
+        <div
+          ref={bodyRef}
+          className={bare ? "flex-1 min-h-0 flex" : "overflow-y-auto p-5"}
+        >
           {children}
         </div>
       </div>
