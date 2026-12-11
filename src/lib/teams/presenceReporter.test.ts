@@ -13,6 +13,8 @@ const mocks = vi.hoisted(() => {
     report: vi.fn(async (_body: unknown) => {}),
     rows,
     listRows: vi.fn(rows),
+    // Pane id → the protocol its session resolved when it connected.
+    kinds: {} as Record<string, string>,
   };
 });
 vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke }));
@@ -29,6 +31,12 @@ vi.mock("@/lib/db/db", async (orig) => ({
   ...(await orig<typeof import("@/lib/db/db")>()),
   listRows: mocks.listRows,
 }));
+vi.mock("@/lib/terminal/sessionManager", () => ({
+  getSession: (paneId: string) =>
+    mocks.kinds[paneId]
+      ? { params: { connectionType: mocks.kinds[paneId] } }
+      : undefined,
+}));
 vi.mock("@/lib/api/teams", async (orig) => {
   const real = await orig<typeof import("@/lib/api/teams")>();
   return {
@@ -38,7 +46,6 @@ vi.mock("@/lib/api/teams", async (orig) => {
 });
 
 import { TeamApiError } from "@/lib/api/teams";
-import { useHostStore } from "@/stores/hosts/hostStore";
 import { useSettingsStore } from "@/stores/settings/settingsStore";
 import { useSyncStore } from "@/stores/sync/syncStore";
 import { useSharedVaultStore } from "@/stores/teams/sharedVaultStore";
@@ -91,13 +98,7 @@ beforeEach(() => {
     settings: { ...s.settings, sharePresence: true },
     whenLoaded: async () => {},
   }));
-  // "tty" is a saved serial host; the pane alone may not say so.
-  useHostStore.setState({
-    getDecryptedHost: async (id: string) => ({
-      id,
-      protocol: id === "tty" ? "serial" : "ssh",
-    }),
-  } as never);
+  mocks.kinds = {};
   // The Teams page shows one team; the reporter must not depend on which.
   useSharedVaultStore.setState({ sharedVaults: [] } as never);
   useVaultStore.setState({
@@ -262,6 +263,8 @@ describe("presence reporter", () => {
   });
 
   it("never reports serial sessions", async () => {
+    // p2's pane doesn't say; its session resolved serial when it connected.
+    mocks.kinds = { p2: "serial", p3: "ssh" };
     setTabs(
       tab(
         leaf("p1", "web", true, "serial"),
@@ -352,5 +355,39 @@ describe("presence reporter", () => {
       visible: true,
       hosts: [{ vault_id: "team-vault", item_id: "web" }],
     });
+  });
+
+  it("goes by the session's protocol even after the saved host is edited", async () => {
+    // "tty" connected as serial, then was edited to SSH while still connected.
+    mocks.kinds = { p1: "serial", p2: "ssh" };
+    setTabs(tab(leaf("p1", "tty"), leaf("p2", "web")));
+    stop = startPresenceReporter();
+    await flush();
+    expect(mocks.report).toHaveBeenLastCalledWith({
+      visible: true,
+      hosts: [{ vault_id: "team-vault", item_id: "web" }],
+    });
+  });
+
+  it("sends nothing visible once sharing is turned off mid-report", async () => {
+    let rowsReady: () => void = () => {};
+    mocks.listRows.mockImplementation(
+      (t: string, vaultId: string) =>
+        new Promise((r) => {
+          rowsReady = () => r(mocks.rows(t, vaultId));
+        }),
+    );
+    setTabs(tab(leaf("p1", "web")));
+    stop = startPresenceReporter();
+    await flush();
+    useSettingsStore.setState((st) => ({
+      settings: { ...st.settings, sharePresence: false },
+    }));
+    mocks.listRows.mockImplementation(mocks.rows);
+    rowsReady();
+    await flush();
+    expect(mocks.report).toHaveBeenCalled();
+    for (const [body] of mocks.report.mock.calls)
+      expect(body).toEqual({ visible: false, hosts: [] });
   });
 });

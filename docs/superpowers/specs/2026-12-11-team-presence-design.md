@@ -52,7 +52,9 @@ restart the same service or debug the same box without knowing. Builds on the li
 - Reporter (runs while signed in to a server):
   - computes the set of connected panes' host ids that sit in a team vault (looked up with
     `listRows("hosts", vaultId)` for every synced team vault of every team, not only the team the
-    Teams page shows); serial panes and hosts whose protocol is serial are left out; if any team
+    Teams page shows); sessions that connected as serial are left out (the protocol the session resolved,
+    not the saved host's, which can be edited mid-session); the switch is checked again right
+    before sending, so turning it off mid-report never sends hosts; if any team
     vault can't be read, nothing is sent (no partial list) and the report is retried;
   - waits for saved settings to load before the first report;
   - sends `PUT /me/presence` when the live stream connects, when that set changes, when the

@@ -1,7 +1,7 @@
 import { type PresenceHost, TeamApiError, teamsApi } from "@/lib/api/teams";
 import { findAllLeaves } from "@/lib/common/treeUtils";
 import { listRows } from "@/lib/db/db";
-import { hostProtocol, useHostStore } from "@/stores/hosts/hostStore";
+import { getSession } from "@/lib/terminal/sessionManager";
 import { useSettingsStore } from "@/stores/settings/settingsStore";
 import { useSyncStore } from "@/stores/sync/syncStore";
 import { useTerminalStore } from "@/stores/terminal/terminalStore";
@@ -26,14 +26,15 @@ const teamVaultIds = () =>
 function connectedHostIds(): string[] {
   const ids = new Set<string>();
   for (const tab of useTerminalStore.getState().tabs)
-    // A serial line is local hardware, not a shared host session.
-    for (const leaf of findAllLeaves(tab.root))
-      if (
-        leaf.connectionStatus === "connected" &&
-        leaf.hostId &&
-        leaf.connectionType !== "serial"
-      )
-        ids.add(leaf.hostId);
+    for (const leaf of findAllLeaves(tab.root)) {
+      if (leaf.connectionStatus !== "connected" || !leaf.hostId) continue;
+      // A serial line is local hardware, not a shared host session. The session holds the
+      // protocol it actually connected with; the pane may not say, and the saved host can be
+      // edited while connected.
+      const kind =
+        getSession(leaf.id)?.params.connectionType ?? leaf.connectionType;
+      if (kind !== "serial") ids.add(leaf.hostId);
+    }
   return [...ids].sort();
 }
 
@@ -51,12 +52,8 @@ async function presenceBody(): Promise<{
   const hosts: PresenceHost[] = [];
   if (ids.size > 0)
     for (const vaultId of teamVaultIds())
-      for (const row of await listRows("hosts", vaultId)) {
-        if (!ids.has(row.id)) continue;
-        const host = await useHostStore.getState().getDecryptedHost(row.id);
-        if (host && hostProtocol(host) !== "serial")
-          hosts.push({ vault_id: vaultId, item_id: row.id });
-      }
+      for (const row of await listRows("hosts", vaultId))
+        if (ids.has(row.id)) hosts.push({ vault_id: vaultId, item_id: row.id });
   hosts.sort(
     (a, b) =>
       a.vault_id.localeCompare(b.vault_id) ||
@@ -90,7 +87,10 @@ export function startPresenceReporter(): () => void {
     try {
       // Before settings load, sharePresence is the default, not the user's choice.
       await useSettingsStore.getState().whenLoaded();
-      const body = await presenceBody();
+      let body = await presenceBody();
+      // Turned off while the host list was being read: never send it.
+      if (!useSettingsStore.getState().settings.sharePresence)
+        body = { visible: false, hosts: [] };
       const json = JSON.stringify(body);
       if (stopped || json === sent) return;
       await teamsApi.reportPresence(body);
