@@ -139,6 +139,39 @@ describe("vaultStore", () => {
     const { vaults, currentVaultId } = useVaultStore.getState();
     expect(vaults.map((vault) => vault.id)).toEqual(["v1"]);
     expect(currentVaultId).toBe("v1");
+    // Blocked is per account: another account on this device may be allowed.
+    expect(invoke).toHaveBeenCalledWith("team_vault_recovery_status", {
+      vaultId: "v2",
+      accountId: "u1",
+    });
+  });
+
+  it("an older refresh finishing last can't bring back a vault a newer one hid", async () => {
+    mockList.mockResolvedValue([
+      vaultRow({ id: "v1", kind: "personal" }),
+      vaultRow({ id: "v2", is_default: 0, name: "Team" }),
+    ]);
+    let releaseOld: (state: { state: string }) => void = () => {};
+    let calls = 0;
+    vi.mocked(invoke).mockImplementation((async (cmd: string) => {
+      if (cmd === "is_team_vault") return true;
+      if (cmd !== "team_vault_recovery_status") return false;
+      calls += 1;
+      // The first refresh's v2 lookup is slow and saw the vault before it was blocked.
+      if (calls === 2)
+        return new Promise((r) => {
+          releaseOld = r;
+        });
+      return { state: calls > 2 ? "blocked" : "ready" };
+    }) as never);
+    const old = useVaultStore.getState().fetchVaults();
+    await vi.waitFor(() => expect(calls).toBe(2));
+    await useVaultStore.getState().fetchVaults();
+    releaseOld({ state: "ready" });
+    await old;
+    expect(useVaultStore.getState().vaults.map((v) => v.id)).not.toContain(
+      "v2",
+    );
   });
 
   it("fetchVaults does not create vaults, only reads local rows", async () => {

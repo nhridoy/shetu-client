@@ -48,6 +48,9 @@ interface VaultState {
   clearError: () => void;
 }
 
+// Refreshes overlap (sync, team sync, unlock); only the newest may set the list.
+let fetchGeneration = 0;
+
 function getUserId(): string {
   return useAuthStore.getState().user?.id ?? "";
 }
@@ -87,6 +90,7 @@ export const useVaultStore = create<VaultState>((set, get) => ({
   error: null,
 
   fetchVaults: async () => {
+    const generation = ++fetchGeneration;
     set({ isLoading: true, error: null });
     try {
       // Vaults are per-user rows; the vault_id arg is ignored for them.
@@ -125,6 +129,7 @@ export const useVaultStore = create<VaultState>((set, get) => ({
           const status = isShared
             ? await invoke<{ state: string }>("team_vault_recovery_status", {
                 vaultId: row.id,
+                accountId: getUserId(),
               })
             : null;
           return { ...toVaultItem(row), isShared, accessState: status?.state };
@@ -132,6 +137,7 @@ export const useVaultStore = create<VaultState>((set, get) => ({
       );
       // A team policy (e.g. required two-factor) holds back its data: hidden, kept, not synced.
       const vaults = listed.filter((vault) => vault.accessState !== "blocked");
+      if (generation !== fetchGeneration) return;
       const current = get().currentVaultId;
       const selected =
         vaults.find((vault) => vault.id === current) ??

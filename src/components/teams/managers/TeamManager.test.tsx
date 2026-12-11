@@ -7,6 +7,7 @@ const state = {
   selectedTeam: null as Record<string, unknown> | null,
 };
 const noop = vi.fn().mockResolvedValue(undefined);
+const setRequireTwoFactor = vi.fn();
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: async () => () => {} }));
@@ -18,7 +19,7 @@ vi.mock("@/lib/api/teams", async (orig) => {
   return { ...real, teamsApi: { ...real.teamsApi, presence: presence.get } };
 });
 vi.mock("@/components/teams/managers/SharedVaultManager", () => ({
-  default: () => null,
+  default: () => <div data-shared-vaults />,
 }));
 vi.mock("@/components/teams/managers/RevokedTeamEditsPanel", () => ({
   default: () => null,
@@ -28,16 +29,20 @@ vi.mock("@/stores/auth/authStore", () => ({
     sel({ user: { id: "me", public_key: "" } }),
 }));
 vi.mock("@/stores/teams/teamStore", () => ({
-  useTeamStore: () => ({
-    teams: state.selectedTeam ? [state.selectedTeam] : [],
-    selectedTeam: state.selectedTeam,
-    fetchTeams: noop,
-    fetchTeamDetails: noop,
-    fetchMyInvites: noop,
-    pendingInvites: [],
-    error: null,
-    isLoading: false,
-  }),
+  useTeamStore: (pick?: (s: unknown) => unknown) => {
+    const store = {
+      teams: state.selectedTeam ? [state.selectedTeam] : [],
+      selectedTeam: state.selectedTeam,
+      fetchTeams: noop,
+      fetchTeamDetails: noop,
+      fetchMyInvites: noop,
+      setRequireTwoFactor,
+      pendingInvites: [],
+      error: null,
+      isLoading: false,
+    };
+    return pick ? pick(store) : store;
+  },
 }));
 
 import TeamManager from "./TeamManager";
@@ -70,6 +75,30 @@ function render(t: Record<string, unknown>) {
   act(() => root.render(<TeamManager />));
   return { container, root };
 }
+
+describe("required two-factor", () => {
+  it("a change still pending on one team doesn't lock the switch on another", async () => {
+    setRequireTwoFactor.mockReturnValue(new Promise(() => {}));
+    const { container, root } = render(team({ ownerId: "me" }));
+    const toggle = () =>
+      container.querySelector<HTMLButtonElement>("#team-require-two-factor");
+    await act(async () => toggle()?.click());
+    expect(toggle()?.disabled).toBe(true);
+    state.selectedTeam = team({ id: "t2", ownerId: "me" });
+    act(() => root.render(<TeamManager />));
+    expect(toggle()?.disabled).toBe(false);
+  });
+
+  it("doesn't offer a blocked team's cached vaults to open", () => {
+    const { container, root } = render(
+      team({ blocked: "two_factor_required" }),
+    );
+    expect(container.querySelector("[data-shared-vaults]")).toBeNull();
+    state.selectedTeam = team({});
+    act(() => root.render(<TeamManager />));
+    expect(container.querySelector("[data-shared-vaults]")).not.toBeNull();
+  });
+});
 
 describe("team deletion banner", () => {
   it("banner_shows_for_scheduled_owner", () => {

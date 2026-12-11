@@ -1225,11 +1225,11 @@ pub fn team_vault_meta(
 }
 
 /// True when the server holds back this team vault's data from this account (a team policy).
-pub fn team_vault_blocked(db: &LocalDb, vault_id: &str) -> Result<bool, String> {
+pub fn team_vault_blocked(db: &LocalDb, vault_id: &str, account_id: &str) -> Result<bool, String> {
     let conn = db.conn.lock().map_err(|e| e.to_string())?;
     conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM team_vaults tv JOIN team_records tr ON tr.id = tv.team_id WHERE tv.vault_id = ?1 AND tr.blocked <> '')",
-        [vault_id],
+        "SELECT EXISTS(SELECT 1 FROM team_vaults tv JOIN team_records tr ON tr.id = tv.team_id WHERE tv.vault_id = ?1 AND tr.account_id = ?2 AND tr.blocked <> '')",
+        [vault_id, account_id],
         |row| row.get(0),
     )
     .map_err(|e| e.to_string())
@@ -3944,12 +3944,15 @@ mod team_sync_tests {
 
         let blocked = r#","require_two_factor":true,"blocked":"two_factor_required""#;
         assert_eq!(apply(&wire(blocked)), (true, "two_factor_required".to_string()));
-        assert!(team_vault_blocked(&db, vault_id).unwrap());
+        assert!(team_vault_blocked(&db, vault_id, account_id).unwrap());
+        // Another account on this device in the same team isn't blocked by this one's flag.
+        let other = "8e7b3d3a-9f6d-4a52-a7d1-e7088f48da68";
+        assert!(!team_vault_blocked(&db, vault_id, other).unwrap());
 
         // Two-factor turned on: the next snapshot has no reason, and the vault comes back.
         assert_eq!(apply(&wire(r#","require_two_factor":true"#)), (true, String::new()));
-        assert!(!team_vault_blocked(&db, vault_id).unwrap());
-        assert!(!team_vault_blocked(&db, "not-a-team-vault").unwrap());
+        assert!(!team_vault_blocked(&db, vault_id, account_id).unwrap());
+        assert!(!team_vault_blocked(&db, "not-a-team-vault", account_id).unwrap());
     }
 
     #[test]

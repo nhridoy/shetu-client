@@ -476,10 +476,13 @@ export default function TeamManager() {
                   ))}
                 </div>
               </div>
-              <SharedVaultManager
-                teamId={selectedTeam.id}
-                canManage={canManage}
-              />
+              {/* Its Open buttons would bring back vaults a team policy hides. */}
+              {!selectedTeam.blocked && (
+                <SharedVaultManager
+                  teamId={selectedTeam.id}
+                  canManage={canManage}
+                />
+              )}
               {canManage && (
                 <TeamActivity key={selectedTeam.id} teamId={selectedTeam.id} />
               )}
