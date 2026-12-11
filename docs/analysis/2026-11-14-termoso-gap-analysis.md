@@ -112,7 +112,7 @@ Termius-style client notice it.
 | Feature | Size | Value |
 |---|---|---|
 | Audit / activity log — **done** (2026-12-06, `feat/team-audit-log`) | M–L | high for teams |
-| Presence (who is online/connected) | M | med |
+| Presence (who is online/connected) — **done** (2026-12-11, `feat/team-presence`) | M | med |
 | Team policies (MFA required, keys-only, mandatory jump host, export ban, port-forward allow-list, IP allow-list) | L | med |
 | Granular roles/permissions | L | med |
 | Team SSH CA (short-lived user certs) | L | med |

@@ -29,8 +29,14 @@ import { PresenceLine, useTeamPresence } from "./TeamPresence";
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
 ).IS_REACT_ACT_ENVIRONMENT = true;
 
-function Harness({ teamId }: { teamId: string }) {
-  const presence = useTeamPresence(teamId);
+function Harness({
+  teamId,
+  members = "a,b",
+}: {
+  teamId: string;
+  members?: string;
+}) {
+  const presence = useTeamPresence(teamId, members);
   return (
     <ul>
       {["a", "b"].map((id) => (
@@ -117,6 +123,26 @@ describe("team presence", () => {
     mocks.presence.mockRejectedValue(new TeamApiError(404, "NOT_FOUND", "x"));
     await mount();
     expect(row("a")).toBe("");
+  });
+
+  it("fetches again when the member list changes", async () => {
+    const root = await mount();
+    await act(async () => root.render(<Harness teamId="t1" members="a,b,c" />));
+    await settle();
+    expect(mocks.presence).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps the full host list readable when it's cut off", async () => {
+    mocks.presence.mockResolvedValue([
+      {
+        user_id: "a",
+        online: true,
+        hosts: [{ vault_id: "v1", item_id: "web" }],
+      },
+    ]);
+    await mount();
+    const line = container.querySelector('[data-user="a"] div');
+    expect(line?.getAttribute("title")).toBe("Connected to web-1");
   });
 
   it("asks nothing without a team", async () => {

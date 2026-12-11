@@ -55,7 +55,13 @@ export default function TeamManager() {
       .then(setOwnFingerprint)
       .catch(() => setOwnFingerprint(null));
   }, [ownPublicKey]);
-  const presence = useTeamPresence(selectedTeam?.id ?? "");
+  const presence = useTeamPresence(
+    selectedTeam?.id ?? "",
+    (selectedTeam?.members ?? [])
+      .map((m) => m.userId)
+      .sort()
+      .join(","),
+  );
   const ownRole = selectedTeam?.members?.find(
     (member) => member.userId === currentUserId,
   )?.role;

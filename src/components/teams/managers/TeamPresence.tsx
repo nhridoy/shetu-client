@@ -43,8 +43,15 @@ async function resolve(list: MemberPresence[]): Promise<TeamPresenceView> {
   return view;
 }
 
-/** Presence for the team's members, or null when unknown (loading, or an older server). */
-export function useTeamPresence(teamId: string): TeamPresenceView | null {
+/**
+ * Presence for the team's members, or null when unknown (loading, or an older server).
+ * `members` (any string that changes with the member list) refetches when someone joins,
+ * which sends no presence signal.
+ */
+export function useTeamPresence(
+  teamId: string,
+  members = "",
+): TeamPresenceView | null {
   const signal = usePresenceSignal((s) => s.n);
   const [state, setState] = useState<{
     teamId: string;
@@ -69,7 +76,7 @@ export function useTeamPresence(teamId: string): TeamPresenceView | null {
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [teamId, signal]);
+  }, [teamId, signal, members]);
 
   return state?.teamId === teamId ? state.view : null;
 }
@@ -81,11 +88,12 @@ export function PresenceLine({
   presence?: { online: boolean; hosts: string[] };
 }) {
   if (!presence?.online) return null;
+  const text = presence.hosts.length
+    ? `Connected to ${presence.hosts.join(", ")}`
+    : "Online";
   return (
-    <div className="text-xs text-green-400 truncate">
-      {presence.hosts.length
-        ? `Connected to ${presence.hosts.join(", ")}`
-        : "Online"}
+    <div className="text-xs text-green-400 truncate" title={text}>
+      {text}
     </div>
   );
 }

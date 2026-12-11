@@ -3,12 +3,22 @@ import { findAllLeaves } from "@/lib/common/treeUtils";
 import { listRows } from "@/lib/db/db";
 import { useSettingsStore } from "@/stores/settings/settingsStore";
 import { useSyncStore } from "@/stores/sync/syncStore";
-import { useSharedVaultStore } from "@/stores/teams/sharedVaultStore";
 import { useTerminalStore } from "@/stores/terminal/terminalStore";
+import { useVaultStore, VAULT_KIND_TEAM } from "@/stores/vault/vaultStore";
 
 const DEBOUNCE_MS = 1000;
+// Said again now and then, in case the server lost it (a restart, a failed report).
+const REFRESH_MS = 5 * 60_000;
 // The server's limit; more open sessions than this are rare and simply not all shown.
 const MAX_HOSTS = 50;
+
+// Every synced team vault, not just the team the Teams page is showing.
+const teamVaultIds = () =>
+  useVaultStore
+    .getState()
+    .vaults.filter((v) => v.kind === VAULT_KIND_TEAM)
+    .map((v) => v.id)
+    .sort();
 
 function connectedHostIds(): string[] {
   const ids = new Set<string>();
@@ -29,7 +39,7 @@ async function presenceBody(): Promise<{
   const ids = new Set(connectedHostIds());
   const hosts: PresenceHost[] = [];
   if (ids.size > 0)
-    for (const { vaultId } of useSharedVaultStore.getState().sharedVaults) {
+    for (const vaultId of teamVaultIds()) {
       try {
         for (const row of await listRows("hosts", vaultId))
           if (ids.has(row.id))
@@ -76,7 +86,8 @@ export function startPresenceReporter(): () => void {
   const schedule = () => {
     clearTimeout(timer);
     timer = setTimeout(() => {
-      queue = queue.then(report);
+      // A throw must not break the chain for the rest of the session.
+      queue = queue.then(report).catch(() => {});
     }, DEBOUNCE_MS);
   };
 
@@ -86,10 +97,7 @@ export function startPresenceReporter(): () => void {
     const next = JSON.stringify([
       useSettingsStore.getState().settings.sharePresence,
       connectedHostIds(),
-      useSharedVaultStore
-        .getState()
-        .sharedVaults.map((v) => v.vaultId)
-        .sort(),
+      teamVaultIds(),
     ]);
     if (next === inputs) return;
     inputs = next;
@@ -99,7 +107,7 @@ export function startPresenceReporter(): () => void {
   const unsubscribe = [
     useTerminalStore.subscribe(onChange),
     useSettingsStore.subscribe(onChange),
-    useSharedVaultStore.subscribe(onChange),
+    useVaultStore.subscribe(onChange),
     // The server forgets a device whose stream stayed down: say it all again on reconnect.
     useSyncStore.subscribe((state, prev) => {
       if (state.live && !prev.live && !stopped) {
@@ -109,9 +117,15 @@ export function startPresenceReporter(): () => void {
     }),
   ];
 
+  const refresh = setInterval(() => {
+    sent = null;
+    schedule();
+  }, REFRESH_MS);
+
   function stop() {
     stopped = true;
     clearTimeout(timer);
+    clearInterval(refresh);
     for (const off of unsubscribe) off();
   }
 

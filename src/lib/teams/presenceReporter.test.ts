@@ -5,7 +5,11 @@ const mocks = vi.hoisted(() => ({
   invoke: vi.fn(),
   report: vi.fn(async (_body: unknown) => {}),
   listRows: vi.fn(async (_t: string, vaultId: string) =>
-    vaultId === "team-vault" ? [{ id: "web" }, { id: "db" }] : [{ id: "mine" }],
+    vaultId === "team-vault"
+      ? [{ id: "web" }, { id: "db" }]
+      : vaultId === "dev-vault"
+        ? [{ id: "api" }]
+        : [{ id: "mine" }],
   ),
 }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke }));
@@ -39,6 +43,7 @@ import {
   type TerminalTab,
   useTerminalStore,
 } from "@/stores/terminal/terminalStore";
+import { useVaultStore } from "@/stores/vault/vaultStore";
 import { startPresenceReporter } from "./presenceReporter";
 
 const leaf = (id: string, hostId: string, connected = true): LeafNode =>
@@ -75,9 +80,13 @@ beforeEach(() => {
   useSettingsStore.setState((s) => ({
     settings: { ...s.settings, sharePresence: true },
   }));
-  useSharedVaultStore.setState({
-    sharedVaults: [
-      { id: "sv", vaultId: "team-vault", teamId: "team", name: "Ops" },
+  // The Teams page shows one team; the reporter must not depend on which.
+  useSharedVaultStore.setState({ sharedVaults: [] } as never);
+  useVaultStore.setState({
+    vaults: [
+      { id: "team-vault", name: "Ops", kind: "team" },
+      { id: "dev-vault", name: "Dev", kind: "team" },
+      { id: "personal", name: "Mine", kind: "personal" },
     ],
   } as never);
   setTabs();
@@ -99,6 +108,28 @@ describe("presence reporter", () => {
       visible: true,
       hosts: [{ vault_id: "team-vault", item_id: "web" }],
     });
+  });
+
+  it("reports hosts from every team's vaults, whichever team is shown", async () => {
+    setTabs(tab(leaf("p1", "web"), leaf("p2", "api")));
+    stop = startPresenceReporter();
+    await flush();
+    expect(mocks.report).toHaveBeenLastCalledWith({
+      visible: true,
+      hosts: [
+        { vault_id: "dev-vault", item_id: "api" },
+        { vault_id: "team-vault", item_id: "web" },
+      ],
+    });
+  });
+
+  it("repeats the report every few minutes in case the server lost it", async () => {
+    setTabs(tab(leaf("p1", "web")));
+    stop = startPresenceReporter();
+    await flush();
+    expect(mocks.report).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(5 * 60_000);
+    expect(mocks.report).toHaveBeenCalledTimes(2);
   });
 
   it("ignores panes that aren't connected", async () => {

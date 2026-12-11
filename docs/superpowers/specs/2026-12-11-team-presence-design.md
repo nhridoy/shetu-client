@@ -50,10 +50,12 @@ restart the same service or debug the same box without knowing. Builds on the li
 ## Client
 
 - Reporter (runs while signed in to a server):
-  - computes the set of connected panes' host ids that sit in a shared vault (looked up with
-    `listRows("hosts", vaultId)` for each shared vault, so hosts outside the current vault count);
+  - computes the set of connected panes' host ids that sit in a team vault (looked up with
+    `listRows("hosts", vaultId)` for every synced team vault of every team, not only the team the
+    Teams page shows);
   - sends `PUT /me/presence` when the live stream connects, when that set changes, and when the
     switch changes; debounced (1 s), skipped when nothing changed since the last successful send;
+    repeated every 5 minutes regardless, in case the server lost it (restart, failed report);
   - an older server (404) stops it for the session; other failures retry on the next change or
     reconnect.
 - Team page: a green dot on each online member's avatar; under the name, "Online" or "Connected to
@@ -65,8 +67,15 @@ restart the same service or debug the same box without knowing. Builds on the li
 - **Goals:** online dot, connected shared hosts, the switch, signals.
 - **Non-goals:** last-seen times, "idle" states, presence outside the team page, per-host locks,
   presence across several server processes (same single-process limit as live sync).
-- **Anti-goals:** the server storing or logging activity; personal hosts or host names leaving the
+- **Anti-goals:** the server storing or logging activity (presence reports are skipped in the
+  access log); personal hosts or host names leaving the
   device; a hidden device ever appearing online; members flickering on token refresh.
+
+## Known limits (accepted after review)
+
+- A locked app keeps its last report until unlock; sessions keep running while locked.
+- A presence change signals members of all the user's teams, so a member of another team learns
+  that something changed (no data). An extra fetch is cheap.
 
 ## Left to the builder
 
