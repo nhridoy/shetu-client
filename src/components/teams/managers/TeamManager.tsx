@@ -7,6 +7,10 @@ import TeamForm from "@/components/teams/forms/TeamForm";
 import RevokedTeamEditsPanel from "@/components/teams/managers/RevokedTeamEditsPanel";
 import SharedVaultManager from "@/components/teams/managers/SharedVaultManager";
 import TeamActivity from "@/components/teams/managers/TeamActivity";
+import {
+  PresenceLine,
+  useTeamPresence,
+} from "@/components/teams/managers/TeamPresence";
 import { Button } from "@/components/ui/Button";
 import ConfirmDeleteDialog from "@/components/ui/ConfirmDeleteDialog";
 import Select from "@/components/ui/Select";
@@ -51,6 +55,13 @@ export default function TeamManager() {
       .then(setOwnFingerprint)
       .catch(() => setOwnFingerprint(null));
   }, [ownPublicKey]);
+  const presence = useTeamPresence(
+    selectedTeam?.id ?? "",
+    (selectedTeam?.members ?? [])
+      .map((m) => m.userId)
+      .sort()
+      .join(","),
+  );
   const ownRole = selectedTeam?.members?.find(
     (member) => member.userId === currentUserId,
   )?.role;
@@ -394,23 +405,34 @@ export default function TeamManager() {
                   {selectedTeam.members?.map((member) => (
                     <div
                       key={member.id}
+                      data-member
                       className="flex items-center justify-between p-3 bg-dark-700 rounded-lg"
                     >
-                      <div className="flex items-center gap-3">
-                        <Avatar
-                          id={member.userId}
-                          name={member.username}
-                          email={member.email}
-                          avatarUrl={member.avatarUrl}
-                          size={40}
-                        />
-                        <div>
+                      <div className="flex items-center gap-3 min-w-0">
+                        <span className="relative shrink-0">
+                          <Avatar
+                            id={member.userId}
+                            name={member.username}
+                            email={member.email}
+                            avatarUrl={member.avatarUrl}
+                            size={40}
+                          />
+                          {presence?.[member.userId]?.online && (
+                            <span
+                              data-presence-dot
+                              aria-hidden="true"
+                              className="absolute -bottom-0.5 -right-0.5 h-3 w-3 rounded-full bg-green-500 ring-2 ring-dark-700"
+                            />
+                          )}
+                        </span>
+                        <div className="min-w-0">
                           <div className="text-white">
                             {member.username || member.email}
                           </div>
                           <div className="text-dark-400 text-sm">
                             {member.email}
                           </div>
+                          <PresenceLine presence={presence?.[member.userId]} />
                         </div>
                       </div>
                       <div className="flex items-center gap-3">

@@ -9,6 +9,14 @@ const state = {
 const noop = vi.fn().mockResolvedValue(undefined);
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
+vi.mock("@tauri-apps/api/event", () => ({ listen: async () => () => {} }));
+const presence = vi.hoisted(() => ({
+  get: vi.fn(async (_teamId: string) => [] as unknown[]),
+}));
+vi.mock("@/lib/api/teams", async (orig) => {
+  const real = await orig<typeof import("@/lib/api/teams")>();
+  return { ...real, teamsApi: { ...real.teamsApi, presence: presence.get } };
+});
 vi.mock("@/components/teams/managers/SharedVaultManager", () => ({
   default: () => null,
 }));
@@ -97,5 +105,35 @@ describe("team deletion banner", () => {
         }),
       ).container.textContent,
     ).not.toContain("is deleting their account");
+  });
+});
+
+describe("member presence", () => {
+  it("marks an online member with a dot and a status line", async () => {
+    presence.get.mockResolvedValue([
+      { user_id: "alice", online: true, hosts: [] },
+      { user_id: "bob", online: false, hosts: [] },
+    ]);
+    const member = (userId: string, username: string) => ({
+      id: `m-${userId}`,
+      userId,
+      username,
+      email: `${userId}@example.com`,
+      role: "member",
+    });
+    const { container } = render(
+      team({ members: [member("alice", "Alice"), member("bob", "Bob")] }),
+    );
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 300));
+    });
+    const rowOf = (name: string) =>
+      [...container.querySelectorAll("[data-member]")].find((el) =>
+        el.textContent?.includes(name),
+      ) as HTMLElement;
+    expect(rowOf("Alice").textContent).toContain("Online");
+    expect(rowOf("Alice").querySelector("[data-presence-dot]")).not.toBeNull();
+    expect(rowOf("Bob").textContent).not.toContain("Online");
+    expect(rowOf("Bob").querySelector("[data-presence-dot]")).toBeNull();
   });
 });

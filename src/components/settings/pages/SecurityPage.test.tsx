@@ -87,6 +87,24 @@ describe("SecurityPage", () => {
     expect(update).toHaveBeenCalledWith("lockOnSystemLock", false);
   });
 
+  it("lets a signed-in user hide their activity from teammates", () => {
+    auth.serverAuthenticated = true;
+    useSettingsStore.setState((st) => ({
+      settings: { ...st.settings, sharePresence: true },
+    }));
+    mount();
+    expect(text()).toContain("Show my activity to teammates");
+    const share = document.getElementById("share-presence") as HTMLElement;
+    expect(share.getAttribute("aria-checked")).toBe("true");
+    act(() => share.click());
+    expect(update).toHaveBeenCalledWith("sharePresence", false);
+  });
+
+  it("hides the teammates switch without a server account", () => {
+    mount();
+    expect(document.getElementById("share-presence")).toBeNull();
+  });
+
   it("switches asking for the password on every launch", () => {
     mount();
     act(() =>

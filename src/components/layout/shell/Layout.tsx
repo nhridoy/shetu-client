@@ -17,6 +17,7 @@ import { useAppLock } from "@/hooks/useAppLock";
 import { useModal } from "@/hooks/useModal";
 import { useShortcut } from "@/hooks/useShortcut";
 import { autoStartOnUnlock } from "@/lib/forwarding/autoStart";
+import { startPresenceReporter } from "@/lib/teams/presenceReporter";
 import {
   restoreLastSession,
   startSessionPersistence,
@@ -188,6 +189,13 @@ export default function Layout() {
       void requestSync(currentVaultId);
     }
   }, [isUnlocked, serverAuthenticated, currentVaultId, requestSync]);
+
+  // Tells teammates which shared hosts this device is on (Settings → Security can turn it off).
+  useEffect(
+    () =>
+      isUnlocked && serverAuthenticated ? startPresenceReporter() : undefined,
+    [isUnlocked, serverAuthenticated],
+  );
 
   useEffect(() => {
     if (!currentVaultId) return;

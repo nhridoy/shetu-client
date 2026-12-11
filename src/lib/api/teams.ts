@@ -97,6 +97,19 @@ export interface RecipientKeyDto {
   fingerprint: string;
 }
 
+/** A shared host by id only; names are resolved from local vault data. */
+export interface PresenceHost {
+  vault_id: string;
+  item_id: string;
+}
+
+/** One active member's presence; hosts are in this team's vaults only. */
+export interface MemberPresence {
+  user_id: string;
+  online: boolean;
+  hosts: PresenceHost[];
+}
+
 /** A person in the team audit log; empty name and email mean the account was deleted. */
 export interface TeamAuditPerson {
   id: string;
@@ -267,4 +280,9 @@ export const teamsApi = {
         ? `${teamPath(teamId)}/audit`
         : `${teamPath(teamId)}/audit?before=${before}`,
     ),
+  presence: (teamId: string) =>
+    request<MemberPresence[]>("GET", `${teamPath(teamId)}/presence`),
+  /** This device's visibility and the shared hosts it is connected to. */
+  reportPresence: (body: { visible: boolean; hosts: PresenceHost[] }) =>
+    request<void>("PUT", "/api/v1/me/presence", body),
 };

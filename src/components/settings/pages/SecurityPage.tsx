@@ -36,6 +36,7 @@ export default function SecurityPage() {
   const serverAuthenticated = useAuthStore((s) => s.serverAuthenticated);
   const minutes = useSettingsStore((s) => s.settings.lockAfterIdleMinutes);
   const onSystem = useSettingsStore((s) => s.settings.lockOnSystemLock);
+  const sharePresence = useSettingsStore((s) => s.settings.sharePresence);
   const updateSetting = useSettingsStore((s) => s.updateSetting);
   const tabCount = useTerminalStore((s) => s.tabs.length);
   const closeAllTabs = useTerminalStore((s) => s.closeAllTabs);
@@ -111,6 +112,22 @@ export default function SecurityPage() {
             <Block id="recent-activity">
               <RecentActivity />
             </Block>
+          </SettingsGroup>
+          <SettingsGroup title="Teams">
+            <SettingsRow
+              id="sharePresence"
+              title="Show my activity to teammates"
+              htmlFor="share-presence"
+              description="Teammates see when Shetu is open on this device and which shared hosts you're connected to. Personal hosts are never shown."
+            >
+              <Switch
+                id="share-presence"
+                checked={sharePresence}
+                onCheckedChange={(on) =>
+                  void updateSetting("sharePresence", on)
+                }
+              />
+            </SettingsRow>
           </SettingsGroup>
         </>
       )}
