@@ -8,6 +8,7 @@ export interface TeamDto {
   owner_id: string;
   created_at: string;
   updated_at: string;
+  require_two_factor?: boolean;
 }
 
 export interface TeamMemberDto {
@@ -272,6 +273,9 @@ export const teamsApi = {
   deleteTeam: (teamId: string) => request<void>("DELETE", teamPath(teamId)),
   updateTeam: (teamId: string, name: string) =>
     request<TeamDto>("PATCH", teamPath(teamId), { name }),
+  /** Owner and admins. Turning it on needs two-factor on the caller's own account (409). */
+  setRequireTwoFactor: (teamId: string, on: boolean) =>
+    request<TeamDto>("PATCH", teamPath(teamId), { require_two_factor: on }),
   /** Newest first; pass the previous page's `next` to continue. Owner and admins only. */
   audit: (teamId: string, before?: number) =>
     request<{ events: TeamAuditEvent[]; next: number | null }>(

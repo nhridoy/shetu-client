@@ -1,7 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("@/lib/api/teams", () => ({
-  teamsApi: { listTeams: vi.fn(), createTeam: vi.fn(), listMembers: vi.fn() },
+  teamsApi: {
+    listTeams: vi.fn(),
+    createTeam: vi.fn(),
+    listMembers: vi.fn(),
+    setRequireTwoFactor: vi.fn(),
+  },
 }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 vi.mock("@/stores/auth/authStore", () => ({
@@ -47,6 +52,67 @@ describe("team store", () => {
     const [a, b] = useTeamStore.getState().teams;
     expect(a.ownerDeletionScheduledFor).toBe("2026-12-13T00:00:00Z");
     expect(b.ownerDeletionScheduledFor).toBeUndefined();
+  });
+
+  it("maps the two-factor rule and the blocked reason", async () => {
+    const row = {
+      name: "Ops",
+      ownerId: "o",
+      createdAt: "c",
+      updatedAt: "u",
+      syncStatus: "synced",
+      syncError: null,
+    };
+    vi.mocked(invoke).mockResolvedValue([
+      {
+        ...row,
+        id: "a",
+        requireTwoFactor: true,
+        blocked: "two_factor_required",
+      },
+      { ...row, id: "b", requireTwoFactor: false, blocked: "" },
+    ]);
+    await useTeamStore.getState().fetchTeams();
+    const [a, b] = useTeamStore.getState().teams;
+    expect([a.requireTwoFactor, a.blocked]).toEqual([
+      true,
+      "two_factor_required",
+    ]);
+    expect([b.requireTwoFactor, b.blocked]).toEqual([false, undefined]);
+  });
+
+  it("turns the two-factor rule on through the server and shows it at once", async () => {
+    vi.mocked(teamsApi.setRequireTwoFactor).mockResolvedValue({} as never);
+    const team = {
+      id: "t1",
+      name: "Ops",
+      ownerId: "o",
+      createdAt: "c",
+      updatedAt: "u",
+      syncStatus: "synced" as const,
+    };
+    useTeamStore.setState({ teams: [team], selectedTeam: team });
+    await useTeamStore.getState().setRequireTwoFactor("t1", true);
+    expect(teamsApi.setRequireTwoFactor).toHaveBeenCalledWith("t1", true);
+    expect(useTeamStore.getState().teams[0].requireTwoFactor).toBe(true);
+    expect(useTeamStore.getState().selectedTeam?.requireTwoFactor).toBe(true);
+  });
+
+  it("leaves the rule unchanged when the server refuses", async () => {
+    vi.mocked(teamsApi.setRequireTwoFactor).mockRejectedValue(new Error("409"));
+    const team = {
+      id: "t1",
+      name: "Ops",
+      ownerId: "o",
+      createdAt: "c",
+      updatedAt: "u",
+      syncStatus: "synced" as const,
+    };
+    useTeamStore.setState({ teams: [team], selectedTeam: team });
+    await expect(
+      useTeamStore.getState().setRequireTwoFactor("t1", true),
+    ).rejects.toThrow();
+    expect(useTeamStore.getState().teams[0].requireTwoFactor).toBeUndefined();
   });
 
   it("loads teams from local SQLite without calling the server API", async () => {

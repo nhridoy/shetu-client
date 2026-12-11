@@ -91,6 +91,14 @@ describe("eventSentence", () => {
         "renamed the team to Platform",
       ],
       [
+        { action: "policy_changed", detail: "require_two_factor=on" },
+        "turned on required two-factor sign-in",
+      ],
+      [
+        { action: "policy_changed", detail: "require_two_factor=off" },
+        "turned off required two-factor sign-in",
+      ],
+      [
         { action: "item_created", item_table: "port_forwards" },
         "created a port forward in Ops",
       ],

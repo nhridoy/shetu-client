@@ -1617,12 +1617,19 @@ fn is_team_vault(vault_id: String, db: tauri::State<'_, db::LocalDb>) -> Result<
 #[tauri::command]
 fn team_vault_recovery_status(
     vault_id: String,
+    account_id: Option<String>,
     db: tauri::State<'_, db::LocalDb>,
 ) -> Result<serde_json::Value, String> {
     let Some((_, _, state)) = db::team_vault_meta(&db, &vault_id)? else {
         return Err("not a team vault".into());
     };
     let pending = db::sync_db::pending_count(&db, &vault_id)?;
+    // A team policy holds back the vault's data: the app hides it until that changes.
+    let state = if db::team_vault_blocked(&db, &vault_id, account_id.as_deref().unwrap_or(""))? {
+        "blocked".to_string()
+    } else {
+        state
+    };
     Ok(serde_json::json!({"state": state, "pending": pending}))
 }
 

@@ -48,6 +48,12 @@ interface VaultState {
   clearError: () => void;
 }
 
+// Refreshes overlap (sync, team sync, unlock); only the newest may set the list.
+let fetchGeneration = 0;
+// Superseded refreshes resolve when the newest one does, so callers read the list it set.
+const waitingForNewest: (() => void)[] = [];
+let settledGeneration = 0;
+
 function getUserId(): string {
   return useAuthStore.getState().user?.id ?? "";
 }
@@ -87,6 +93,7 @@ export const useVaultStore = create<VaultState>((set, get) => ({
   error: null,
 
   fetchVaults: async () => {
+    const generation = ++fetchGeneration;
     set({ isLoading: true, error: null });
     try {
       // Vaults are per-user rows; the vault_id arg is ignored for them.
@@ -117,7 +124,7 @@ export const useVaultStore = create<VaultState>((set, get) => ({
         }
       }
 
-      const vaults = await Promise.all(
+      const listed = await Promise.all(
         rows.map(async (row) => {
           const isShared = await invoke<boolean>("is_team_vault", {
             vaultId: row.id,
@@ -125,11 +132,18 @@ export const useVaultStore = create<VaultState>((set, get) => ({
           const status = isShared
             ? await invoke<{ state: string }>("team_vault_recovery_status", {
                 vaultId: row.id,
+                accountId: getUserId(),
               })
             : null;
           return { ...toVaultItem(row), isShared, accessState: status?.state };
         }),
       );
+      // A team policy (e.g. required two-factor) holds back its data: hidden, kept, not synced.
+      const vaults = listed.filter((vault) => vault.accessState !== "blocked");
+      if (generation !== fetchGeneration) {
+        if (settledGeneration === fetchGeneration) return;
+        return new Promise((resolve) => waitingForNewest.push(resolve));
+      }
       const current = get().currentVaultId;
       const selected =
         vaults.find((vault) => vault.id === current) ??
@@ -138,6 +152,11 @@ export const useVaultStore = create<VaultState>((set, get) => ({
       set({ vaults, currentVaultId: selected?.id ?? null, isLoading: false });
     } catch (error) {
       set({ error: (error as Error).message, isLoading: false });
+    } finally {
+      if (generation === fetchGeneration) {
+        settledGeneration = generation;
+        for (const resolve of waitingForNewest.splice(0)) resolve();
+      }
     }
   },
 
@@ -223,6 +242,8 @@ export const useVaultStore = create<VaultState>((set, get) => ({
   },
 
   switchVault: async (vaultId) => {
+    // A picker can hold an id across a confirm dialog while a refresh hides that vault.
+    if (!get().vaults.some((vault) => vault.id === vaultId)) return;
     set({
       currentVaultId: vaultId,
       decryptedData: null,

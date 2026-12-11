@@ -7,6 +7,7 @@ import TeamForm from "@/components/teams/forms/TeamForm";
 import RevokedTeamEditsPanel from "@/components/teams/managers/RevokedTeamEditsPanel";
 import SharedVaultManager from "@/components/teams/managers/SharedVaultManager";
 import TeamActivity from "@/components/teams/managers/TeamActivity";
+import TeamPolicy from "@/components/teams/managers/TeamPolicy";
 import {
   PresenceLine,
   useTeamPresence,
@@ -296,6 +297,7 @@ export default function TeamManager() {
                   .
                 </p>
               )}
+              <TeamPolicy team={selectedTeam} canManage={canManage} />
               <div className="flex items-center justify-between mb-6">
                 <div>
                   {editingTeamName ? (
@@ -474,10 +476,13 @@ export default function TeamManager() {
                   ))}
                 </div>
               </div>
-              <SharedVaultManager
-                teamId={selectedTeam.id}
-                canManage={canManage}
-              />
+              {/* Its Open buttons would bring back vaults a team policy hides. */}
+              {!selectedTeam.blocked && (
+                <SharedVaultManager
+                  teamId={selectedTeam.id}
+                  canManage={canManage}
+                />
+              )}
               {canManage && (
                 <TeamActivity key={selectedTeam.id} teamId={selectedTeam.id} />
               )}

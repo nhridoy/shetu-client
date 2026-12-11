@@ -7,6 +7,7 @@ import type {
   TeamKeyEnvelopeDto,
   TeamRole,
 } from "@/lib/api/teams";
+import { teamsApi } from "@/lib/api/teams";
 import { useAuthStore } from "@/stores/auth/authStore";
 import { notifyTeamMutation } from "@/stores/sync/syncStore";
 
@@ -33,6 +34,9 @@ export interface Team {
   syncStatus: "pending" | "synced" | "rejected";
   syncError?: string | null;
   ownerDeletionScheduledFor?: string;
+  requireTwoFactor?: boolean;
+  /** Why the server holds back this team's vault data from you, e.g. "two_factor_required". */
+  blocked?: string;
 }
 
 interface RecipientKey {
@@ -132,6 +136,7 @@ interface TeamState {
   fetchTeams: () => Promise<void>;
   createTeam: (team: Partial<Team>) => Promise<void>;
   updateTeam: (id: string, team: Partial<Team>) => Promise<void>;
+  setRequireTwoFactor: (id: string, on: boolean) => Promise<void>;
   deleteTeam: (id: string) => Promise<void>;
   selectTeam: (team: Team | null) => void;
   fetchTeamDetails: (teamId: string) => Promise<void>;
@@ -183,6 +188,8 @@ export const useTeamStore = create<TeamState>((set, get) => ({
           syncStatus: "pending" | "synced" | "rejected";
           syncError: string | null;
           ownerDeletionScheduledFor?: string;
+          requireTwoFactor?: boolean;
+          blocked?: string;
         }>
       >("local_teams", { accountId: userId });
       const membersByTeam = new Map(
@@ -197,6 +204,8 @@ export const useTeamStore = create<TeamState>((set, get) => ({
         syncStatus: row.syncStatus,
         syncError: row.syncError,
         ownerDeletionScheduledFor: row.ownerDeletionScheduledFor || undefined,
+        requireTwoFactor: row.requireTwoFactor ?? false,
+        blocked: row.blocked || undefined,
         members: membersByTeam.get(row.id),
       }));
       const selectedId = get().selectedTeam?.id;
@@ -229,6 +238,18 @@ export const useTeamStore = create<TeamState>((set, get) => ({
       throw error;
     }
   },
+  setRequireTwoFactor: async (id, on) => {
+    // A server rule, not a queued edit: it applies at once or fails (offline, 409).
+    await teamsApi.setRequireTwoFactor(id, on);
+    const apply = (team: Team) =>
+      team.id === id ? { ...team, requireTwoFactor: on } : team;
+    set((state) => ({
+      teams: state.teams.map(apply),
+      selectedTeam: state.selectedTeam && apply(state.selectedTeam),
+    }));
+    notifyTeamMutation();
+  },
+
   updateTeam: async (id, team) => {
     set({ isLoading: true, error: null });
     try {

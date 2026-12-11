@@ -224,6 +224,9 @@ export default function Layout() {
     const onTeamSyncCompleted = (event: Event) => {
       void (async () => {
         const teamStore = useTeamStore.getState();
+        const listedBefore = new Set(
+          useVaultStore.getState().vaults.map((vault) => vault.id),
+        );
         await Promise.all([
           fetchVaults(),
           teamStore.fetchTeams(),
@@ -235,6 +238,9 @@ export default function Layout() {
         for (const vaultId of rotatedVaultIds ?? []) {
           void requestSync(vaultId);
         }
+        // Newly shared, or no longer held back by a team policy: fetch its items now.
+        for (const vault of useVaultStore.getState().vaults)
+          if (!listedBefore.has(vault.id)) void requestSync(vault.id);
         const refreshedTeamStore = useTeamStore.getState();
         const teamId = refreshedTeamStore.selectedTeam?.id;
         if (teamId) {

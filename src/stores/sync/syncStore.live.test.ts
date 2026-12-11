@@ -85,6 +85,11 @@ describe("live sync", () => {
     expect(requestAll).toHaveBeenCalledTimes(2);
   });
 
+  it("account_changed syncs again: turning on two-factor can unblock team vaults", async () => {
+    live.signal?.("account_changed");
+    expect(requestAll).toHaveBeenCalledTimes(1);
+  });
+
   it("knows the stream was already live when sync starts after an unlock", async () => {
     stop();
     live.status?.("connected");
