@@ -3,6 +3,7 @@ import { create } from "zustand";
 import { type MemberPresence, teamsApi } from "@/lib/api/teams";
 import { listRows } from "@/lib/db/db";
 import { onLiveSignal } from "@/lib/live/live";
+import { useSyncStore } from "@/stores/sync/syncStore";
 
 /** userId → online state and the names of the shared hosts they're connected to. */
 export type TeamPresenceView = Record<
@@ -35,10 +36,11 @@ async function resolve(list: MemberPresence[]): Promise<TeamPresenceView> {
   );
   const view: TeamPresenceView = {};
   for (const m of list) {
+    // One entry per session, even when two hosts share a name.
     const hosts = m.hosts.map(
       (h) => names.get(`${h.vault_id}/${h.item_id}`) ?? "a shared host",
     );
-    view[m.user_id] = { online: m.online, hosts: [...new Set(hosts)] };
+    view[m.user_id] = { online: m.online, hosts };
   }
   return view;
 }
@@ -46,13 +48,14 @@ async function resolve(list: MemberPresence[]): Promise<TeamPresenceView> {
 /**
  * Presence for the team's members, or null when unknown (loading, or an older server).
  * `members` (any string that changes with the member list) refetches when someone joins,
- * which sends no presence signal.
+ * which sends no presence signal. A finished sync refetches too: it can bring host names.
  */
 export function useTeamPresence(
   teamId: string,
   members = "",
 ): TeamPresenceView | null {
   const signal = usePresenceSignal((s) => s.n);
+  const synced = useSyncStore((s) => s.lastSyncAt);
   const [state, setState] = useState<{
     teamId: string;
     view: TeamPresenceView;
@@ -69,14 +72,16 @@ export function useTeamPresence(
         .then((view) => {
           if (!cancelled) setState({ teamId, view });
         })
-        // An older server (404) or a failed fetch: show nothing new.
-        .catch(() => {});
+        // An older server (404) or a failed fetch: stale presence would mislead, show none.
+        .catch(() => {
+          if (!cancelled) setState(null);
+        });
     }, FETCH_DELAY_MS);
     return () => {
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [teamId, signal, members]);
+  }, [teamId, signal, members, synced]);
 
   return state?.teamId === teamId ? state.view : null;
 }

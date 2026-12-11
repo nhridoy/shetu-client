@@ -8,13 +8,18 @@ const mocks = vi.hoisted(() => ({
   listRows: vi.fn(async (_t: string, _v: string) => [
     { id: "web", name: "web-1" },
   ]),
-  signal: (_kind: string) => {},
+  listeners: [] as ((kind: string) => void)[],
+  signal: (kind: string) => {
+    for (const cb of mocks.listeners) cb(kind);
+  },
 }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
+vi.mock("@tauri-apps/api/event", () => ({ listen: async () => () => {} }));
 vi.mock("@/lib/live/live", () => ({
   onLiveSignal: (cb: (kind: string) => void) => {
-    mocks.signal = cb;
+    mocks.listeners.push(cb);
   },
+  onLiveStatus: () => {},
 }));
 vi.mock("@/lib/db/db", () => ({ listRows: mocks.listRows }));
 vi.mock("@/lib/api/teams", async (orig) => {
@@ -23,6 +28,7 @@ vi.mock("@/lib/api/teams", async (orig) => {
 });
 
 import { TeamApiError } from "@/lib/api/teams";
+import { useSyncStore } from "@/stores/sync/syncStore";
 import { PresenceLine, useTeamPresence } from "./TeamPresence";
 
 (
@@ -122,7 +128,43 @@ describe("team presence", () => {
   it("shows nothing on a server without presence", async () => {
     mocks.presence.mockRejectedValue(new TeamApiError(404, "NOT_FOUND", "x"));
     await mount();
+    expect(mocks.presence).toHaveBeenCalledTimes(1);
     expect(row("a")).toBe("");
+  });
+
+  it("drops what it showed when a later fetch fails", async () => {
+    await mount();
+    expect(row("a")).toBe("Online");
+    mocks.presence.mockRejectedValue(new Error("offline"));
+    act(() => mocks.signal("presence"));
+    await settle();
+    expect(row("a")).toBe("");
+  });
+
+  it("lists two hosts with the same name as two sessions", async () => {
+    mocks.listRows.mockResolvedValueOnce([
+      { id: "web", name: "web-1" },
+      { id: "web2", name: "web-1" },
+    ]);
+    mocks.presence.mockResolvedValue([
+      {
+        user_id: "a",
+        online: true,
+        hosts: [
+          { vault_id: "v1", item_id: "web" },
+          { vault_id: "v1", item_id: "web2" },
+        ],
+      },
+    ]);
+    await mount();
+    expect(row("a")).toBe("Connected to web-1, web-1");
+  });
+
+  it("fetches again after a sync, which can bring new host names", async () => {
+    await mount();
+    act(() => useSyncStore.setState({ lastSyncAt: "2026-12-11T10:00:00Z" }));
+    await settle();
+    expect(mocks.presence).toHaveBeenCalledTimes(2);
   });
 
   it("fetches again when the member list changes", async () => {

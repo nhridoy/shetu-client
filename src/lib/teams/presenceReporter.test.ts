@@ -1,17 +1,20 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const mocks = vi.hoisted(() => ({
-  invoke: vi.fn(),
-  report: vi.fn(async (_body: unknown) => {}),
-  listRows: vi.fn(async (_t: string, vaultId: string) =>
+const mocks = vi.hoisted(() => {
+  const rows = async (_t: string, vaultId: string) =>
     vaultId === "team-vault"
-      ? [{ id: "web" }, { id: "db" }]
+      ? [{ id: "web" }, { id: "db" }, { id: "tty" }]
       : vaultId === "dev-vault"
         ? [{ id: "api" }]
-        : [{ id: "mine" }],
-  ),
-}));
+        : [{ id: "mine" }];
+  return {
+    invoke: vi.fn(),
+    report: vi.fn(async (_body: unknown) => {}),
+    rows,
+    listRows: vi.fn(rows),
+  };
+});
 vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: async () => () => {} }));
 vi.mock("@tauri-apps/plugin-store", () => ({
@@ -35,6 +38,7 @@ vi.mock("@/lib/api/teams", async (orig) => {
 });
 
 import { TeamApiError } from "@/lib/api/teams";
+import { useHostStore } from "@/stores/hosts/hostStore";
 import { useSettingsStore } from "@/stores/settings/settingsStore";
 import { useSyncStore } from "@/stores/sync/syncStore";
 import { useSharedVaultStore } from "@/stores/teams/sharedVaultStore";
@@ -46,12 +50,18 @@ import {
 import { useVaultStore } from "@/stores/vault/vaultStore";
 import { startPresenceReporter } from "./presenceReporter";
 
-const leaf = (id: string, hostId: string, connected = true): LeafNode =>
+const leaf = (
+  id: string,
+  hostId: string,
+  connected = true,
+  connectionType?: LeafNode["connectionType"],
+): LeafNode =>
   ({
     type: "leaf",
     id,
     hostId,
     hostName: hostId,
+    connectionType,
     connectionStatus: connected ? "connected" : "disconnected",
   }) as LeafNode;
 
@@ -76,10 +86,18 @@ let stop: () => void = () => {};
 beforeEach(() => {
   vi.useFakeTimers();
   mocks.report.mockReset().mockResolvedValue(undefined);
-  mocks.listRows.mockClear();
+  mocks.listRows.mockReset().mockImplementation(mocks.rows);
   useSettingsStore.setState((s) => ({
     settings: { ...s.settings, sharePresence: true },
+    whenLoaded: async () => {},
   }));
+  // "tty" is a saved serial host; the pane alone may not say so.
+  useHostStore.setState({
+    getDecryptedHost: async (id: string) => ({
+      id,
+      protocol: id === "tty" ? "serial" : "ssh",
+    }),
+  } as never);
   // The Teams page shows one team; the reporter must not depend on which.
   useSharedVaultStore.setState({ sharedVaults: [] } as never);
   useVaultStore.setState({
@@ -216,5 +234,123 @@ describe("presence reporter", () => {
     setTabs(tab(leaf("p1", "web")));
     await flush();
     expect(mocks.report).not.toHaveBeenCalled();
+  });
+
+  it("waits for saved settings before the first report", async () => {
+    let loaded: () => void = () => {};
+    useSettingsStore.setState({
+      whenLoaded: () =>
+        new Promise<void>((r) => {
+          loaded = r;
+        }),
+    });
+    setTabs(tab(leaf("p1", "web")));
+    stop = startPresenceReporter();
+    await flush();
+    expect(mocks.report).not.toHaveBeenCalled();
+    // The saved value turns sharing off before anything was sent.
+    useSettingsStore.setState((st) => ({
+      settings: { ...st.settings, sharePresence: false },
+    }));
+    loaded();
+    await flush();
+    expect(mocks.report).toHaveBeenCalledTimes(1);
+    expect(mocks.report).toHaveBeenLastCalledWith({
+      visible: false,
+      hosts: [],
+    });
+  });
+
+  it("never reports serial sessions", async () => {
+    setTabs(
+      tab(
+        leaf("p1", "web", true, "serial"),
+        leaf("p2", "tty"),
+        leaf("p3", "db"),
+      ),
+    );
+    stop = startPresenceReporter();
+    await flush();
+    expect(mocks.report).toHaveBeenLastCalledWith({
+      visible: true,
+      hosts: [{ vault_id: "team-vault", item_id: "db" }],
+    });
+  });
+
+  it("sends nothing rather than a partial host list, then retries", async () => {
+    mocks.listRows.mockImplementation(async (t: string, vaultId: string) => {
+      if (vaultId === "dev-vault") throw new Error("locked");
+      return mocks.rows(t, vaultId);
+    });
+    setTabs(tab(leaf("p1", "web"), leaf("p2", "api")));
+    stop = startPresenceReporter();
+    await flush();
+    expect(mocks.report).not.toHaveBeenCalled();
+    mocks.listRows.mockImplementation(mocks.rows);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(mocks.report).toHaveBeenCalledTimes(1);
+    expect(mocks.report).toHaveBeenLastCalledWith({
+      visible: true,
+      hosts: [
+        { vault_id: "dev-vault", item_id: "api" },
+        { vault_id: "team-vault", item_id: "web" },
+      ],
+    });
+  });
+
+  it("retries a failed report without waiting for a change", async () => {
+    mocks.report.mockRejectedValueOnce(new Error("offline"));
+    useSettingsStore.setState((st) => ({
+      settings: { ...st.settings, sharePresence: false },
+    }));
+    stop = startPresenceReporter();
+    await flush();
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(mocks.report).toHaveBeenCalledTimes(2);
+  });
+
+  it("doesn't retry a report the server refused", async () => {
+    mocks.report.mockRejectedValue(
+      new TeamApiError(400, "DEVICE_REQUIRED", "x"),
+    );
+    stop = startPresenceReporter();
+    await flush();
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(mocks.report).toHaveBeenCalledTimes(1);
+  });
+
+  it("resends after a reconnect even if an older report finishes later", async () => {
+    let finish: () => void = () => {};
+    mocks.report.mockImplementationOnce(
+      () =>
+        new Promise<void>((r) => {
+          finish = r;
+        }),
+    );
+    stop = startPresenceReporter();
+    await flush();
+    useSyncStore.setState({ live: false });
+    useSyncStore.setState({ live: true });
+    finish();
+    await flush();
+    expect(mocks.report).toHaveBeenCalledTimes(2);
+  });
+
+  it("reports again after a sync changes which hosts are shared", async () => {
+    mocks.listRows.mockImplementation(async (t: string, vaultId: string) =>
+      vaultId === "team-vault" ? [] : mocks.rows(t, vaultId),
+    );
+    setTabs(tab(leaf("p1", "web")));
+    stop = startPresenceReporter();
+    await flush();
+    expect(mocks.report).toHaveBeenLastCalledWith({ visible: true, hosts: [] });
+    // Sync brings the host into the team vault while the pane stays connected.
+    mocks.listRows.mockImplementation(mocks.rows);
+    useSyncStore.setState({ lastSyncAt: "2026-12-11T10:00:00Z" });
+    await flush();
+    expect(mocks.report).toHaveBeenLastCalledWith({
+      visible: true,
+      hosts: [{ vault_id: "team-vault", item_id: "web" }],
+    });
   });
 });

@@ -52,15 +52,19 @@ restart the same service or debug the same box without knowing. Builds on the li
 - Reporter (runs while signed in to a server):
   - computes the set of connected panes' host ids that sit in a team vault (looked up with
     `listRows("hosts", vaultId)` for every synced team vault of every team, not only the team the
-    Teams page shows);
-  - sends `PUT /me/presence` when the live stream connects, when that set changes, and when the
-    switch changes; debounced (1 s), skipped when nothing changed since the last successful send;
+    Teams page shows); serial panes and hosts whose protocol is serial are left out; if any team
+    vault can't be read, nothing is sent (no partial list) and the report is retried;
+  - waits for saved settings to load before the first report;
+  - sends `PUT /me/presence` when the live stream connects, when that set changes, when the
+    switch changes, and after each sync (a host may have moved into a team vault); debounced (1 s), skipped when nothing changed since the last successful send;
     repeated every 5 minutes regardless, in case the server lost it (restart, failed report);
-  - an older server (404) stops it for the session; other failures retry on the next change or
-    reconnect.
+  - an older server (404) stops it for the session; other 4xx are not retried; anything else
+    retries with backoff (5 s doubling to 60 s), as well as on the next change or reconnect.
 - Team page: a green dot on each online member's avatar; under the name, "Online" or "Connected to
   web-1, db-2" (names from local vault data; "a shared host" when the name isn't known). Offline
-  members show nothing extra. Fetched on open and on each `presence` signal; a 404 hides presence.
+  members show nothing extra. Fetched on open, on each `presence` signal, when the member list changes and after each sync;
+  any failed fetch (404 included) hides presence rather than show stale state. Two hosts with the
+  same name are both listed.
 
 ## Goals / non-goals / anti-goals
 
