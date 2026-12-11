@@ -70,6 +70,13 @@ export const SETTINGS_INDEX: IndexEntry[] = [
   e("security", "devices", "Devices", "signed in computers", true),
   e(
     "security",
+    "sharePresence",
+    "Show my activity to teammates",
+    "presence online team status",
+    true,
+  ),
+  e(
+    "security",
     "recent-activity",
     "Recent activity",
     "security events log",
