@@ -40,4 +40,26 @@ describe("teams API", () => {
       message: "recipient identity key changed",
     } satisfies Partial<TeamApiError>);
   });
+
+  it("pages the team audit log", async () => {
+    request.mockResolvedValue({
+      status: 200,
+      body: '{"data":{"events":[],"next":null}}',
+    });
+    await expect(teamsApi.audit("t1")).resolves.toEqual({
+      events: [],
+      next: null,
+    });
+    expect(request).toHaveBeenLastCalledWith(
+      "GET",
+      "/api/v1/teams/t1/audit",
+      undefined,
+    );
+    await teamsApi.audit("t1", 5);
+    expect(request).toHaveBeenLastCalledWith(
+      "GET",
+      "/api/v1/teams/t1/audit?before=5",
+      undefined,
+    );
+  });
 });
