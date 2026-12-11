@@ -1623,6 +1623,12 @@ fn team_vault_recovery_status(
         return Err("not a team vault".into());
     };
     let pending = db::sync_db::pending_count(&db, &vault_id)?;
+    // A team policy holds back the vault's data: the app hides it until that changes.
+    let state = if db::team_vault_blocked(&db, &vault_id)? {
+        "blocked".to_string()
+    } else {
+        state
+    };
     Ok(serde_json::json!({"state": state, "pending": pending}))
 }
 

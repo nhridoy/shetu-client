@@ -90,6 +90,10 @@ pub(crate) struct TeamWire {
     pub(crate) updated_at: String,
     #[serde(default)]
     pub(crate) owner_deletion_scheduled_for: String,
+    #[serde(default)]
+    pub(crate) require_two_factor: bool,
+    #[serde(default)]
+    pub(crate) blocked: String,
 }
 #[derive(Deserialize)]
 pub(crate) struct MemberWire {

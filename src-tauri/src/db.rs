@@ -68,6 +68,11 @@ pub struct TeamRecord {
     pub sync_error: Option<String>,
     #[serde(default)]
     pub owner_deletion_scheduled_for: String,
+    #[serde(default)]
+    pub require_two_factor: bool,
+    /// Why the server sends this account no vault data for the team ("" when it does).
+    #[serde(default)]
+    pub blocked: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -149,9 +154,9 @@ pub fn apply_team_sync_page(
             return Err("team name cannot be empty".into());
         }
         tx.execute(
-            "INSERT INTO team_records (account_id,id,owner_id,name,created_at,updated_at,sync_status,sync_error,owner_deletion_scheduled_for) VALUES (?1,?2,?3,?4,?5,?6,'synced',NULL,?7)
-             ON CONFLICT(account_id,id) DO UPDATE SET owner_deletion_scheduled_for=excluded.owner_deletion_scheduled_for,owner_id=excluded.owner_id,name=excluded.name,updated_at=excluded.updated_at,sync_status='synced',sync_error=NULL",
-            rusqlite::params![account_id, team.id, team.owner_id, team.name.trim(), team.created_at, team.updated_at, team.owner_deletion_scheduled_for],
+            "INSERT INTO team_records (account_id,id,owner_id,name,created_at,updated_at,sync_status,sync_error,owner_deletion_scheduled_for,require_two_factor,blocked) VALUES (?1,?2,?3,?4,?5,?6,'synced',NULL,?7,?8,?9)
+             ON CONFLICT(account_id,id) DO UPDATE SET owner_deletion_scheduled_for=excluded.owner_deletion_scheduled_for,owner_id=excluded.owner_id,name=excluded.name,updated_at=excluded.updated_at,sync_status='synced',sync_error=NULL,require_two_factor=excluded.require_two_factor,blocked=excluded.blocked",
+            rusqlite::params![account_id, team.id, team.owner_id, team.name.trim(), team.created_at, team.updated_at, team.owner_deletion_scheduled_for, team.require_two_factor, team.blocked],
         ).map_err(|e| e.to_string())?;
 
         tx.execute(
@@ -507,7 +512,7 @@ pub fn upsert_team(db: &LocalDb, team: &TeamRecord) -> Result<(), String> {
 pub fn list_teams(db: &LocalDb, account_id: &str) -> Result<Vec<TeamRecord>, String> {
     validate_team_account_id(account_id)?;
     let conn = db.conn.lock().map_err(|e| e.to_string())?;
-    let mut stmt = conn.prepare("SELECT account_id,id,owner_id,name,created_at,updated_at,sync_status,sync_error,owner_deletion_scheduled_for FROM team_records WHERE account_id=?1 ORDER BY name COLLATE NOCASE,id")
+    let mut stmt = conn.prepare("SELECT account_id,id,owner_id,name,created_at,updated_at,sync_status,sync_error,owner_deletion_scheduled_for,require_two_factor,blocked FROM team_records WHERE account_id=?1 ORDER BY name COLLATE NOCASE,id")
         .map_err(|e| e.to_string())?;
     let rows = stmt
         .query_map([account_id], |row| {
@@ -521,6 +526,8 @@ pub fn list_teams(db: &LocalDb, account_id: &str) -> Result<Vec<TeamRecord>, Str
                 sync_status: row.get(6)?,
                 sync_error: row.get(7)?,
                 owner_deletion_scheduled_for: row.get(8)?,
+                require_two_factor: row.get(9)?,
+                blocked: row.get(10)?,
             })
         })
         .map_err(|e| e.to_string())?;
@@ -1217,6 +1224,17 @@ pub fn team_vault_meta(
     .map_err(|e| e.to_string())
 }
 
+/// True when the server holds back this team vault's data from this account (a team policy).
+pub fn team_vault_blocked(db: &LocalDb, vault_id: &str) -> Result<bool, String> {
+    let conn = db.conn.lock().map_err(|e| e.to_string())?;
+    conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM team_vaults tv JOIN team_records tr ON tr.id = tv.team_id WHERE tv.vault_id = ?1 AND tr.blocked <> '')",
+        [vault_id],
+        |row| row.get(0),
+    )
+    .map_err(|e| e.to_string())
+}
+
 pub fn revoke_cached_team_vault(db: &LocalDb, vault_id: &str) -> Result<usize, String> {
     uuid::Uuid::parse_str(vault_id).map_err(|_| "invalid team vault ID")?;
     let conn = db.conn.lock().map_err(|e| e.to_string())?;
@@ -1693,6 +1711,8 @@ fn migrate_add_columns(conn: &Connection) -> Result<(), String> {
         ("hosts", "auth_type", "TEXT NOT NULL DEFAULT 'password'"),
         ("team_records", "owner_id", "TEXT NOT NULL DEFAULT ''"),
         ("team_records", "owner_deletion_scheduled_for", "TEXT NOT NULL DEFAULT ''"),
+        ("team_records", "require_two_factor", "INTEGER NOT NULL DEFAULT 0"),
+        ("team_records", "blocked", "TEXT NOT NULL DEFAULT ''"),
         ("team_members", "id", "TEXT NOT NULL DEFAULT ''"),
         ("team_members", "public_key", "TEXT NOT NULL DEFAULT ''"),
         ("team_members", "fingerprint", "TEXT NOT NULL DEFAULT ''"),
@@ -3903,6 +3923,36 @@ mod team_sync_tests {
     }
 
     #[test]
+    fn team_record_keeps_two_factor_policy_and_blocks_its_vaults() {
+        let db = open(":memory:").unwrap();
+        let account_id = "d31e18e3-613b-4656-a085-4688c40b7890";
+        let team_id = "73ca4a95-574e-4174-a255-e45169ca7494";
+        let vault_id = "5b0f3c1e-2d4a-4c6b-9e8f-7a6b5c4d3e2f";
+        let wire = |extra: &str| {
+            serde_json::from_str::<crate::team_sync::TeamSnapshot>(&format!(
+                r#"{{"teams":[{{"id":"{team_id}","owner_id":"{account_id}","name":"Alpha","created_at":"2026-10-04T00:00:00Z","updated_at":"2026-10-04T00:00:00Z"{extra}}}]}}"#
+            ))
+            .unwrap()
+        };
+        let session = crate::crypto::KeySession::new();
+        let apply = |s: &crate::team_sync::TeamSnapshot| {
+            apply_team_sync_page(&db, account_id, s, &[], &session, None, false).unwrap();
+            let team = list_teams(&db, account_id).unwrap().remove(0);
+            (team.require_two_factor, team.blocked)
+        };
+        store_team_vault_meta(&db, vault_id, team_id, 1, "ready").unwrap();
+
+        let blocked = r#","require_two_factor":true,"blocked":"two_factor_required""#;
+        assert_eq!(apply(&wire(blocked)), (true, "two_factor_required".to_string()));
+        assert!(team_vault_blocked(&db, vault_id).unwrap());
+
+        // Two-factor turned on: the next snapshot has no reason, and the vault comes back.
+        assert_eq!(apply(&wire(r#","require_two_factor":true"#)), (true, String::new()));
+        assert!(!team_vault_blocked(&db, vault_id).unwrap());
+        assert!(!team_vault_blocked(&db, "not-a-team-vault").unwrap());
+    }
+
+    #[test]
     fn team_snapshots_and_outbox_are_account_scoped_and_durable() {
         let db = open(":memory:").unwrap();
         let now = "2026-10-04T00:00:00.000Z";
@@ -3918,6 +3968,8 @@ mod team_sync_tests {
             sync_status: "synced".into(),
             sync_error: None,
             owner_deletion_scheduled_for: String::new(),
+            require_two_factor: false,
+            blocked: String::new(),
         };
         upsert_team(&db, &team).unwrap();
         assert_eq!(list_teams(&db, account_id).unwrap(), vec![team]);
