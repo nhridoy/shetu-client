@@ -113,7 +113,7 @@ Termius-style client notice it.
 |---|---|---|
 | Audit / activity log — **done** (2026-12-06, `feat/team-audit-log`) | M–L | high for teams |
 | Presence (who is online/connected) — **done** (2026-12-11, `feat/team-presence`) | M | med |
-| Team policies (MFA required, keys-only, mandatory jump host, export ban, port-forward allow-list, IP allow-list) | L | med |
+| Team policies: MFA required — **done** (2026-12-11, `feat/team-policies`); still open: IP allow-list (server-enforced), keys-only, mandatory jump host, export ban, port-forward allow-list (in-app guard rails only: host data is end-to-end encrypted) | L | med |
 | Granular roles/permissions | L | med |
 | Team SSH CA (short-lived user certs) | L | med |
 | Multiplayer terminal (E2E relay, hand-off) | XL | med |

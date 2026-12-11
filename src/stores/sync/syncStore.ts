@@ -296,5 +296,6 @@ onLiveStatus((status) => {
   applyLive?.(live);
 });
 onLiveSignal((kind) => {
-  if (kind === "changed") onChanged?.();
+  // account_changed: turning on two-factor can unblock team vaults (a team policy).
+  if (kind === "changed" || kind === "account_changed") onChanged?.();
 });

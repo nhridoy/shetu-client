@@ -117,7 +117,7 @@ export const useVaultStore = create<VaultState>((set, get) => ({
         }
       }
 
-      const vaults = await Promise.all(
+      const listed = await Promise.all(
         rows.map(async (row) => {
           const isShared = await invoke<boolean>("is_team_vault", {
             vaultId: row.id,
@@ -130,6 +130,8 @@ export const useVaultStore = create<VaultState>((set, get) => ({
           return { ...toVaultItem(row), isShared, accessState: status?.state };
         }),
       );
+      // A team policy (e.g. required two-factor) holds back its data: hidden, kept, not synced.
+      const vaults = listed.filter((vault) => vault.accessState !== "blocked");
       const current = get().currentVaultId;
       const selected =
         vaults.find((vault) => vault.id === current) ??

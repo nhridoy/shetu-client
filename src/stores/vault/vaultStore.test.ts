@@ -119,6 +119,28 @@ describe("vaultStore", () => {
     expect(currentVaultId).toBe("v1");
   });
 
+  it("leaves out a shared vault whose team policy holds back its data", async () => {
+    mockList.mockResolvedValue([
+      vaultRow({ id: "v1", kind: "personal" }),
+      vaultRow({ id: "v2", is_default: 0, name: "Locked team" }),
+    ]);
+    vi.mocked(invoke).mockImplementation((async (
+      cmd: string,
+      args?: { vaultId: string },
+    ) => {
+      if (cmd === "is_team_vault") return args?.vaultId === "v2";
+      if (cmd === "team_vault_recovery_status") return { state: "blocked" };
+      return false;
+    }) as never);
+    useVaultStore.setState({ currentVaultId: "v2" });
+
+    await useVaultStore.getState().fetchVaults();
+
+    const { vaults, currentVaultId } = useVaultStore.getState();
+    expect(vaults.map((vault) => vault.id)).toEqual(["v1"]);
+    expect(currentVaultId).toBe("v1");
+  });
+
   it("fetchVaults does not create vaults, only reads local rows", async () => {
     mockList.mockResolvedValue([vaultRow()]);
 
