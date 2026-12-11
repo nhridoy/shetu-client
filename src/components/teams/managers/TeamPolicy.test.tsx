@@ -63,6 +63,25 @@ describe("team policy", () => {
     expect(mocks.setRequireTwoFactor).toHaveBeenCalledWith("t1", false);
   });
 
+  it("keeps a team's switch busy while its own request is pending, after visiting another team", async () => {
+    const pending: (() => void)[] = [];
+    mocks.setRequireTwoFactor.mockImplementation(
+      () => new Promise<void>((r) => pending.push(r)),
+    );
+    await render(team(), true);
+    await act(async () => toggle()?.click());
+    await act(async () =>
+      root.render(<TeamPolicy team={team({ id: "t2" })} canManage />),
+    );
+    await act(async () => toggle()?.click());
+    await act(async () => root.render(<TeamPolicy team={team()} canManage />));
+    expect(toggle()?.disabled).toBe(true);
+    await act(async () => pending[1]());
+    expect(toggle()?.disabled).toBe(true);
+    await act(async () => pending[0]());
+    expect(toggle()?.disabled).toBe(false);
+  });
+
   it("explains that the owner needs two-factor first", async () => {
     mocks.setRequireTwoFactor.mockRejectedValue(
       new TeamApiError(409, "TWO_FACTOR_NEEDED", "x"),

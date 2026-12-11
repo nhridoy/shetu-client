@@ -12,29 +12,27 @@ export default function TeamPolicy({
   canManage: boolean;
 }) {
   const setRequireTwoFactor = useTeamStore((s) => s.setRequireTwoFactor);
-  // Both remember their team, so switching teams mid-request shows neither on the other one.
-  const [savingFor, setSavingFor] = useState<string | null>(null);
-  const [failure, setFailure] = useState<{ teamId: string; text: string }>();
-  const saving = savingFor === team.id;
-  const error = failure?.teamId === team.id ? failure.text : "";
+  // Kept per team: requests for several teams can be in flight while the user switches between them.
+  const [savingIds, setSavingIds] = useState<string[]>([]);
+  const [failures, setFailures] = useState<Record<string, string>>({});
+  const saving = savingIds.includes(team.id);
+  const error = failures[team.id] ?? "";
   const on = team.requireTwoFactor ?? false;
 
   const change = async (next: boolean) => {
     const teamId = team.id;
-    setSavingFor(teamId);
-    setFailure(undefined);
+    setSavingIds((ids) => [...ids, teamId]);
+    setFailures(({ [teamId]: _, ...rest }) => rest);
     try {
       await setRequireTwoFactor(teamId, next);
     } catch (err) {
-      setFailure({
-        teamId,
-        text:
-          err instanceof TeamApiError && err.code === "TWO_FACTOR_NEEDED"
-            ? "Turn on two-factor for your own account first."
-            : "Couldn't change the rule. Check your connection and try again.",
-      });
+      const text =
+        err instanceof TeamApiError && err.code === "TWO_FACTOR_NEEDED"
+          ? "Turn on two-factor for your own account first."
+          : "Couldn't change the rule. Check your connection and try again.";
+      setFailures((all) => ({ ...all, [teamId]: text }));
     } finally {
-      setSavingFor((current) => (current === teamId ? null : current));
+      setSavingIds((ids) => ids.filter((id) => id !== teamId));
     }
   };
 

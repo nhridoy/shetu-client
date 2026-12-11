@@ -239,8 +239,45 @@ describe("vaultStore", () => {
   });
 
   it("switchVault sets currentVaultId", async () => {
+    useVaultStore.setState({
+      vaults: [{ id: "v2", name: "Team", createdAt: "", updatedAt: "" }],
+    });
     await useVaultStore.getState().switchVault("v2");
     expect(useVaultStore.getState().currentVaultId).toBe("v2");
+  });
+
+  it("switchVault ignores a vault that is no longer listed (e.g. now blocked)", async () => {
+    useVaultStore.setState({
+      vaults: [{ id: "v1", name: "Personal", createdAt: "", updatedAt: "" }],
+      currentVaultId: "v1",
+    });
+    await useVaultStore.getState().switchVault("gone");
+    expect(useVaultStore.getState().currentVaultId).toBe("v1");
+  });
+
+  it("a superseded refresh resolves only once the newest list is applied", async () => {
+    mockList.mockResolvedValue([vaultRow({ id: "v1", kind: "personal" })]);
+    const held: ((s: { state: string }) => void)[] = [];
+    vi.mocked(invoke).mockImplementation((async (cmd: string) => {
+      if (cmd === "is_team_vault") return true;
+      if (cmd !== "team_vault_recovery_status") return false;
+      return new Promise((r) => held.push(r));
+    }) as never);
+    let listedWhenOldDone: string[] | undefined;
+    const old = useVaultStore
+      .getState()
+      .fetchVaults()
+      .then(() => {
+        listedWhenOldDone = useVaultStore.getState().vaults.map((v) => v.id);
+      });
+    await vi.waitFor(() => expect(held).toHaveLength(1));
+    const fresh = useVaultStore.getState().fetchVaults();
+    await vi.waitFor(() => expect(held).toHaveLength(2));
+    held[0]({ state: "ready" });
+    await new Promise((r) => setTimeout(r, 0));
+    held[1]({ state: "ready" });
+    await Promise.all([old, fresh]);
+    expect(listedWhenOldDone).toEqual(["v1"]);
   });
 
   it("updateVault upserts changes and replaces the item in state", async () => {

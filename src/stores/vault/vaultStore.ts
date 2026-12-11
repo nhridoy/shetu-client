@@ -50,6 +50,9 @@ interface VaultState {
 
 // Refreshes overlap (sync, team sync, unlock); only the newest may set the list.
 let fetchGeneration = 0;
+// Superseded refreshes resolve when the newest one does, so callers read the list it set.
+const waitingForNewest: (() => void)[] = [];
+let settledGeneration = 0;
 
 function getUserId(): string {
   return useAuthStore.getState().user?.id ?? "";
@@ -137,7 +140,10 @@ export const useVaultStore = create<VaultState>((set, get) => ({
       );
       // A team policy (e.g. required two-factor) holds back its data: hidden, kept, not synced.
       const vaults = listed.filter((vault) => vault.accessState !== "blocked");
-      if (generation !== fetchGeneration) return;
+      if (generation !== fetchGeneration) {
+        if (settledGeneration === fetchGeneration) return;
+        return new Promise((resolve) => waitingForNewest.push(resolve));
+      }
       const current = get().currentVaultId;
       const selected =
         vaults.find((vault) => vault.id === current) ??
@@ -146,6 +152,11 @@ export const useVaultStore = create<VaultState>((set, get) => ({
       set({ vaults, currentVaultId: selected?.id ?? null, isLoading: false });
     } catch (error) {
       set({ error: (error as Error).message, isLoading: false });
+    } finally {
+      if (generation === fetchGeneration) {
+        settledGeneration = generation;
+        for (const resolve of waitingForNewest.splice(0)) resolve();
+      }
     }
   },
 
@@ -231,6 +242,8 @@ export const useVaultStore = create<VaultState>((set, get) => ({
   },
 
   switchVault: async (vaultId) => {
+    // A picker can hold an id across a confirm dialog while a refresh hides that vault.
+    if (!get().vaults.some((vault) => vault.id === vaultId)) return;
     set({
       currentVaultId: vaultId,
       decryptedData: null,
