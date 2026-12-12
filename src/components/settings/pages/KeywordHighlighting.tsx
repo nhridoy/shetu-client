@@ -14,9 +14,9 @@ import {
 import { useSettingsStore } from "@/stores/settings/settingsStore";
 
 const FLAGS = [
-  { key: "regex", label: "Regular expression", short: "Regex" },
-  { key: "caseSensitive", label: "Match case", short: "Case" },
-  { key: "notify", label: "Notify", short: "Notify" },
+  { key: "regex", label: "Regex" },
+  { key: "caseSensitive", label: "Match case" },
+  { key: "notify", label: "Notify" },
 ] as const;
 
 export default function KeywordHighlighting() {
@@ -48,20 +48,24 @@ export default function KeywordHighlighting() {
       </SettingsRow>
       <SettingsRow id="highlightRules" title="Keywords" stacked>
         <div className="space-y-2">
-          {rules.map((rule) => {
+          {rules.map((rule, i) => {
             const error = rule.regex ? ruleError(rule) : null;
+            const n = i + 1;
+            const errorId = `highlight-error-${rule.id}`;
             return (
               <div key={rule.id} className="space-y-1">
                 <div className="flex items-center gap-2">
                   <input
                     type="color"
-                    aria-label="Color"
+                    aria-label={`Color, keyword ${n}`}
                     value={rule.color}
                     onChange={(e) => edit(rule.id, { color: e.target.value })}
                     className="h-6 w-6 shrink-0 cursor-default rounded border border-dark-700 bg-transparent"
                   />
                   <Input
-                    aria-label="Keyword"
+                    aria-label={`Keyword ${n}`}
+                    aria-invalid={error ? true : undefined}
+                    aria-describedby={error ? errorId : undefined}
                     value={rule.pattern}
                     maxLength={MAX_PATTERN}
                     placeholder="Word to highlight"
@@ -74,18 +78,18 @@ export default function KeywordHighlighting() {
                       className="flex items-center gap-1 text-xs text-dark-400"
                     >
                       <Checkbox
-                        aria-label={f.label}
+                        aria-label={`${f.label}, keyword ${n}`}
                         checked={rule[f.key]}
                         onCheckedChange={(on) => edit(rule.id, { [f.key]: on })}
                       />
-                      {f.short}
+                      {f.label}
                     </span>
                   ))}
                   <Button
                     type="button"
                     variant="ghost"
                     size="icon-sm"
-                    aria-label="Remove keyword"
+                    aria-label={`Remove keyword ${n}`}
                     onClick={() =>
                       save((all) => all.filter((r) => r.id !== rule.id))
                     }
@@ -94,7 +98,7 @@ export default function KeywordHighlighting() {
                   </Button>
                 </div>
                 {error && (
-                  <p className="text-xs text-danger-400">
+                  <p id={errorId} className="text-xs text-danger-400">
                     Not a valid expression: {error}
                   </p>
                 )}

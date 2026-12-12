@@ -25,6 +25,10 @@ const MAX_MATCHES_PER_LINE = 50;
 const MAX_LINE_CHARS = 2000;
 // shortcut: a burst or rescan looks at the newest 5000 lines only, raise it if older scrollback must be colored.
 const MAX_SCAN_LINES = 5000;
+// Every marker is shifted on each scrollback trim, so thousands of them stall heavy output.
+// shortcut: only the newest 1000 matching lines keep their colors, raise it if trims get cheaper.
+export const MAX_COLORED_LINES = 1000;
+const RESIZE_SETTLE_MS = 150;
 
 export const DEFAULT_HIGHLIGHT_RULES: HighlightRule[] = [
   {
@@ -171,6 +175,9 @@ export function attachHighlighter(
   const live = new Set<Entry>();
   /** First row that was still on screen at the last scan. */
   let scanFrom: IMarker | undefined;
+  /** A rescan is owed that must not notify (set by refresh, kept across the alternate screen). */
+  let quiet = false;
+  let resizeTimer: ReturnType<typeof setTimeout> | undefined;
   let disposed = false;
 
   const drop = (entry: Entry) => {
@@ -183,6 +190,8 @@ export function attachHighlighter(
   const scan = (silent: boolean) => {
     const buf = xterm.buffer.active;
     if (disposed || !compiled.length || buf.type !== "normal") return;
+    const silentNow = silent || quiet;
+    quiet = false;
     const cursor = buf.baseY + buf.cursorY;
     const end = buf.length;
     let from = scanFrom && !scanFrom.isDisposed ? scanFrom.line : 0;
@@ -200,7 +209,8 @@ export function attachHighlighter(
         entry = undefined;
       }
       if (!entry) {
-        const matches = findMatches(text, compiled);
+        // Trailing blank cells aren't output; without trimming, `error$` never matches.
+        const matches = findMatches(text.trimEnd(), compiled);
         const marker = matches.length
           ? xterm.registerMarker(y - cursor)
           : undefined;
@@ -210,7 +220,7 @@ export function attachHighlighter(
             decorations: [],
             text,
             notify: matches.some((m) => m.rule.notify),
-            notified: silent,
+            notified: silentNow,
           };
           for (const m of matches) {
             const deco = xterm.registerDecoration({
@@ -229,6 +239,9 @@ export function attachHighlighter(
           entries.add(made);
           live.add(made);
           entry = made;
+          // Sets keep insertion order, so the first entry is the oldest.
+          if (entries.size > MAX_COLORED_LINES)
+            drop(entries.values().next().value as Entry);
         }
       }
       if (entry?.notify && !entry.notified && y < cursor) {
@@ -247,14 +260,23 @@ export function attachHighlighter(
     for (const e of [...entries]) drop(e);
     scanFrom?.dispose();
     scanFrom = undefined;
+    quiet = true;
     scan(true);
   };
 
   const subs: IDisposable[] = [
     xterm.onWriteParsed(() => scan(false)),
-    // Reflow moves text between rows, so colors drawn by column are stale.
-    xterm.onResize(refresh),
+    // Reflow moves text between rows, so colors drawn by column are stale; a window drag
+    // sends many resizes, so recolor once they settle.
+    xterm.onResize(() => {
+      clearTimeout(resizeTimer);
+      resizeTimer = setTimeout(refresh, RESIZE_SETTLE_MS);
+    }),
+    // Decorations are found by row on whichever screen shows, so drop them for the
+    // alternate screen (vim, less) and redraw them when the normal one is back.
+    xterm.buffer.onBufferChange(refresh),
   ];
+  refresh();
 
   return {
     refresh(next) {
@@ -263,6 +285,7 @@ export function attachHighlighter(
     },
     dispose() {
       for (const s of subs) s.dispose();
+      clearTimeout(resizeTimer);
       for (const e of [...entries]) drop(e);
       scanFrom?.dispose();
       disposed = true;

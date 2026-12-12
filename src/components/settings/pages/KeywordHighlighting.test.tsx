@@ -29,8 +29,13 @@ afterEach(() => {
 });
 
 const rules = () => useSettingsStore.getState().settings.highlightRules;
+// Each row's controls are named "<label> <n>" or "<label>, keyword <n>".
 const all = (label: string) =>
-  [...document.querySelectorAll(`[aria-label="${label}"]`)] as HTMLElement[];
+  [
+    ...document.querySelectorAll(
+      `[aria-label^="${label} "], [aria-label^="${label},"]`,
+    ),
+  ] as HTMLElement[];
 const button = (text: string) =>
   [...document.querySelectorAll("button")].find(
     (b) => b.textContent === text,
@@ -58,7 +63,7 @@ it("edits a keyword and shows why an expression is invalid", async () => {
   await type(all("Keyword")[0], "(oops");
   expect(rules()[0].pattern).toBe("(oops");
   expect(document.body.textContent).toContain("Not a valid expression");
-  await click(all("Regular expression")[0]);
+  await click(all("Regex")[0]);
   expect(rules()[0].regex).toBe(false);
   expect(document.body.textContent).not.toContain("Not a valid expression");
 });
@@ -89,4 +94,20 @@ it("adds, removes and restores keywords", async () => {
   expect(rules().map((r) => r.pattern)).toEqual(["panic"]);
   await click(button("Restore defaults"));
   expect(rules()).toEqual(DEFAULT_HIGHLIGHT_RULES);
+});
+
+it("names each row's controls so they can be told apart", async () => {
+  expect(document.querySelector('[aria-label="Keyword 2"]')).not.toBeNull();
+  expect(
+    document.querySelector('[aria-label="Regex, keyword 1"]'),
+  ).not.toBeNull();
+  const input = document.querySelector(
+    '[aria-label="Keyword 1"]',
+  ) as HTMLElement;
+  await type(input, "(oops");
+  expect(input.getAttribute("aria-invalid")).toBe("true");
+  const note = document.getElementById(
+    input.getAttribute("aria-describedby") ?? "",
+  );
+  expect(note?.textContent).toContain("Not a valid expression");
 });

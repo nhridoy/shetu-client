@@ -221,4 +221,80 @@ describe("attachHighlighter", () => {
     await write(t, "\x1b[?1049herror in vim");
     expect(live()).toEqual([]);
   });
+
+  it("keeps colors for the newest 1000 matching lines only", async () => {
+    const t = new Terminal({
+      cols: 20,
+      rows: 5,
+      allowProposedApi: true,
+      scrollback: 3000,
+    });
+    const live = spyDecorations(t);
+    attachHighlighter(t, { rules: [rule()], onNotify: () => {} });
+    await write(t, "error\r\n".repeat(1500));
+    const lines = live().map((d) => d.line);
+    expect(lines).toHaveLength(1000);
+    expect(Math.max(...lines)).toBe(1499);
+  });
+
+  it("hides colors on the alternate screen and redraws them on return without notices", async () => {
+    const t = term();
+    const live = spyDecorations(t);
+    const onNotify = vi.fn();
+    const h = attachHighlighter(t, {
+      rules: [rule({ notify: true })],
+      onNotify,
+    });
+    await write(t, "old error\r\n");
+    expect(onNotify).toHaveBeenCalledTimes(1);
+    await write(t, "\x1b[?1049h");
+    expect(live()).toEqual([]);
+    h.refresh([rule({ notify: true, color: "#00ff00" })]);
+    await write(t, "in vim\x1b[?1049l");
+    await write(t, "x");
+    expect(live()).toEqual([{ line: 0, x: 4, width: 5, color: "#00ff00" }]);
+    expect(onNotify).toHaveBeenCalledTimes(1);
+  });
+
+  it("colors output already on screen when attached, without notices", async () => {
+    const t = term();
+    const live = spyDecorations(t);
+    await write(t, "old error\r\n");
+    const onNotify = vi.fn();
+    attachHighlighter(t, { rules: [rule({ notify: true })], onNotify });
+    expect(live()).toHaveLength(1);
+    await write(t, "x");
+    expect(onNotify).not.toHaveBeenCalled();
+  });
+
+  it("recolors once after a burst of resizes", async () => {
+    vi.useFakeTimers();
+    try {
+      const t = term();
+      attachHighlighter(t, { rules: [rule()], onNotify: () => {} });
+      const spy = vi.spyOn(t, "registerDecoration");
+      t.write("error\r\n");
+      vi.advanceTimersByTime(50);
+      spy.mockClear();
+      t.resize(30, 5);
+      t.resize(35, 5);
+      t.resize(40, 5);
+      expect(spy).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(200);
+      expect(spy).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("matches an expression anchored at the end of the line", async () => {
+    const t = term();
+    const live = spyDecorations(t);
+    attachHighlighter(t, {
+      rules: [rule({ pattern: "error$", regex: true })],
+      onNotify: () => {},
+    });
+    await write(t, "build error\r\n");
+    expect(live()).toHaveLength(1);
+  });
 });

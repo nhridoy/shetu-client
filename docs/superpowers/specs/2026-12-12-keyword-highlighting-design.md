@@ -41,8 +41,8 @@ look away from a long-running command.
     lines longer than 2000 characters are cut there.
   - `attachHighlighter(xterm, { rules, onNotify })`: scans lines from the first one not yet
     complete to the cursor line after each parsed write; the cursor line is rescanned until it is
-    complete. `refresh(rules)` disposes all decorations and rescans the whole buffer without
-    notifying.
+    complete. `refresh(rules)` disposes all decorations and rescans the buffer without notifying; it
+    also runs on attach, once resizes settle (150 ms), and when the screen switches.
 - `sessionManager` attaches one highlighter per terminal, refreshes them (debounced 300 ms) when
   the switch or rules change, and shows `toast` notices.
 - Settings `highlightEnabled: boolean`, `highlightRules: HighlightRule[]`, cleaned on load and
@@ -52,3 +52,8 @@ look away from a long-running command.
 
 - A match that wraps onto the next row isn't found (each row is scanned on its own).
 - A slow regular expression slows the terminal; rules are the user's own.
+- Only the newest 1000 matching lines keep their colors, and a rescan (rule change, resize,
+  return from the alternate screen) reads the newest 5000 lines: every colored line holds a
+  marker that xterm shifts on each scrollback trim, and thousands of them stall heavy output.
+- Nothing is colored on the alternate screen (vim, less, htop, tmux, screen); colors return with
+  the normal screen.
