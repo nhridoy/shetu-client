@@ -1,5 +1,7 @@
+import { isColorScheme, MAX_SCHEMES } from "@/lib/terminal/colorSchemes";
 import {
   type AppSettings,
+  SCHEME_CHOICE,
   useSettingsStore,
 } from "@/stores/settings/settingsStore";
 import {
@@ -45,6 +47,13 @@ const PORTABLE: { [K in keyof AppSettings]?: (v: unknown) => boolean } = {
   sshKeepaliveSecs: (v) => typeof v === "number" && keepaliveValid(v),
   sshConnectTimeoutSecs: (v) => typeof v === "number" && connectTimeoutValid(v),
   sshTerminalType: oneOf(TERM_TYPES),
+  terminalScheme: (v) =>
+    v === "" || (typeof v === "string" && SCHEME_CHOICE.test(v)),
+  customSchemes: (v) =>
+    Array.isArray(v) &&
+    v.length <= MAX_SCHEMES &&
+    v.every(isColorScheme) &&
+    new Set(v.map((s) => s.id)).size === v.length,
 };
 
 export interface SettingsBackup {

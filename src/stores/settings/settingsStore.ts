@@ -1,6 +1,11 @@
 import { invoke } from "@tauri-apps/api/core";
 import { load } from "@tauri-apps/plugin-store";
 import { create } from "zustand";
+import {
+  type ColorScheme,
+  isColorScheme,
+  MAX_SCHEMES,
+} from "@/lib/terminal/colorSchemes";
 
 export type CursorStyle = "block" | "underline" | "bar";
 export type BellStyle = "none" | "sound" | "visual";
@@ -34,6 +39,9 @@ export interface AppSettings {
   openWithApps: Record<string, string>;
   /** Teammates see this device online and the shared hosts it is connected to. Device-local. */
   sharePresence: boolean;
+  /** Terminal colors: "" follows the app theme, "theme:<id>" or "custom:<id>". */
+  terminalScheme: string;
+  customSchemes: ColorScheme[];
 }
 
 export const LOCK_IDLE_MINUTES = [0, 1, 5, 15, 30, 60] as const;
@@ -59,7 +67,11 @@ const DEFAULT_SETTINGS: AppSettings = {
   lockOnSystemLock: true,
   openWithApps: {},
   sharePresence: true,
+  terminalScheme: "",
+  customSchemes: [],
 };
+
+export const SCHEME_CHOICE = /^(theme|custom):[\w-]{1,64}$/;
 
 const SSH_TERMS: string[] = ["xterm-256color", "xterm", "vt100"];
 
@@ -131,6 +143,16 @@ function mergeSettings(saved: Partial<AppSettings> | null): AppSettings {
           Object.entries(ports).filter(([, v]) => typeof v === "string"),
         )
       : {};
+  const schemes: unknown = merged.customSchemes;
+  merged.customSchemes = Array.isArray(schemes)
+    ? schemes
+        .filter(isColorScheme)
+        .filter((s, i, all) => all.findIndex((o) => o.id === s.id) === i)
+        .slice(0, MAX_SCHEMES)
+    : [];
+  const choice: unknown = merged.terminalScheme;
+  if (typeof choice !== "string" || !SCHEME_CHOICE.test(choice))
+    merged.terminalScheme = "";
   const apps: unknown = merged.openWithApps;
   merged.openWithApps =
     apps && typeof apps === "object" && !Array.isArray(apps)
@@ -147,7 +169,9 @@ function parseValue(key: string, value: unknown): unknown {
     key === "agentForwardingDecisions" ||
     key === "proxyCommandApprovals" ||
     key === "serialPortChoices" ||
-    key === "openWithApps"
+    key === "openWithApps" ||
+    key === "customSchemes" ||
+    key === "terminalScheme"
   )
     return value; // validated in mergeSettings
   if (

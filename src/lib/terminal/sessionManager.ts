@@ -16,9 +16,10 @@ import {
   broadcastTargets,
   useTerminalStore,
 } from "@/stores/terminal/terminalStore";
-import { terminalThemeFor, useThemeStore } from "@/stores/themeStore";
+import { useThemeStore } from "@/stores/themeStore";
 import { ConnectCancelled, connectSavedTerminal } from "./agentForwarding";
 import { loadFonts, ringBell, xtermOptions } from "./appearance";
+import { resolveTerminalTheme } from "./colorSchemes";
 import {
   dropPendingCredentials,
   forgetSession,
@@ -733,9 +734,14 @@ export const terminalFontsReady = loadFonts(FONT_FAMILIES).then(() => {
 });
 
 function currentAppearance() {
+  const { settings } = useSettingsStore.getState();
   const options = xtermOptions(
-    useSettingsStore.getState().settings,
-    terminalThemeFor(useThemeStore.getState().currentTheme),
+    settings,
+    resolveTerminalTheme(
+      useThemeStore.getState().currentTheme,
+      settings.terminalScheme,
+      settings.customSchemes,
+    ),
   );
   return fontsLoaded ? options : { ...options, fontFamily: "monospace" };
 }
@@ -762,7 +768,9 @@ useSettingsStore.subscribe(({ settings: s }, { settings: p }) => {
     s.fontSize !== p.fontSize ||
     s.cursorStyle !== p.cursorStyle ||
     s.cursorBlink !== p.cursorBlink ||
-    s.scrollback !== p.scrollback
+    s.scrollback !== p.scrollback ||
+    s.terminalScheme !== p.terminalScheme ||
+    s.customSchemes !== p.customSchemes
   )
     applyAppearance();
 });

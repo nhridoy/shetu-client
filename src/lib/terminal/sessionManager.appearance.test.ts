@@ -115,6 +115,20 @@ describe("terminal appearance", () => {
     expect(session.xterm.options.theme).toEqual(terminalThemeFor("nord"));
   });
 
+  it("uses the chosen terminal color scheme over the app theme", () => {
+    useThemeStore.setState({ currentTheme: "nord" });
+    const session = getOrCreateSession({
+      paneId: "p3",
+      tabId: "t",
+      hostId: "h",
+      hostName: "x",
+    });
+    setSettings({ terminalScheme: "theme:dracula" });
+    expect(session.xterm.options.theme).toEqual(terminalThemeFor("dracula"));
+    setSettings({ terminalScheme: "" });
+    expect(session.xterm.options.theme).toEqual(terminalThemeFor("nord"));
+  });
+
   it("rings the bell the settings ask for", () => {
     setSettings({ bellStyle: "visual" });
     const session = getOrCreateSession({
