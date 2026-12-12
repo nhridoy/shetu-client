@@ -206,6 +206,8 @@ where
     let allows = |allowed: &Option<MethodSet>, m: MethodKind| allowed.as_ref().is_none_or(|s| s.contains(&m));
     let mut last_error = "no authentication method succeeded".to_string();
     let mut partial_seen = false;
+    // Only a key, certificate or agent identity the server accepted as one step counts.
+    let mut key_partial = false;
 
     // No explicit credentials — send NONE auth request (servers like telehack.com accept it).
     if config.private_key.is_none() && config.password.is_none() {
@@ -237,7 +239,7 @@ where
                                 .map_err(|e| format!("certificate auth: {e}"))?;
                             match record(auth, &mut allowed) {
                                 Step::Success => return Ok(()),
-                                Step::Partial => partial_seen = true,
+                                Step::Partial => (partial_seen, key_partial) = (true, true),
                                 Step::Rejected => {}
                             }
                         }
@@ -255,7 +257,7 @@ where
                         .map_err(|e| format!("publickey auth: {e}"))?;
                     match record(auth, &mut allowed) {
                         Step::Success => return Ok(()),
-                        Step::Partial => partial_seen = true,
+                        Step::Partial => (partial_seen, key_partial) = (true, true),
                         Step::Rejected => {}
                     }
                 }
@@ -264,7 +266,6 @@ where
         }
     }
 
-    let mut agent_tried = false;
     if let Some(connect) = ctx.agent.filter(|_| allows(&allowed, MethodKind::PublicKey)) {
         if let Some(mut agent) = connect.await {
             let cap = if config.password.is_some() {
@@ -289,7 +290,6 @@ where
                 if signer.refused || !allows(&allowed, MethodKind::PublicKey) {
                     break;
                 }
-                agent_tried = true;
                 let key = identity.public_key().into_owned();
                 let hash = key.algorithm().is_rsa().then_some(russh::keys::HashAlg::Sha256);
                 let attempt = match identity {
@@ -301,7 +301,7 @@ where
                 match attempt {
                     Ok(auth) => match record(auth, &mut allowed) {
                         Step::Success => return Ok(()),
-                        Step::Partial => partial_seen = true,
+                        Step::Partial => (partial_seen, key_partial) = (true, true),
                         Step::Rejected => {}
                     },
                     Err(_) => break,
@@ -312,10 +312,7 @@ where
 
     // A team rule: keys, certificates and the agent only. A key the server accepted as one step
     // of several may still answer its code prompt; a password is never sent (the route cleared it).
-    // russh doesn't always report the partial success, so a key that was tried and then left off the
-    // server's list counts too.
-    let key_accepted = partial_seen || ((saved_tries > 0 || agent_tried) && !allows(&allowed, MethodKind::PublicKey));
-    if config.keys_only && !key_accepted {
+    if config.keys_only && !key_partial {
         return Err("authentication rejected (team policy: key sign-in only)".into());
     }
     let (mut password_ran, mut password_rejected) = (false, false);
@@ -465,6 +462,8 @@ mod tests {
         ca: Option<PublicKey>,
         /// A trusted certificate gets "partial success, continue with keyboard-interactive".
         cert_partial: bool,
+        /// Key replies list these methods: a known key as a partial success, any other rejected.
+        key_continue: Option<MethodSet>,
         log: Arc<Mutex<Vec<String>>>,
     }
 
@@ -500,7 +499,13 @@ mod tests {
         ) -> Result<russh::server::Auth, Self::Error> {
             self.log.lock().unwrap().push(fp(key));
             let ok = self.keys.iter().any(|k| k.key_data() == key.key_data());
-            Ok(if ok { russh::server::Auth::Accept } else { russh::server::Auth::reject() })
+            Ok(match self.key_continue.clone() {
+                Some(methods) => {
+                    russh::server::Auth::Reject { proceed_with_methods: Some(methods), partial_success: ok }
+                }
+                None if ok => russh::server::Auth::Accept,
+                None => russh::server::Auth::reject(),
+            })
         }
         async fn auth_password(
             &mut self,
@@ -1161,8 +1166,6 @@ mod tests {
         assert_eq!(count(&log, "password"), 1);
     }
 
-    // russh's server clears partial_success on publickey replies too (server/encrypted.rs ~990,
-    // ~1038), so the "publickey partial, then a code prompt" case is tested at the decision.
     #[test]
     fn no_auto_answer_after_any_partial_success() {
         let cfg = config(None, Some("pw"));
@@ -1183,8 +1186,6 @@ mod tests {
         assert!(matches!(record(AuthResult::Success, &mut allowed), Step::Success));
     }
 
-    // russh's test server clears partial_success on password replies (server/encrypted.rs ~771),
-    // so only the remaining-methods half of a partial success reaches the client here.
     #[tokio::test]
     async fn password_then_two_factor_kbdint_with_prompter() {
         let srv = Srv {
@@ -1328,11 +1329,47 @@ mod tests {
         let srv = Srv { keys: vec![random_key().public_key().clone()], kbd: vec![("Password: ", "pw")], ..Default::default() };
         let log = srv.log.clone();
         let prompter: Prompter = Arc::new(|_| Box::pin(async { Some(vec!["pw".to_string()]) }));
+        let key = random_key();
+        let mut config = config(Some(pem(&key)), None);
+        config.keys_only = true;
+        let err = within(run(srv, config, None, Some(prompter))).await.unwrap_err();
+        assert_eq!(err, "authentication rejected (team policy: key sign-in only)");
+        assert_eq!(count(&log, &fp(key.public_key())), 1, "{:?}", log.lock().unwrap());
+        assert!(!log.lock().unwrap().iter().any(|e| e.starts_with("kbd") || e == "prompt"), "{:?}", log.lock().unwrap());
+    }
+
+    #[tokio::test]
+    async fn keys_only_rejected_key_dropping_publickey_from_the_list_is_still_refused() {
+        let srv = Srv {
+            key_continue: Some(MethodSet::from(&[MethodKind::KeyboardInteractive][..])),
+            kbd: vec![("Password: ", "pw")],
+            ..Default::default()
+        };
+        let log = srv.log.clone();
+        let prompter: Prompter = Arc::new(|_| Box::pin(async { Some(vec!["pw".to_string()]) }));
         let mut config = config(Some(pem(&random_key())), None);
         config.keys_only = true;
         let err = within(run(srv, config, None, Some(prompter))).await.unwrap_err();
         assert_eq!(err, "authentication rejected (team policy: key sign-in only)");
         assert!(!log.lock().unwrap().iter().any(|e| e.starts_with("kbd") || e == "prompt"), "{:?}", log.lock().unwrap());
+    }
+
+    #[tokio::test]
+    async fn keys_only_skips_the_password_after_a_key_partial_and_answers_the_code() {
+        let key = random_key();
+        let srv = Srv {
+            keys: vec![key.public_key().clone()],
+            key_continue: Some(MethodSet::from(&[MethodKind::Password, MethodKind::KeyboardInteractive][..])),
+            password: Some("pw"),
+            kbd: vec![("Code: ", "1")],
+            ..Default::default()
+        };
+        let log = srv.log.clone();
+        let prompter: Prompter = Arc::new(|_| Box::pin(async { Some(vec!["1".to_string()]) }));
+        let mut config = config(Some(pem(&key)), None);
+        config.keys_only = true;
+        within(run(srv, config, None, Some(prompter))).await.unwrap();
+        assert_eq!(count(&log, "password"), 0, "{:?}", log.lock().unwrap());
     }
 
     #[tokio::test]

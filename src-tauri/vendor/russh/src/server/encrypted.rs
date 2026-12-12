@@ -758,6 +758,7 @@ impl Encrypted {
                     self.state = EncryptedState::InitCompression;
                 } else {
                     auth_user.clear();
+                    auth_request.partial_success = false;
                     if let Auth::Reject {
                         proceed_with_methods: Some(proceed_with_methods),
                         partial_success,
@@ -768,7 +769,6 @@ impl Encrypted {
                     } else {
                         auth_request.methods.remove(MethodKind::Password);
                     }
-                    auth_request.partial_success = false;
                     reject_auth_request(until, &mut self.write, auth_request).await?;
                 }
                 Ok(())
@@ -799,6 +799,7 @@ impl Encrypted {
                     self.state = EncryptedState::InitCompression;
                 } else {
                     auth_user.clear();
+                    auth_request.partial_success = false;
                     if let Auth::Reject {
                         proceed_with_methods: Some(proceed_with_methods),
                         partial_success,
@@ -809,7 +810,6 @@ impl Encrypted {
                     } else {
                         auth_request.methods.remove(MethodKind::None);
                     }
-                    auth_request.partial_success = false;
                     reject_auth_request(until, &mut self.write, auth_request).await?;
                 }
                 Ok(())
@@ -979,6 +979,7 @@ impl Encrypted {
                                 server_auth_request_success(&mut self.write);
                                 self.state = EncryptedState::InitCompression;
                             } else {
+                                auth_request.partial_success = false;
                                 if let Auth::Reject {
                                     proceed_with_methods: Some(proceed_with_methods),
                                     partial_success,
@@ -987,7 +988,6 @@ impl Encrypted {
                                     auth_request.methods = proceed_with_methods;
                                     auth_request.partial_success = partial_success;
                                 }
-                                auth_request.partial_success = false;
                                 auth_user.clear();
                                 reject_auth_request(until, &mut self.write, auth_request).await?;
                             }
@@ -1027,6 +1027,7 @@ impl Encrypted {
                             });
                         }
                         auth => {
+                            auth_request.partial_success = false;
                             if let Auth::Reject {
                                 proceed_with_methods: Some(proceed_with_methods),
                                 partial_success,
@@ -1035,7 +1036,6 @@ impl Encrypted {
                                 auth_request.methods = proceed_with_methods;
                                 auth_request.partial_success = partial_success;
                             }
-                            auth_request.partial_success = false;
                             auth_user.clear();
                             reject_auth_request(until, &mut self.write, auth_request).await?;
                         }
