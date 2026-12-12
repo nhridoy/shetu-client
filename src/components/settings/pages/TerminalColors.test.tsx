@@ -1,11 +1,13 @@
 // @vitest-environment happy-dom
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn(async () => {}) }));
+// Saving to disk resolves at once unless a test holds it open.
+const disk = vi.hoisted(() => ({ saved: Promise.resolve() }));
 vi.mock("@tauri-apps/plugin-store", () => ({
-  load: async () => ({ set: async () => {}, save: async () => {} }),
+  load: async () => ({ set: async () => {}, save: () => disk.saved }),
 }));
 
 import { COLOR_KEYS, type ColorScheme } from "@/lib/terminal/colorSchemes";
@@ -252,4 +254,45 @@ it("edits and deletes the chosen custom scheme", async () => {
   await act(async () => button("Delete scheme").click());
   expect(settings().customSchemes).toEqual([]);
   expect(settings().terminalScheme).toBe("");
+});
+
+describe("while saving to disk is slow", () => {
+  let finishSaving = () => {};
+  beforeEach(() => {
+    disk.saved = new Promise((resolve) => {
+      finishSaving = resolve;
+    });
+  });
+  afterEach(() => {
+    finishSaving();
+    disk.saved = Promise.resolve();
+  });
+
+  it("selects an imported scheme at once, so a later pick isn't overwritten", async () => {
+    await render();
+    const wt = Object.fromEntries(
+      COLOR_KEYS.filter((k) => k !== "cursor" && k !== "selection").map((k) => [
+        k === "magenta" ? "purple" : k === "brightMagenta" ? "brightPurple" : k,
+        "#abcdef",
+      ]),
+    );
+    await chooseFile("one.json", JSON.stringify({ name: "One", ...wt }));
+    const [scheme] = settings().customSchemes;
+    expect(settings().terminalScheme).toBe(`custom:${scheme.id}`);
+  });
+
+  it("keeps a newer draft open when an earlier save finishes", async () => {
+    await render();
+    await act(async () => button("New scheme").click());
+    await type(document.getElementById("scheme-name") as HTMLInputElement, "A");
+    await act(async () => button("Save scheme").click());
+    await act(async () => button("New scheme").click());
+    await type(document.getElementById("scheme-name") as HTMLInputElement, "B");
+    await act(async () => finishSaving());
+    await act(async () => {});
+    expect(
+      (document.getElementById("scheme-name") as HTMLInputElement | null)
+        ?.value,
+    ).toBe("B");
+  });
 });

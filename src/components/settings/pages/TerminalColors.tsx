@@ -71,10 +71,12 @@ export default function TerminalColors() {
     ...customs.map((s) => ({ value: `custom:${s.id}`, label: s.name })),
   ];
 
-  const save = async (list: ColorScheme[], select: string) => {
-    await updateSetting("customSchemes", list);
-    await updateSetting("terminalScheme", select);
-  };
+  // Both apply in memory at once; only writing them to disk is awaited.
+  const save = (list: ColorScheme[], select: string) =>
+    Promise.all([
+      updateSetting("customSchemes", list),
+      updateSetting("terminalScheme", select),
+    ]);
 
   const startNew = () => {
     const shown = resolveTerminalTheme(currentTheme, choice, customs);
@@ -110,7 +112,8 @@ export default function TerminalColors() {
       ? current.map((s) => (s.id === id ? scheme : s))
       : [...current, scheme];
     await save(list, `custom:${scheme.id}`);
-    setDraft(null);
+    // A draft started while this one was being written stays open.
+    setDraft((open) => (open === draft ? null : open));
   };
 
   const importFile = async (file: File) => {
