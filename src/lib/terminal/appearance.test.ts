@@ -4,6 +4,7 @@ import { terminalThemeFor } from "@/stores/themeStore";
 import {
   BELL_FLASH_CLASS,
   fontStack,
+  loadFonts,
   ringBell,
   xtermOptions,
 } from "./appearance";
@@ -87,5 +88,36 @@ describe("ringBell", () => {
     const pane = document.createElement("div");
     ringBell("none", pane);
     expect(pane.className).toBe("");
+  });
+});
+
+describe("loadFonts", () => {
+  afterEach(() => vi.useRealTimers());
+
+  it("asks for regular and bold of each bundled family and the symbols", async () => {
+    const load = vi.fn((_spec: string, _text?: string) => Promise.resolve([]));
+    Object.defineProperty(document, "fonts", {
+      value: { load },
+      configurable: true,
+    });
+    await loadFonts(["Fira Code", "Monospace"]);
+    expect(load.mock.calls.map((c) => c[0])).toEqual([
+      '14px "Fira Code"',
+      'bold 14px "Fira Code"',
+      '14px "Symbols Nerd Font Mono"',
+    ]);
+  });
+
+  it("gives up waiting after two seconds", async () => {
+    vi.useFakeTimers();
+    const load = vi.fn(() => new Promise(() => {}));
+    Object.defineProperty(document, "fonts", {
+      value: { load },
+      configurable: true,
+    });
+    const done = vi.fn();
+    void loadFonts(["Fira Code"]).then(done);
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(done).toHaveBeenCalled();
   });
 });

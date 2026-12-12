@@ -51,3 +51,19 @@ export function ringBell(style: BellStyle, pane: HTMLElement): void {
     }
   }
 }
+
+/**
+ * Loads the bundled fonts so xterm measures cells with the real glyphs. Never rejects, and stops
+ * waiting after two seconds: a missing font must not hold terminals back.
+ */
+export function loadFonts(families: readonly string[]): Promise<void> {
+  const fonts = typeof document === "undefined" ? undefined : document.fonts;
+  if (!fonts) return Promise.resolve();
+  const specs = families
+    .filter((family) => family !== "Monospace")
+    .flatMap((family) => [`14px "${family}"`, `bold 14px "${family}"`]);
+  const loads = specs.map((spec) => fonts.load(spec));
+  loads.push(fonts.load(`14px "${SYMBOLS_FONT}"`, ""));
+  const timeout = new Promise((resolve) => setTimeout(resolve, 2000));
+  return Promise.race([Promise.allSettled(loads), timeout]).then(() => {});
+}

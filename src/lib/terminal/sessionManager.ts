@@ -5,6 +5,7 @@ import { Terminal as XTerminal } from "@xterm/xterm";
 import { toast } from "sonner";
 import { autoStartWithTerminal } from "@/lib/forwarding/autoStart";
 import "@xterm/xterm/css/xterm.css";
+import { FONT_FAMILIES } from "@/lib/settings/options";
 import {
   type HostProtocol,
   hostProtocol,
@@ -17,7 +18,7 @@ import {
 } from "@/stores/terminal/terminalStore";
 import { terminalThemeFor, useThemeStore } from "@/stores/themeStore";
 import { ConnectCancelled, connectSavedTerminal } from "./agentForwarding";
-import { ringBell, xtermOptions } from "./appearance";
+import { loadFonts, ringBell, xtermOptions } from "./appearance";
 import {
   dropPendingCredentials,
   forgetSession,
@@ -724,11 +725,19 @@ function fitSessionSafe(session: Session) {
   if (wasAtBottom) xterm.scrollToBottom();
 }
 
+let fontsLoaded = false;
+/** Terminals opened before this settles use the system font, then switch (and re-measure). */
+export const terminalFontsReady = loadFonts(FONT_FAMILIES).then(() => {
+  fontsLoaded = true;
+  applyAppearance();
+});
+
 function currentAppearance() {
-  return xtermOptions(
+  const options = xtermOptions(
     useSettingsStore.getState().settings,
     terminalThemeFor(useThemeStore.getState().currentTheme),
   );
+  return fontsLoaded ? options : { ...options, fontFamily: "monospace" };
 }
 
 /** Applies the appearance settings and theme to every open terminal. */

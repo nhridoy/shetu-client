@@ -164,6 +164,13 @@ code {
   background-color: transparent;
 }
 
+/* Nerd Font icons (Nerd Fonts symbols-only, MIT): every terminal font stack falls back to it. */
+@font-face {
+  font-family: "Symbols Nerd Font Mono";
+  src: url("./assets/fonts/SymbolsNerdFontMono-Regular.ttf") format("truetype");
+  font-display: block;
+}
+
 /* Visual bell: a brief brightening of the pane. */
 .terminal-bell-flash {
   filter: brightness(1.5);

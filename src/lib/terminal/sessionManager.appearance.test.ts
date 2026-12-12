@@ -1,7 +1,17 @@
 // @vitest-environment happy-dom
 import { describe, expect, it, vi } from "vitest";
 
-const m = vi.hoisted(() => ({ fit: vi.fn(), bells: [] as (() => void)[] }));
+const m = vi.hoisted(() => {
+  let releaseFonts = () => {};
+  const fonts = new Promise<void>((resolve) => {
+    releaseFonts = resolve;
+  });
+  Object.defineProperty(document, "fonts", {
+    value: { load: () => fonts },
+    configurable: true,
+  });
+  return { fit: vi.fn(), bells: [] as (() => void)[], releaseFonts };
+});
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 vi.mock("@tauri-apps/api/event", () => ({
   listen: vi.fn(() => Promise.resolve(() => {})),
@@ -43,7 +53,7 @@ vi.mock("@xterm/addon-search", () => ({ SearchAddon: class {} }));
 import { useSettingsStore } from "@/stores/settings/settingsStore";
 import { terminalThemeFor, useThemeStore } from "@/stores/themeStore";
 import { BELL_FLASH_CLASS } from "./appearance";
-import { getOrCreateSession } from "./sessionManager";
+import { getOrCreateSession, terminalFontsReady } from "./sessionManager";
 
 function setSettings(
   patch: Partial<ReturnType<typeof useSettingsStore.getState>["settings"]>,
@@ -53,6 +63,22 @@ function setSettings(
 }
 
 describe("terminal appearance", () => {
+  it("starts on the system font until the bundled fonts load, then switches", async () => {
+    setSettings({ fontFamily: "Fira Code" });
+    const session = getOrCreateSession({
+      paneId: "p0",
+      tabId: "t",
+      hostId: "h",
+      hostName: "x",
+    });
+    expect(session.xterm.options.fontFamily).toBe("monospace");
+    m.releaseFonts();
+    await terminalFontsReady;
+    expect(session.xterm.options.fontFamily).toBe(
+      '"Fira Code", "Symbols Nerd Font Mono", monospace',
+    );
+  });
+
   it("creates terminals from the settings and keeps open ones in step", () => {
     setSettings({
       fontFamily: "Iosevka",
