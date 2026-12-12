@@ -73,6 +73,22 @@ describe("team allowed IP addresses", () => {
     ]);
   });
 
+  it("keeps edits typed while a save is pending", async () => {
+    let finish: () => void = () => {};
+    mocks.setAllowedIps.mockImplementation(
+      () =>
+        new Promise<void>((r) => {
+          finish = r;
+        }),
+    );
+    await render(team());
+    await type("10.0.0.0/8");
+    await act(async () => save().click());
+    await type("10.0.0.0/8\n192.0.2.7");
+    await act(async () => finish());
+    expect(box().value).toBe("10.0.0.0/8\n192.0.2.7");
+  });
+
   it("clears the list with an empty box", async () => {
     await render(team({ allowedIps: ["10.0.0.0/8"] }));
     await type("");

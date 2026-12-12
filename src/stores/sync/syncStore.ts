@@ -39,9 +39,13 @@ const teamSyncInFlight = new Map<string, Promise<void>>();
 const debounceTimers = new Map<string, ReturnType<typeof setTimeout>>();
 let activeVaultId: string | null = null;
 
-async function requestTeamSync(throwOnError = false): Promise<void> {
+function teamAccountId(): string | undefined {
   const auth = useAuthStore.getState();
-  const accountId = auth.localAccessAccountId ?? auth.user?.id;
+  return auth.localAccessAccountId ?? auth.user?.id;
+}
+
+async function requestTeamSync(throwOnError = false): Promise<void> {
+  const accountId = teamAccountId();
   if (!accountId) {
     if (throwOnError) throw new Error("Sign in to sync team changes.");
     return;
@@ -88,7 +92,13 @@ async function requestTeamSync(throwOnError = false): Promise<void> {
 }
 
 export function notifyTeamMutation(): void {
-  void requestTeamSync();
+  // A sync already running may have read the server before this change: one more pass after it.
+  // Changes made during the same sync share that pass, since the next call joins it.
+  const accountId = teamAccountId();
+  const running = accountId ? teamSyncInFlight.get(accountId) : undefined;
+  void (running
+    ? running.catch(() => {}).then(() => requestTeamSync())
+    : requestTeamSync());
 }
 
 export function syncTeamsNow(): Promise<void> {

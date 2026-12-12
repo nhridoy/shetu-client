@@ -78,6 +78,9 @@ const accountId = () => useAuthStore.getState().user?.id ?? "";
 const errorText = (error: unknown) =>
   error instanceof Error ? error.message : String(error);
 
+// Bumped by every team read and rule save; a read finishing after a newer one is dropped.
+let teamsGeneration = 0;
+
 async function importLegacyTeamCacheOnce(userId: string): Promise<void> {
   if (await invoke<boolean>("team_cache_imported", { accountId: userId }))
     return;
@@ -170,6 +173,7 @@ export const useTeamStore = create<TeamState>((set, get) => ({
   isLoading: false,
   error: null,
   fetchTeams: async () => {
+    const generation = ++teamsGeneration;
     const userId = accountId();
     if (get().accountId !== userId)
       set({
@@ -196,6 +200,11 @@ export const useTeamStore = create<TeamState>((set, get) => ({
           allowedIps?: string;
         }>
       >("local_teams", { accountId: userId });
+      // A newer read or a rule saved meanwhile is fresher than these rows.
+      if (generation !== teamsGeneration) {
+        set({ isLoading: false });
+        return;
+      }
       const membersByTeam = new Map(
         get().teams.map((team) => [team.id, team.members]),
       );
@@ -248,6 +257,7 @@ export const useTeamStore = create<TeamState>((set, get) => ({
     await teamsApi.setRequireTwoFactor(id, on);
     const apply = (team: Team) =>
       team.id === id ? { ...team, requireTwoFactor: on } : team;
+    teamsGeneration++;
     set((state) => ({
       teams: state.teams.map(apply),
       selectedTeam: state.selectedTeam && apply(state.selectedTeam),
@@ -258,6 +268,7 @@ export const useTeamStore = create<TeamState>((set, get) => ({
     await teamsApi.setAllowedIps(id, list);
     const apply = (team: Team) =>
       team.id === id ? { ...team, allowedIps: list } : team;
+    teamsGeneration++;
     set((state) => ({
       teams: state.teams.map(apply),
       selectedTeam: state.selectedTeam && apply(state.selectedTeam),

@@ -120,6 +120,37 @@ describe("team store", () => {
     ]);
   });
 
+  it("a team read that started before a save can't bring back the old list", async () => {
+    vi.mocked(teamsApi.setAllowedIps).mockResolvedValue({} as never);
+    let release: (rows: unknown) => void = () => {};
+    vi.mocked(invoke).mockImplementation(((cmd: string) =>
+      cmd === "local_teams"
+        ? new Promise((r) => {
+            release = r;
+          })
+        : Promise.resolve(true)) as never);
+    const team = {
+      id: "t1",
+      name: "Ops",
+      ownerId: "o",
+      createdAt: "c",
+      updatedAt: "u",
+      syncStatus: "synced" as const,
+    };
+    useTeamStore.setState({ teams: [team], selectedTeam: team });
+    const read = useTeamStore.getState().fetchTeams();
+    await vi.waitFor(() =>
+      expect(
+        vi.mocked(invoke).mock.calls.some((c) => c[0] === "local_teams"),
+      ).toBe(true),
+    );
+    await useTeamStore.getState().setAllowedIps("t1", ["10.0.0.0/8"]);
+    release([{ ...team, syncError: null, allowedIps: "" }]);
+    await read;
+    expect(useTeamStore.getState().teams[0].allowedIps).toEqual(["10.0.0.0/8"]);
+    expect(useTeamStore.getState().isLoading).toBe(false);
+  });
+
   it("turns the two-factor rule on through the server and shows it at once", async () => {
     vi.mocked(teamsApi.setRequireTwoFactor).mockResolvedValue({} as never);
     const team = {

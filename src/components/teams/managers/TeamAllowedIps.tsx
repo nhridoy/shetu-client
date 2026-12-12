@@ -23,9 +23,15 @@ export default function TeamAllowedIps({ team }: { team: Team }) {
     const teamId = team.id;
     setSavingIds((ids) => [...ids, teamId]);
     setFailures(({ [teamId]: _, ...rest }) => rest);
+    const submitted = text;
     try {
-      await setAllowedIps(teamId, entries(text));
-      setDrafts(({ [teamId]: _, ...rest }) => rest);
+      await setAllowedIps(teamId, entries(submitted));
+      // Edits typed while saving stay for the next save.
+      setDrafts(({ [teamId]: current, ...rest }) =>
+        current === submitted || current === undefined
+          ? rest
+          : { ...rest, [teamId]: current },
+      );
     } catch (err) {
       // The server names the problem (bad entry, or the caller's own address missing).
       const message =
