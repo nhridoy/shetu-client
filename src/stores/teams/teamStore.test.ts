@@ -207,6 +207,45 @@ describe("team store", () => {
     });
   });
 
+  it("selects the new team even when a newer team read overtakes the create's", async () => {
+    const row = {
+      name: "Alpha",
+      ownerId: "o",
+      createdAt: "c",
+      updatedAt: "u",
+      syncStatus: "synced",
+      syncError: null,
+    };
+    let createdId = "";
+    let reads = 0;
+    const release: Array<(rows: unknown) => void> = [];
+    const rows = () => [
+      { ...row, id: "alpha" },
+      { ...row, id: createdId, name: "Zeta" },
+    ];
+    vi.mocked(invoke).mockImplementation(((cmd: string, args: never) => {
+      if (cmd === "queue_team_operation") {
+        createdId = JSON.parse((args as { payload: string }).payload).team_id;
+        return Promise.resolve(true);
+      }
+      if (cmd !== "local_teams") return Promise.resolve(true);
+      reads++;
+      if (reads > 2) return Promise.resolve(rows());
+      return new Promise((r) => release.push(r));
+    }) as never);
+    const alpha = { ...row, id: "alpha", syncStatus: "synced" as const };
+    useTeamStore.setState({ teams: [alpha], selectedTeam: alpha });
+    const create = useTeamStore.getState().createTeam({ name: "Zeta" });
+    await vi.waitFor(() => expect(reads).toBe(1));
+    const newer = useTeamStore.getState().fetchTeams();
+    await vi.waitFor(() => expect(reads).toBe(2));
+    release[0](rows());
+    await create.catch(() => {});
+    release[1](rows());
+    await Promise.all([create, newer]);
+    expect(useTeamStore.getState().selectedTeam?.id).toBe(createdId);
+  });
+
   it("keeps create errors visible and does not add a fake team", async () => {
     vi.mocked(invoke).mockRejectedValue(
       new Error("local database unavailable"),

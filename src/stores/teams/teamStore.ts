@@ -138,7 +138,8 @@ interface TeamState {
   accountId: string;
   isLoading: boolean;
   error: string | null;
-  fetchTeams: () => Promise<void>;
+  /** False when a newer read or a saved rule superseded this read. */
+  fetchTeams: () => Promise<boolean>;
   createTeam: (team: Partial<Team>) => Promise<void>;
   updateTeam: (id: string, team: Partial<Team>) => Promise<void>;
   setRequireTwoFactor: (id: string, on: boolean) => Promise<void>;
@@ -203,7 +204,7 @@ export const useTeamStore = create<TeamState>((set, get) => ({
       // A newer read or a rule saved meanwhile is fresher than these rows.
       if (generation !== teamsGeneration) {
         set({ isLoading: false });
-        return;
+        return false;
       }
       const membersByTeam = new Map(
         get().teams.map((team) => [team.id, team.members]),
@@ -235,6 +236,7 @@ export const useTeamStore = create<TeamState>((set, get) => ({
         isLoading: false,
       });
     }
+    return true;
   },
   createTeam: async (team) => {
     set({ isLoading: true, error: null });
@@ -244,7 +246,8 @@ export const useTeamStore = create<TeamState>((set, get) => ({
         team_id: teamId,
         name: team.name?.trim() ?? "",
       });
-      await get().fetchTeams();
+      // A superseded read leaves the old list; read again so the new team can be selected.
+      while (!(await get().fetchTeams()));
       const created = get().teams.find((item) => item.id === teamId) ?? null;
       set({ selectedTeam: created, isLoading: false });
     } catch (error) {
