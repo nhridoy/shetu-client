@@ -51,6 +51,7 @@ Clean-room: idea only, our own design and code.
 - The list limits what the server sends, not what a device already has. Vault rows and team keys
   synced on an approved network stay cached on the device and stay readable offline after the
   member moves elsewhere. Owners must not rely on the list to keep existing data on approved
-  networks; removing a member and rotating the vault key is the way to cut off cached data.
+  networks. Nothing revokes copies or keys a device already holds: removing a member and rotating
+  the vault key only keeps data written after the rotation away from them.
 - Address checks are only as good as `TRUSTED_PROXIES` on the deployment.
 - Non-goals: per-member exceptions, time windows, country rules, management-route blocking.
