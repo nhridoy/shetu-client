@@ -104,6 +104,13 @@ export const SETTINGS_INDEX: IndexEntry[] = [
   e("terminal", "bellStyle", "Bell", "beep sound flash"),
   e(
     "terminal",
+    "highlightEnabled",
+    "Highlight keywords",
+    "keyword highlighting triggers color error warning notify",
+  ),
+  e("terminal", "highlightRules", "Keywords", "highlight regex pattern"),
+  e(
+    "terminal",
     "recordTerminalOutput",
     "Record terminal output",
     "session recording",

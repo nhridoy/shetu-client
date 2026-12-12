@@ -13,6 +13,7 @@ vi.mock("@tauri-apps/plugin-store", () => ({
   }),
 }));
 
+import { DEFAULT_HIGHLIGHT_RULES } from "@/lib/terminal/highlight";
 import { useSettingsStore } from "./settingsStore";
 
 beforeEach(() => {
@@ -301,6 +302,62 @@ describe("terminal color schemes", () => {
       expect(terminalScheme).toBe("");
     },
   );
+});
+
+describe("keyword highlighting settings", () => {
+  const rule = {
+    id: "k1",
+    pattern: "boom",
+    regex: false,
+    caseSensitive: false,
+    color: "#ff0000",
+    notify: true,
+  };
+
+  it("is off with the default rules", async () => {
+    await useSettingsStore.getState().initSettings();
+    const { highlightEnabled, highlightRules } =
+      useSettingsStore.getState().settings;
+    expect(highlightEnabled).toBe(false);
+    expect(highlightRules).toEqual(DEFAULT_HIGHLIGHT_RULES);
+  });
+
+  it("keeps valid saved rules, drops junk and repeated ids, caps at 50", async () => {
+    mocks.entries = [
+      ["highlightEnabled", true],
+      [
+        "highlightRules",
+        [
+          rule,
+          { ...rule, color: "red" },
+          { ...rule, pattern: "again" },
+          "junk",
+          ...Array.from({ length: 100 }, (_, i) => ({ ...rule, id: `r${i}` })),
+        ],
+      ],
+    ];
+    await useSettingsStore.getState().initSettings();
+    const { highlightEnabled, highlightRules } =
+      useSettingsStore.getState().settings;
+    expect(highlightEnabled).toBe(true);
+    expect(highlightRules).toHaveLength(50);
+    expect(highlightRules[0]).toEqual(rule);
+  });
+
+  it("keeps an empty saved list and falls back to defaults for junk", async () => {
+    mocks.entries = [["highlightRules", []]];
+    await useSettingsStore.getState().initSettings();
+    expect(useSettingsStore.getState().settings.highlightRules).toEqual([]);
+    mocks.entries = [
+      ["highlightRules", { not: "a list" }],
+      ["highlightEnabled", "maybe"],
+    ];
+    await useSettingsStore.getState().initSettings();
+    const { highlightEnabled, highlightRules } =
+      useSettingsStore.getState().settings;
+    expect(highlightRules).toEqual(DEFAULT_HIGHLIGHT_RULES);
+    expect(highlightEnabled).toBe(false);
+  });
 });
 
 describe("terminal appearance values", () => {

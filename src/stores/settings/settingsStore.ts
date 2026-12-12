@@ -13,6 +13,12 @@ import {
   isColorScheme,
   MAX_SCHEMES,
 } from "@/lib/terminal/colorSchemes";
+import {
+  DEFAULT_HIGHLIGHT_RULES,
+  type HighlightRule,
+  isHighlightRule,
+  MAX_HIGHLIGHT_RULES,
+} from "@/lib/terminal/highlight";
 
 export type CursorStyle = "block" | "underline" | "bar";
 export type BellStyle = "none" | "sound" | "visual";
@@ -49,6 +55,9 @@ export interface AppSettings {
   /** Terminal colors: "" follows the app theme, "theme:<id>" or "custom:<id>". */
   terminalScheme: string;
   customSchemes: ColorScheme[];
+  /** Color matches of highlightRules in terminal output. */
+  highlightEnabled: boolean;
+  highlightRules: HighlightRule[];
 }
 
 export const LOCK_IDLE_MINUTES = [0, 1, 5, 15, 30, 60] as const;
@@ -76,6 +85,8 @@ const DEFAULT_SETTINGS: AppSettings = {
   sharePresence: true,
   terminalScheme: "",
   customSchemes: [],
+  highlightEnabled: false,
+  highlightRules: DEFAULT_HIGHLIGHT_RULES,
 };
 
 export const SCHEME_CHOICE = /^(theme|custom):[\w-]{1,64}$/;
@@ -174,6 +185,16 @@ function mergeSettings(saved: Partial<AppSettings> | null): AppSettings {
       kept.set(scheme.id, scheme);
   }
   merged.customSchemes = [...kept.values()];
+  const rules: unknown = merged.highlightRules;
+  if (Array.isArray(rules)) {
+    const keptRules = new Map<string, HighlightRule>();
+    for (const rule of rules) {
+      if (keptRules.size === MAX_HIGHLIGHT_RULES) break;
+      if (isHighlightRule(rule) && !keptRules.has(rule.id))
+        keptRules.set(rule.id, rule);
+    }
+    merged.highlightRules = [...keptRules.values()];
+  } else merged.highlightRules = DEFAULT_SETTINGS.highlightRules;
   const choice: unknown = merged.terminalScheme;
   if (typeof choice !== "string" || !SCHEME_CHOICE.test(choice))
     merged.terminalScheme = "";
@@ -195,7 +216,8 @@ function parseValue(key: string, value: unknown): unknown {
     key === "serialPortChoices" ||
     key === "openWithApps" ||
     key === "customSchemes" ||
-    key === "terminalScheme"
+    key === "terminalScheme" ||
+    key === "highlightRules"
   )
     return value; // validated in mergeSettings
   if (
@@ -214,7 +236,8 @@ function parseValue(key: string, value: unknown): unknown {
     key === "recordTerminalOutput" ||
     key === "trustNewHosts" ||
     key === "lockOnSystemLock" ||
-    key === "sharePresence"
+    key === "sharePresence" ||
+    key === "highlightEnabled"
   ) {
     return typeof value === "boolean" ? value : value === "true";
   }

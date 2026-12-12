@@ -20,6 +20,7 @@ import { useThemeStore } from "@/stores/themeStore";
 import { ConnectCancelled, connectSavedTerminal } from "./agentForwarding";
 import { loadFonts, ringBell, xtermOptions } from "./appearance";
 import { resolveTerminalTheme } from "./colorSchemes";
+import { attachHighlighter, type Highlighter } from "./highlight";
 import {
   dropPendingCredentials,
   forgetSession,
@@ -75,6 +76,8 @@ export interface Session {
   historyAttemptId: string | null;
   /** Set as soon as the pane starts closing, so a pending connect gives up. */
   closed: boolean;
+  /** Keyword colors; null while highlighting is switched off. */
+  highlighter: Highlighter | null;
 }
 
 const sessions = new Map<string, Session>();
@@ -123,7 +126,10 @@ function createSession(params: SessionParams): Session {
     cancelReconnect: null,
     historyAttemptId: null,
     closed: false,
+    highlighter: null,
   };
+  if (useSettingsStore.getState().settings.highlightEnabled)
+    startHighlighting(session);
 
   return session;
 }
@@ -787,6 +793,39 @@ useSettingsStore.subscribe(({ settings: s }, { settings: p }) => {
     s.customSchemes !== p.customSchemes
   )
     applyAppearance();
+});
+
+function startHighlighting(session: Session) {
+  session.highlighter = attachHighlighter(session.xterm, {
+    rules: useSettingsStore.getState().settings.highlightRules,
+    onNotify: (line) =>
+      // One notice per pane, replaced by the next match, so a flood of matches stays one toast.
+      toast(session.params.hostName, {
+        id: `highlight-${session.params.paneId}`,
+        description: line,
+      }),
+  });
+}
+
+let highlightTimer: ReturnType<typeof setTimeout> | undefined;
+
+useSettingsStore.subscribe(({ settings: s }, { settings: p }) => {
+  if (s.highlightEnabled !== p.highlightEnabled) {
+    clearTimeout(highlightTimer);
+    for (const session of sessions.values()) {
+      session.highlighter?.dispose();
+      session.highlighter = null;
+      if (s.highlightEnabled) startHighlighting(session);
+    }
+  } else if (s.highlightEnabled && s.highlightRules !== p.highlightRules) {
+    // Rules change per keystroke while editing; recolor once the edits settle.
+    clearTimeout(highlightTimer);
+    highlightTimer = setTimeout(() => {
+      const { highlightRules } = useSettingsStore.getState().settings;
+      for (const session of sessions.values())
+        session.highlighter?.refresh(highlightRules);
+    }, 300);
+  }
 });
 
 export async function destroySession(paneId: string) {
