@@ -94,6 +94,8 @@ pub(crate) struct TeamWire {
     pub(crate) require_two_factor: bool,
     #[serde(default)]
     pub(crate) blocked: String,
+    #[serde(default)]
+    pub(crate) allowed_ips: Vec<String>,
 }
 #[derive(Deserialize)]
 pub(crate) struct MemberWire {

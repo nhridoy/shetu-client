@@ -31,7 +31,7 @@ vi.mock("../vault/vaultStore", () => ({
 
 import { invoke } from "@tauri-apps/api/core";
 import { triggerSync } from "../../lib/api/sync";
-import { useSyncStore } from "./syncStore";
+import { notifyTeamMutation, useSyncStore } from "./syncStore";
 
 const realRequestAll = useSyncStore.getState().requestAll;
 
@@ -198,6 +198,35 @@ describe("live sync", () => {
     await vi.advanceTimersByTimeAsync(0);
     finishTeam({});
     await vi.advanceTimersByTimeAsync(0);
+    expect(teamSyncs()).toBe(2);
+  });
+});
+
+describe("team mutations", () => {
+  beforeEach(() => vi.useRealTimers());
+
+  it("a change made while a team sync runs gets one more pass after it", async () => {
+    let finish: (v: unknown) => void = () => {};
+    vi.mocked(invoke)
+      .mockReset()
+      .mockImplementationOnce(
+        () =>
+          new Promise((r) => {
+            finish = r;
+          }) as never,
+      )
+      .mockResolvedValue({} as never);
+    const teamSyncs = () =>
+      vi.mocked(invoke).mock.calls.filter((c) => c[0] === "team_sync_now")
+        .length;
+    notifyTeamMutation();
+    await vi.waitFor(() => expect(teamSyncs()).toBe(1));
+    // The running sync may have read the server before these changes.
+    notifyTeamMutation();
+    notifyTeamMutation();
+    finish({});
+    await vi.waitFor(() => expect(teamSyncs()).toBe(2));
+    await new Promise((r) => setTimeout(r, 10));
     expect(teamSyncs()).toBe(2);
   });
 });

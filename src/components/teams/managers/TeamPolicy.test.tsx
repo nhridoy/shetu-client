@@ -112,6 +112,13 @@ describe("team policy", () => {
     );
   });
 
+  it("tells a member outside the allowed networks why vaults are missing", async () => {
+    await render(team({ blocked: "ip_not_allowed" }), false);
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+      "This team only allows access from approved networks.",
+    );
+  });
+
   it("shows nothing to members when the team has no rule", async () => {
     await render(team(), false);
     expect(container.textContent).toBe("");

@@ -6,6 +6,7 @@ vi.mock("@/lib/api/teams", () => ({
     createTeam: vi.fn(),
     listMembers: vi.fn(),
     setRequireTwoFactor: vi.fn(),
+    setAllowedIps: vi.fn(),
   },
 }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
@@ -81,6 +82,75 @@ describe("team store", () => {
     expect([b.requireTwoFactor, b.blocked]).toEqual([false, undefined]);
   });
 
+  it("maps the allowed address list, dropping blanks", async () => {
+    const row = {
+      name: "Ops",
+      ownerId: "o",
+      createdAt: "c",
+      updatedAt: "u",
+      syncStatus: "synced",
+      syncError: null,
+    };
+    vi.mocked(invoke).mockResolvedValue([
+      { ...row, id: "a", allowedIps: "10.0.0.0/8\n203.0.113.5/32" },
+      { ...row, id: "b", allowedIps: "" },
+    ]);
+    await useTeamStore.getState().fetchTeams();
+    const [a, b] = useTeamStore.getState().teams;
+    expect(a.allowedIps).toEqual(["10.0.0.0/8", "203.0.113.5/32"]);
+    expect(b.allowedIps).toEqual([]);
+  });
+
+  it("saves the address list through the server and shows it at once", async () => {
+    vi.mocked(teamsApi.setAllowedIps).mockResolvedValue({} as never);
+    const team = {
+      id: "t1",
+      name: "Ops",
+      ownerId: "o",
+      createdAt: "c",
+      updatedAt: "u",
+      syncStatus: "synced" as const,
+    };
+    useTeamStore.setState({ teams: [team], selectedTeam: team });
+    await useTeamStore.getState().setAllowedIps("t1", ["10.0.0.0/8"]);
+    expect(teamsApi.setAllowedIps).toHaveBeenCalledWith("t1", ["10.0.0.0/8"]);
+    expect(useTeamStore.getState().teams[0].allowedIps).toEqual(["10.0.0.0/8"]);
+    expect(useTeamStore.getState().selectedTeam?.allowedIps).toEqual([
+      "10.0.0.0/8",
+    ]);
+  });
+
+  it("a team read that started before a save can't bring back the old list", async () => {
+    vi.mocked(teamsApi.setAllowedIps).mockResolvedValue({} as never);
+    let release: (rows: unknown) => void = () => {};
+    vi.mocked(invoke).mockImplementation(((cmd: string) =>
+      cmd === "local_teams"
+        ? new Promise((r) => {
+            release = r;
+          })
+        : Promise.resolve(true)) as never);
+    const team = {
+      id: "t1",
+      name: "Ops",
+      ownerId: "o",
+      createdAt: "c",
+      updatedAt: "u",
+      syncStatus: "synced" as const,
+    };
+    useTeamStore.setState({ teams: [team], selectedTeam: team });
+    const read = useTeamStore.getState().fetchTeams();
+    await vi.waitFor(() =>
+      expect(
+        vi.mocked(invoke).mock.calls.some((c) => c[0] === "local_teams"),
+      ).toBe(true),
+    );
+    await useTeamStore.getState().setAllowedIps("t1", ["10.0.0.0/8"]);
+    release([{ ...team, syncError: null, allowedIps: "" }]);
+    await read;
+    expect(useTeamStore.getState().teams[0].allowedIps).toEqual(["10.0.0.0/8"]);
+    expect(useTeamStore.getState().isLoading).toBe(false);
+  });
+
   it("turns the two-factor rule on through the server and shows it at once", async () => {
     vi.mocked(teamsApi.setRequireTwoFactor).mockResolvedValue({} as never);
     const team = {
@@ -135,6 +205,88 @@ describe("team store", () => {
       name: "Ops",
       ownerId: "account-1",
     });
+  });
+
+  it("selects the new team even when a newer team read overtakes the create's", async () => {
+    const row = {
+      name: "Alpha",
+      ownerId: "o",
+      createdAt: "c",
+      updatedAt: "u",
+      syncStatus: "synced",
+      syncError: null,
+    };
+    let createdId = "";
+    let reads = 0;
+    const release: Array<(rows: unknown) => void> = [];
+    const rows = () => [
+      { ...row, id: "alpha" },
+      { ...row, id: createdId, name: "Zeta" },
+    ];
+    vi.mocked(invoke).mockImplementation(((cmd: string, args: never) => {
+      if (cmd === "queue_team_operation") {
+        createdId = JSON.parse((args as { payload: string }).payload).team_id;
+        return Promise.resolve(true);
+      }
+      if (cmd !== "local_teams") return Promise.resolve(true);
+      reads++;
+      if (reads > 2) return Promise.resolve(rows());
+      return new Promise((r) => release.push(r));
+    }) as never);
+    const alpha = { ...row, id: "alpha", syncStatus: "synced" as const };
+    useTeamStore.setState({ teams: [alpha], selectedTeam: alpha });
+    const create = useTeamStore.getState().createTeam({ name: "Zeta" });
+    await vi.waitFor(() => expect(reads).toBe(1));
+    const newer = useTeamStore.getState().fetchTeams();
+    await vi.waitFor(() => expect(reads).toBe(2));
+    release[0](rows());
+    await create.catch(() => {});
+    release[1](rows());
+    await Promise.all([create, newer]);
+    expect(useTeamStore.getState().selectedTeam?.id).toBe(createdId);
+  });
+
+  it("overlapping creates settle after one read each and select the latest", async () => {
+    const row = {
+      name: "Team",
+      ownerId: "o",
+      createdAt: "c",
+      updatedAt: "u",
+      syncStatus: "synced",
+      syncError: null,
+    };
+    const ids: string[] = [];
+    const release: Array<(rows: unknown) => void> = [];
+    vi.mocked(invoke).mockImplementation(((cmd: string, args: never) => {
+      if (cmd === "queue_team_operation") {
+        ids.push(JSON.parse((args as { payload: string }).payload).team_id);
+        return Promise.resolve(true);
+      }
+      if (cmd !== "local_teams") return Promise.resolve(true);
+      // Only the first two reads ever finish.
+      return new Promise((r) => {
+        if (release.length < 2) release.push(r);
+      });
+    }) as never);
+    const settled: string[] = [];
+    const first = useTeamStore
+      .getState()
+      .createTeam({ name: "A" })
+      .then(() => settled.push("A"));
+    await vi.waitFor(() => expect(release).toHaveLength(1));
+    const second = useTeamStore
+      .getState()
+      .createTeam({ name: "B" })
+      .then(() => settled.push("B"));
+    await vi.waitFor(() => expect(release).toHaveLength(2));
+    const rows = ids.map((id) => ({ ...row, id }));
+    release[0](rows);
+    release[1](rows);
+    await vi.waitFor(() => expect(settled.sort()).toEqual(["A", "B"]), {
+      timeout: 500,
+    });
+    await Promise.all([first, second]);
+    expect(useTeamStore.getState().selectedTeam?.id).toBe(ids[1]);
   });
 
   it("keeps create errors visible and does not add a fake team", async () => {

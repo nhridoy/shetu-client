@@ -276,6 +276,9 @@ export const teamsApi = {
   /** Owner and admins. Turning it on needs two-factor on the caller's own account (409). */
   setRequireTwoFactor: (teamId: string, on: boolean) =>
     request<TeamDto>("PATCH", teamPath(teamId), { require_two_factor: on }),
+  /** Owner and admins. A non-empty list must include the caller's own address (409 IP_NOT_IN_LIST). */
+  setAllowedIps: (teamId: string, list: string[]) =>
+    request<TeamDto>("PATCH", teamPath(teamId), { allowed_ips: list }),
   /** Newest first; pass the previous page's `next` to continue. Owner and admins only. */
   audit: (teamId: string, before?: number) =>
     request<{ events: TeamAuditEvent[]; next: number | null }>(

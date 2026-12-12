@@ -93,12 +93,18 @@ export function eventSentence(e: TeamAuditEvent, names: AuditNames): string {
       return e.detail ? `created the team ${e.detail}` : "created the team";
     case "team_renamed":
       return `renamed the team to ${e.detail}`;
-    case "policy_changed":
-      return e.detail === "require_two_factor=on"
-        ? "turned on required two-factor sign-in"
-        : e.detail === "require_two_factor=off"
-          ? "turned off required two-factor sign-in"
-          : "changed the team's rules";
+    case "policy_changed": {
+      if (e.detail === "require_two_factor=on")
+        return "turned on required two-factor sign-in";
+      if (e.detail === "require_two_factor=off")
+        return "turned off required two-factor sign-in";
+      if (e.detail === "allowed_ips=off") return "removed the IP address limit";
+      const ranges = Number(/^allowed_ips=(\d+)$/.exec(e.detail ?? "")?.[1]);
+      if (ranges === 1) return "limited vault access to 1 IP address or range";
+      if (ranges > 1)
+        return `limited vault access to ${ranges} IP addresses or ranges`;
+      return "changed the team's rules";
+    }
     default:
       // Follows the actor's name, so it reads as a sentence (newer server, unknown action).
       return "made a change";

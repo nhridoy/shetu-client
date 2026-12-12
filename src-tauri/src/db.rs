@@ -73,6 +73,9 @@ pub struct TeamRecord {
     /// Why the server sends this account no vault data for the team ("" when it does).
     #[serde(default)]
     pub blocked: String,
+    /// The team's allowed addresses, one per line; owners and admins only, "" otherwise.
+    #[serde(default)]
+    pub allowed_ips: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -154,9 +157,9 @@ pub fn apply_team_sync_page(
             return Err("team name cannot be empty".into());
         }
         tx.execute(
-            "INSERT INTO team_records (account_id,id,owner_id,name,created_at,updated_at,sync_status,sync_error,owner_deletion_scheduled_for,require_two_factor,blocked) VALUES (?1,?2,?3,?4,?5,?6,'synced',NULL,?7,?8,?9)
-             ON CONFLICT(account_id,id) DO UPDATE SET owner_deletion_scheduled_for=excluded.owner_deletion_scheduled_for,owner_id=excluded.owner_id,name=excluded.name,updated_at=excluded.updated_at,sync_status='synced',sync_error=NULL,require_two_factor=excluded.require_two_factor,blocked=excluded.blocked",
-            rusqlite::params![account_id, team.id, team.owner_id, team.name.trim(), team.created_at, team.updated_at, team.owner_deletion_scheduled_for, team.require_two_factor, team.blocked],
+            "INSERT INTO team_records (account_id,id,owner_id,name,created_at,updated_at,sync_status,sync_error,owner_deletion_scheduled_for,require_two_factor,blocked,allowed_ips) VALUES (?1,?2,?3,?4,?5,?6,'synced',NULL,?7,?8,?9,?10)
+             ON CONFLICT(account_id,id) DO UPDATE SET owner_deletion_scheduled_for=excluded.owner_deletion_scheduled_for,owner_id=excluded.owner_id,name=excluded.name,updated_at=excluded.updated_at,sync_status='synced',sync_error=NULL,require_two_factor=excluded.require_two_factor,blocked=excluded.blocked,allowed_ips=excluded.allowed_ips",
+            rusqlite::params![account_id, team.id, team.owner_id, team.name.trim(), team.created_at, team.updated_at, team.owner_deletion_scheduled_for, team.require_two_factor, team.blocked, team.allowed_ips.join("\n")],
         ).map_err(|e| e.to_string())?;
 
         tx.execute(
@@ -512,7 +515,7 @@ pub fn upsert_team(db: &LocalDb, team: &TeamRecord) -> Result<(), String> {
 pub fn list_teams(db: &LocalDb, account_id: &str) -> Result<Vec<TeamRecord>, String> {
     validate_team_account_id(account_id)?;
     let conn = db.conn.lock().map_err(|e| e.to_string())?;
-    let mut stmt = conn.prepare("SELECT account_id,id,owner_id,name,created_at,updated_at,sync_status,sync_error,owner_deletion_scheduled_for,require_two_factor,blocked FROM team_records WHERE account_id=?1 ORDER BY name COLLATE NOCASE,id")
+    let mut stmt = conn.prepare("SELECT account_id,id,owner_id,name,created_at,updated_at,sync_status,sync_error,owner_deletion_scheduled_for,require_two_factor,blocked,allowed_ips FROM team_records WHERE account_id=?1 ORDER BY name COLLATE NOCASE,id")
         .map_err(|e| e.to_string())?;
     let rows = stmt
         .query_map([account_id], |row| {
@@ -528,6 +531,7 @@ pub fn list_teams(db: &LocalDb, account_id: &str) -> Result<Vec<TeamRecord>, Str
                 owner_deletion_scheduled_for: row.get(8)?,
                 require_two_factor: row.get(9)?,
                 blocked: row.get(10)?,
+                allowed_ips: row.get(11)?,
             })
         })
         .map_err(|e| e.to_string())?;
@@ -1713,6 +1717,7 @@ fn migrate_add_columns(conn: &Connection) -> Result<(), String> {
         ("team_records", "owner_deletion_scheduled_for", "TEXT NOT NULL DEFAULT ''"),
         ("team_records", "require_two_factor", "INTEGER NOT NULL DEFAULT 0"),
         ("team_records", "blocked", "TEXT NOT NULL DEFAULT ''"),
+        ("team_records", "allowed_ips", "TEXT NOT NULL DEFAULT ''"),
         ("team_members", "id", "TEXT NOT NULL DEFAULT ''"),
         ("team_members", "public_key", "TEXT NOT NULL DEFAULT ''"),
         ("team_members", "fingerprint", "TEXT NOT NULL DEFAULT ''"),
@@ -3956,6 +3961,37 @@ mod team_sync_tests {
     }
 
     #[test]
+    fn team_record_keeps_the_address_list_for_managers() {
+        let db = open(":memory:").unwrap();
+        let account_id = "d31e18e3-613b-4656-a085-4688c40b7890";
+        let team_id = "73ca4a95-574e-4174-a255-e45169ca7494";
+        let vault_id = "5b0f3c1e-2d4a-4c6b-9e8f-7a6b5c4d3e2f";
+        let wire = |extra: &str| {
+            serde_json::from_str::<crate::team_sync::TeamSnapshot>(&format!(
+                r#"{{"teams":[{{"id":"{team_id}","owner_id":"{account_id}","name":"Alpha","created_at":"2026-10-04T00:00:00Z","updated_at":"2026-10-04T00:00:00Z"{extra}}}]}}"#
+            ))
+            .unwrap()
+        };
+        let session = crate::crypto::KeySession::new();
+        let apply = |s: &crate::team_sync::TeamSnapshot| {
+            apply_team_sync_page(&db, account_id, s, &[], &session, None, false).unwrap();
+            let team = list_teams(&db, account_id).unwrap().remove(0);
+            (team.allowed_ips, team.blocked)
+        };
+        store_team_vault_meta(&db, vault_id, team_id, 1, "ready").unwrap();
+
+        let listed = r#","allowed_ips":["10.0.0.0/8","203.0.113.5/32"],"blocked":"ip_not_allowed""#;
+        assert_eq!(
+            apply(&wire(listed)),
+            ("10.0.0.0/8\n203.0.113.5/32".to_string(), "ip_not_allowed".to_string())
+        );
+        assert!(team_vault_blocked(&db, vault_id, account_id).unwrap());
+        // Members (and older servers) get no list: stored empty.
+        assert_eq!(apply(&wire("")), (String::new(), String::new()));
+        assert!(!team_vault_blocked(&db, vault_id, account_id).unwrap());
+    }
+
+    #[test]
     fn team_snapshots_and_outbox_are_account_scoped_and_durable() {
         let db = open(":memory:").unwrap();
         let now = "2026-10-04T00:00:00.000Z";
@@ -3973,6 +4009,7 @@ mod team_sync_tests {
             owner_deletion_scheduled_for: String::new(),
             require_two_factor: false,
             blocked: String::new(),
+            allowed_ips: String::new(),
         };
         upsert_team(&db, &team).unwrap();
         assert_eq!(list_teams(&db, account_id).unwrap(), vec![team]);

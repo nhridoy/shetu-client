@@ -37,6 +37,8 @@ export interface Team {
   requireTwoFactor?: boolean;
   /** Why the server holds back this team's vault data from you, e.g. "two_factor_required". */
   blocked?: string;
+  /** Addresses and ranges allowed to see the team's vault data; owners and admins only. */
+  allowedIps?: string[];
 }
 
 interface RecipientKey {
@@ -75,6 +77,11 @@ export function toServerEnvelope(envelope: TauriEnvelope): TeamKeyEnvelopeDto {
 const accountId = () => useAuthStore.getState().user?.id ?? "";
 const errorText = (error: unknown) =>
   error instanceof Error ? error.message : String(error);
+
+// Bumped by every team read and rule save; a read finishing after a newer one is dropped.
+let teamsGeneration = 0;
+// A created team for the next applied read to select; that read started after the create was queued.
+let createdTeamToSelect: string | null = null;
 
 async function importLegacyTeamCacheOnce(userId: string): Promise<void> {
   if (await invoke<boolean>("team_cache_imported", { accountId: userId }))
@@ -137,6 +144,7 @@ interface TeamState {
   createTeam: (team: Partial<Team>) => Promise<void>;
   updateTeam: (id: string, team: Partial<Team>) => Promise<void>;
   setRequireTwoFactor: (id: string, on: boolean) => Promise<void>;
+  setAllowedIps: (id: string, list: string[]) => Promise<void>;
   deleteTeam: (id: string) => Promise<void>;
   selectTeam: (team: Team | null) => void;
   fetchTeamDetails: (teamId: string) => Promise<void>;
@@ -167,6 +175,7 @@ export const useTeamStore = create<TeamState>((set, get) => ({
   isLoading: false,
   error: null,
   fetchTeams: async () => {
+    const generation = ++teamsGeneration;
     const userId = accountId();
     if (get().accountId !== userId)
       set({
@@ -190,8 +199,14 @@ export const useTeamStore = create<TeamState>((set, get) => ({
           ownerDeletionScheduledFor?: string;
           requireTwoFactor?: boolean;
           blocked?: string;
+          allowedIps?: string;
         }>
       >("local_teams", { accountId: userId });
+      // A newer read or a rule saved meanwhile is fresher than these rows.
+      if (generation !== teamsGeneration) {
+        set({ isLoading: false });
+        return;
+      }
       const membersByTeam = new Map(
         get().teams.map((team) => [team.id, team.members]),
       );
@@ -206,9 +221,11 @@ export const useTeamStore = create<TeamState>((set, get) => ({
         ownerDeletionScheduledFor: row.ownerDeletionScheduledFor || undefined,
         requireTwoFactor: row.requireTwoFactor ?? false,
         blocked: row.blocked || undefined,
+        allowedIps: (row.allowedIps ?? "").split("\n").filter(Boolean),
         members: membersByTeam.get(row.id),
       }));
-      const selectedId = get().selectedTeam?.id;
+      const selectedId = createdTeamToSelect ?? get().selectedTeam?.id;
+      createdTeamToSelect = null;
       set({
         teams,
         selectedTeam:
@@ -230,9 +247,8 @@ export const useTeamStore = create<TeamState>((set, get) => ({
         team_id: teamId,
         name: team.name?.trim() ?? "",
       });
+      createdTeamToSelect = teamId;
       await get().fetchTeams();
-      const created = get().teams.find((item) => item.id === teamId) ?? null;
-      set({ selectedTeam: created, isLoading: false });
     } catch (error) {
       set({ error: errorText(error), isLoading: false });
       throw error;
@@ -243,6 +259,18 @@ export const useTeamStore = create<TeamState>((set, get) => ({
     await teamsApi.setRequireTwoFactor(id, on);
     const apply = (team: Team) =>
       team.id === id ? { ...team, requireTwoFactor: on } : team;
+    teamsGeneration++;
+    set((state) => ({
+      teams: state.teams.map(apply),
+      selectedTeam: state.selectedTeam && apply(state.selectedTeam),
+    }));
+    notifyTeamMutation();
+  },
+  setAllowedIps: async (id, list) => {
+    await teamsApi.setAllowedIps(id, list);
+    const apply = (team: Team) =>
+      team.id === id ? { ...team, allowedIps: list } : team;
+    teamsGeneration++;
     set((state) => ({
       teams: state.teams.map(apply),
       selectedTeam: state.selectedTeam && apply(state.selectedTeam),
