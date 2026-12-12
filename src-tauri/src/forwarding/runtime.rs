@@ -430,7 +430,7 @@ pub fn is_permanent_failure(error: &str) -> bool {
         || error.contains("No username set")
         || error.contains("does not exist")
         || error.contains("Forward was deleted")
-        || error.starts_with("Team policy:")
+        || error.contains("Team policy:")
 }
 
 /// Why a team rule stops this forward's fixed destination (local and remote forwards).
@@ -647,6 +647,8 @@ mod tests {
         assert_eq!(team_block(&rules, &forward(ForwardMode::Dynamic, "web", 80)), None);
         assert_eq!(team_block(&Default::default(), &forward(ForwardMode::Local, "web", 80)), None);
         assert!(is_permanent_failure("Team policy: forwarding to web:80 isn't allowed."));
+        // Errors from a jump host or after a key problem carry a prefix.
+        assert!(is_permanent_failure("Jump 1 of 1 (j): Team policy: connect to this host through a jump host."));
         assert_eq!(socks::SocksError::NotAllowed.reply_code(), 0x02);
     }
 

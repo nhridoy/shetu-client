@@ -264,6 +264,7 @@ where
         }
     }
 
+    let mut agent_tried = false;
     if let Some(connect) = ctx.agent.filter(|_| allows(&allowed, MethodKind::PublicKey)) {
         if let Some(mut agent) = connect.await {
             let cap = if config.password.is_some() {
@@ -288,6 +289,7 @@ where
                 if signer.refused || !allows(&allowed, MethodKind::PublicKey) {
                     break;
                 }
+                agent_tried = true;
                 let key = identity.public_key().into_owned();
                 let hash = key.algorithm().is_rsa().then_some(russh::keys::HashAlg::Sha256);
                 let attempt = match identity {
@@ -308,15 +310,19 @@ where
         }
     }
 
-    // A team rule: keys, certificates and the agent only; no password or keyboard-interactive.
-    if config.keys_only {
-        return Err("Team policy: this team's hosts accept key sign-in only.".into());
+    // A team rule: keys, certificates and the agent only. A key the server accepted as one step
+    // of several may still answer its code prompt; a password is never sent (the route cleared it).
+    // russh doesn't always report the partial success, so a key that was tried and then left off the
+    // server's list counts too.
+    let key_accepted = partial_seen || ((saved_tries > 0 || agent_tried) && !allows(&allowed, MethodKind::PublicKey));
+    if config.keys_only && !key_accepted {
+        return Err("authentication rejected (team policy: key sign-in only)".into());
     }
     let (mut password_ran, mut password_rejected) = (false, false);
     // No saved password: ask once (interactive only); a wrong answer goes on to keyboard-interactive.
     let password = match (&config.password, &ctx.prompter) {
         (Some(saved), _) => Some(saved.clone()),
-        (None, Some(prompter)) if allows(&allowed, MethodKind::Password) => {
+        (None, Some(prompter)) if !config.keys_only && allows(&allowed, MethodKind::Password) => {
             let _waiting = UserWait::start(&ctx.waits);
             let request = AuthPromptRequest {
                 kind: PromptKind::Password,
@@ -700,7 +706,8 @@ mod tests {
         let mut keys_only = config(None, Some("pw"));
         keys_only.keys_only = true;
         let err = run(srv, keys_only, None, Some(prompter)).await.unwrap_err();
-        assert_eq!(err, "Team policy: this team's hosts accept key sign-in only.");
+        // "authentication rejected" keeps forwards and transfers from retrying it.
+        assert_eq!(err, "authentication rejected (team policy: key sign-in only)");
         assert!(!log.lock().unwrap().iter().any(|e| e == "password"), "{:?}", log.lock().unwrap());
         assert_eq!(asked.load(Ordering::SeqCst), 0);
     }
@@ -1302,6 +1309,30 @@ mod tests {
         let prompter: Prompter = Arc::new(|_| Box::pin(async { Some(vec!["1".to_string()]) }));
         within(run(srv, with_cert(&key, &cert), None, Some(prompter))).await.unwrap();
         assert_eq!(count(&log, &fp(key.public_key())), 0, "{:?}", log.lock().unwrap());
+    }
+
+    #[tokio::test]
+    async fn keys_only_still_answers_a_second_factor_after_the_key() {
+        let (ca, key) = (random_key(), random_key());
+        let cert = sign_cert(&key, &ca, CertType::User, 0, u64::MAX);
+        let srv =
+            Srv { ca: Some(ca.public_key().clone()), cert_partial: true, kbd: vec![("Code: ", "1")], ..Default::default() };
+        let prompter: Prompter = Arc::new(|_| Box::pin(async { Some(vec!["1".to_string()]) }));
+        let mut config = with_cert(&key, &cert);
+        config.keys_only = true;
+        within(run(srv, config, None, Some(prompter))).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn keys_only_rejected_key_never_reaches_keyboard_interactive() {
+        let srv = Srv { keys: vec![random_key().public_key().clone()], kbd: vec![("Password: ", "pw")], ..Default::default() };
+        let log = srv.log.clone();
+        let prompter: Prompter = Arc::new(|_| Box::pin(async { Some(vec!["pw".to_string()]) }));
+        let mut config = config(Some(pem(&random_key())), None);
+        config.keys_only = true;
+        let err = within(run(srv, config, None, Some(prompter))).await.unwrap_err();
+        assert_eq!(err, "authentication rejected (team policy: key sign-in only)");
+        assert!(!log.lock().unwrap().iter().any(|e| e.starts_with("kbd") || e == "prompt"), "{:?}", log.lock().unwrap());
     }
 
     #[tokio::test]

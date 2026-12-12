@@ -34,6 +34,7 @@ pub fn connect_error_class(msg: &str) -> ErrorClass {
     let permanent = msg.contains(crate::ssh_auth::CANCELLED)
         || msg.contains("authentication rejected")
         || msg.contains("key not trusted")
+        || msg.contains("Team policy:")
         || crate::ssh::is_host_key_rejection(msg);
     if permanent {
         ErrorClass::Operation
@@ -451,6 +452,14 @@ mod tests {
         let s = (100, 7);
         assert_eq!(offset_for(JobKind::Upload, Some(40), s, s), 40);
         assert_eq!(offset_for(JobKind::Download, Some(40), s, (100, 9)), 0);
+    }
+
+    #[test]
+    fn a_team_policy_refusal_is_not_retried() {
+        assert_eq!(
+            connect_error_class("Jump 1 of 1 (j): Team policy: connect to this host through a jump host."),
+            ErrorClass::Operation
+        );
     }
 
     #[test]
