@@ -69,6 +69,76 @@ describe("buildBackup", () => {
   });
 });
 
+describe("terminal color schemes in a backup", () => {
+  const scheme = {
+    id: "c1",
+    name: "Mine",
+    ...Object.fromEntries(
+      [
+        "background",
+        "foreground",
+        "cursor",
+        "selection",
+        "black",
+        "red",
+        "green",
+        "yellow",
+        "blue",
+        "magenta",
+        "cyan",
+        "white",
+        "brightBlack",
+        "brightRed",
+        "brightGreen",
+        "brightYellow",
+        "brightBlue",
+        "brightMagenta",
+        "brightCyan",
+        "brightWhite",
+      ].map((key) => [key, "#123456"]),
+    ),
+  };
+
+  it("exports the choice and the custom schemes", () => {
+    useSettingsStore.setState({
+      settings: {
+        ...defaults,
+        terminalScheme: "custom:c1",
+        customSchemes: [scheme] as never,
+      },
+    });
+    const b = buildBackup();
+    expect(b.settings.terminalScheme).toBe("custom:c1");
+    expect(b.settings.customSchemes).toEqual([scheme]);
+  });
+
+  it("imports valid schemes and skips a list with a bad one", async () => {
+    await applyBackup({
+      app: "shetu",
+      version: 1,
+      settings: { terminalScheme: "custom:c1", customSchemes: [scheme] },
+      shortcuts: {},
+    });
+    let s = useSettingsStore.getState().settings;
+    expect(s.terminalScheme).toBe("custom:c1");
+    expect(s.customSchemes).toEqual([scheme]);
+
+    const result = await applyBackup({
+      app: "shetu",
+      version: 1,
+      settings: {
+        terminalScheme: "nope",
+        customSchemes: [scheme, { ...scheme, id: "c2", red: "red" }],
+      },
+      shortcuts: {},
+    });
+    s = useSettingsStore.getState().settings;
+    expect(s.customSchemes).toEqual([scheme]);
+    expect(s.terminalScheme).toBe("custom:c1");
+    expect(result.skipped).toBe(2);
+  });
+});
+
 describe("applyBackup", () => {
   it("applies valid values and skips invalid ones", async () => {
     const result = await applyBackup({

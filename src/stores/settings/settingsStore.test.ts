@@ -214,3 +214,110 @@ describe("proxy command approvals", () => {
     expect(landed).toBe(true);
   });
 });
+
+describe("terminal color schemes", () => {
+  const scheme = {
+    id: "c1",
+    name: "Mine",
+    ...Object.fromEntries(
+      [
+        "background",
+        "foreground",
+        "cursor",
+        "selection",
+        "black",
+        "red",
+        "green",
+        "yellow",
+        "blue",
+        "magenta",
+        "cyan",
+        "white",
+        "brightBlack",
+        "brightRed",
+        "brightGreen",
+        "brightYellow",
+        "brightBlue",
+        "brightMagenta",
+        "brightCyan",
+        "brightWhite",
+      ].map((key) => [key, "#123456"]),
+    ),
+  };
+
+  it("follows the app theme and has no custom schemes by default", async () => {
+    await useSettingsStore.getState().initSettings();
+    const { terminalScheme, customSchemes } =
+      useSettingsStore.getState().settings;
+    expect(terminalScheme).toBe("");
+    expect(customSchemes).toEqual([]);
+  });
+
+  it("keeps valid saved schemes, drops junk and repeated ids", async () => {
+    mocks.entries = [
+      ["terminalScheme", "custom:c1"],
+      [
+        "customSchemes",
+        [
+          scheme,
+          { ...scheme, red: "red" },
+          { ...scheme, name: "Again" },
+          "junk",
+        ],
+      ],
+    ];
+    await useSettingsStore.getState().initSettings();
+    const { terminalScheme, customSchemes } =
+      useSettingsStore.getState().settings;
+    expect(terminalScheme).toBe("custom:c1");
+    expect(customSchemes).toEqual([scheme]);
+  });
+
+  it("keeps the first 50 of a huge saved list without scanning it over and over", async () => {
+    const huge = Array.from({ length: 100_000 }, (_, i) => ({
+      ...scheme,
+      id: `s${i}`,
+    }));
+    mocks.entries = [["customSchemes", huge]];
+    const started = Date.now();
+    await useSettingsStore.getState().initSettings();
+    expect(Date.now() - started).toBeLessThan(1000);
+    expect(
+      useSettingsStore.getState().settings.customSchemes.map((s) => s.id),
+    ).toEqual(huge.slice(0, 50).map((s) => s.id));
+  });
+
+  it.each([[{ not: "a list" }], [42]])(
+    "falls back to no schemes for %j",
+    async (junk) => {
+      mocks.entries = [
+        ["customSchemes", junk],
+        ["terminalScheme", { not: "a string" }],
+      ];
+      await useSettingsStore.getState().initSettings();
+      const { terminalScheme, customSchemes } =
+        useSettingsStore.getState().settings;
+      expect(customSchemes).toEqual([]);
+      expect(terminalScheme).toBe("");
+    },
+  );
+});
+
+describe("terminal appearance values", () => {
+  it("falls back to defaults for values xterm would refuse", async () => {
+    mocks.entries = [
+      ["cursorStyle", "beam"],
+      ["scrollback", -1],
+      ["fontSize", "abc"],
+      ["fontFamily", "Comic Sans"],
+      ["bellStyle", "loud"],
+    ];
+    await useSettingsStore.getState().initSettings();
+    const s = useSettingsStore.getState().settings;
+    expect(s.cursorStyle).toBe("block");
+    expect(s.scrollback).toBe(10000);
+    expect(s.fontSize).toBe(14);
+    expect(s.fontFamily).toBe("JetBrains Mono");
+    expect(s.bellStyle).toBe("none");
+  });
+});

@@ -1,6 +1,18 @@
 import { invoke } from "@tauri-apps/api/core";
 import { load } from "@tauri-apps/plugin-store";
 import { create } from "zustand";
+import {
+  BELL_STYLES,
+  CURSOR_STYLES,
+  FONT_FAMILIES,
+  FONT_SIZE,
+  SCROLLBACK,
+} from "@/lib/settings/options";
+import {
+  type ColorScheme,
+  isColorScheme,
+  MAX_SCHEMES,
+} from "@/lib/terminal/colorSchemes";
 
 export type CursorStyle = "block" | "underline" | "bar";
 export type BellStyle = "none" | "sound" | "visual";
@@ -34,6 +46,9 @@ export interface AppSettings {
   openWithApps: Record<string, string>;
   /** Teammates see this device online and the shared hosts it is connected to. Device-local. */
   sharePresence: boolean;
+  /** Terminal colors: "" follows the app theme, "theme:<id>" or "custom:<id>". */
+  terminalScheme: string;
+  customSchemes: ColorScheme[];
 }
 
 export const LOCK_IDLE_MINUTES = [0, 1, 5, 15, 30, 60] as const;
@@ -59,7 +74,11 @@ const DEFAULT_SETTINGS: AppSettings = {
   lockOnSystemLock: true,
   openWithApps: {},
   sharePresence: true,
+  terminalScheme: "",
+  customSchemes: [],
 };
+
+export const SCHEME_CHOICE = /^(theme|custom):[\w-]{1,64}$/;
 
 const SSH_TERMS: string[] = ["xterm-256color", "xterm", "vt100"];
 
@@ -93,6 +112,21 @@ function mergeSettings(saved: Partial<AppSettings> | null): AppSettings {
       }
     }
   }
+  // These reach xterm, whose option setters throw on values it doesn't know.
+  const within = (n: number, range: { min: number; max: number }) =>
+    Number.isInteger(n) && n >= range.min && n <= range.max;
+  if (!(FONT_FAMILIES as readonly string[]).includes(merged.fontFamily))
+    merged.fontFamily = DEFAULT_SETTINGS.fontFamily;
+  if (!within(merged.fontSize, FONT_SIZE))
+    merged.fontSize = DEFAULT_SETTINGS.fontSize;
+  if (!within(merged.scrollback, SCROLLBACK))
+    merged.scrollback = DEFAULT_SETTINGS.scrollback;
+  if (!(CURSOR_STYLES as readonly string[]).includes(merged.cursorStyle))
+    merged.cursorStyle = DEFAULT_SETTINGS.cursorStyle;
+  if (!(BELL_STYLES as readonly string[]).includes(merged.bellStyle))
+    merged.bellStyle = DEFAULT_SETTINGS.bellStyle;
+  if (typeof merged.cursorBlink !== "boolean")
+    merged.cursorBlink = DEFAULT_SETTINGS.cursorBlink;
   // Junk in settings.json must not reach Rust (NaN → null fails its i64 args).
   const ka = merged.sshKeepaliveSecs;
   if (!Number.isInteger(ka) || !(ka === 0 || (ka >= 5 && ka <= 600)))
@@ -131,6 +165,18 @@ function mergeSettings(saved: Partial<AppSettings> | null): AppSettings {
           Object.entries(ports).filter(([, v]) => typeof v === "string"),
         )
       : {};
+  const schemes: unknown = merged.customSchemes;
+  // One pass that stops at the cap: a corrupt file can hold any number of entries.
+  const kept = new Map<string, ColorScheme>();
+  for (const scheme of Array.isArray(schemes) ? schemes : []) {
+    if (kept.size === MAX_SCHEMES) break;
+    if (isColorScheme(scheme) && !kept.has(scheme.id))
+      kept.set(scheme.id, scheme);
+  }
+  merged.customSchemes = [...kept.values()];
+  const choice: unknown = merged.terminalScheme;
+  if (typeof choice !== "string" || !SCHEME_CHOICE.test(choice))
+    merged.terminalScheme = "";
   const apps: unknown = merged.openWithApps;
   merged.openWithApps =
     apps && typeof apps === "object" && !Array.isArray(apps)
@@ -147,7 +193,9 @@ function parseValue(key: string, value: unknown): unknown {
     key === "agentForwardingDecisions" ||
     key === "proxyCommandApprovals" ||
     key === "serialPortChoices" ||
-    key === "openWithApps"
+    key === "openWithApps" ||
+    key === "customSchemes" ||
+    key === "terminalScheme"
   )
     return value; // validated in mergeSettings
   if (

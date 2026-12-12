@@ -21,6 +21,7 @@ vi.mock("@xterm/xterm", () => ({
     open() {}
     onData() {}
     onResize() {}
+    onBell() {}
     writeln() {}
     dispose() {}
   },

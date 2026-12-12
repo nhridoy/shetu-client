@@ -8,6 +8,7 @@ import Select from "@/components/ui/Select";
 import Slider from "@/components/ui/Slider";
 import { cn } from "@/lib/common/utils";
 import { FONT_FAMILIES, FONT_SIZE } from "@/lib/settings/options";
+import { resolveTerminalTheme } from "@/lib/terminal/colorSchemes";
 import { useSettingsStore } from "@/stores/settings/settingsStore";
 import {
   type Theme,
@@ -15,6 +16,7 @@ import {
   themes,
   useThemeStore,
 } from "@/stores/themeStore";
+import TerminalColors from "./TerminalColors";
 
 const FONT_OPTIONS = FONT_FAMILIES.map((f) => ({ value: f, label: f }));
 
@@ -83,7 +85,13 @@ export default function AppearancePage() {
   const fontFamily = useSettingsStore((s) => s.settings.fontFamily);
   const fontSize = useSettingsStore((s) => s.settings.fontSize);
   const updateSetting = useSettingsStore((s) => s.updateSetting);
-  const term = terminalThemeFor(currentTheme);
+  const terminalScheme = useSettingsStore((s) => s.settings.terminalScheme);
+  const customSchemes = useSettingsStore((s) => s.settings.customSchemes);
+  const term = resolveTerminalTheme(
+    currentTheme,
+    terminalScheme,
+    customSchemes,
+  );
 
   return (
     <SettingsPage
@@ -105,6 +113,8 @@ export default function AppearancePage() {
           ))}
         </div>
       </SettingsGroup>
+
+      <TerminalColors />
 
       <SettingsGroup title="Font">
         <SettingsRow

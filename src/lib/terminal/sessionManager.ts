@@ -5,21 +5,21 @@ import { Terminal as XTerminal } from "@xterm/xterm";
 import { toast } from "sonner";
 import { autoStartWithTerminal } from "@/lib/forwarding/autoStart";
 import "@xterm/xterm/css/xterm.css";
+import { FONT_FAMILIES } from "@/lib/settings/options";
 import {
   type HostProtocol,
   hostProtocol,
   useHostStore,
 } from "@/stores/hosts/hostStore";
+import { useSettingsStore } from "@/stores/settings/settingsStore";
 import {
   broadcastTargets,
   useTerminalStore,
 } from "@/stores/terminal/terminalStore";
-import {
-  type TerminalTheme,
-  terminalThemeFor,
-  useThemeStore,
-} from "@/stores/themeStore";
+import { useThemeStore } from "@/stores/themeStore";
 import { ConnectCancelled, connectSavedTerminal } from "./agentForwarding";
+import { loadFonts, ringBell, xtermOptions } from "./appearance";
+import { resolveTerminalTheme } from "./colorSchemes";
 import {
   dropPendingCredentials,
   forgetSession,
@@ -85,12 +85,11 @@ function createSession(params: SessionParams): Session {
   container.style.height = "100%";
   container.style.display = "block";
 
+  const appearance = currentAppearance();
+  // xterm paints only the cell grid; the strip left over around it shows the container.
+  container.style.background = appearance.theme.background;
   const xterm = new XTerminal({
-    theme: terminalThemeFor(useThemeStore.getState().currentTheme),
-    fontFamily: '"JetBrains Mono", "Fira Code", monospace',
-    fontSize: 14,
-    cursorBlink: true,
-    cursorStyle: "block",
+    ...appearance,
     allowTransparency: true,
     convertEol: true,
     // The search add-on highlights matches with decorations, a proposed API.
@@ -99,6 +98,9 @@ function createSession(params: SessionParams): Session {
 
   const fitAddon = new FitAddon();
   xterm.loadAddon(fitAddon);
+  xterm.onBell(() =>
+    ringBell(useSettingsStore.getState().settings.bellStyle, container),
+  );
   xterm.loadAddon(new WebLinksAddon());
   const searchAddon = new SearchAddon();
   xterm.loadAddon(searchAddon);
@@ -552,6 +554,16 @@ async function connectLocal(session: Session) {
       cols,
       rows,
     });
+    // The grid may have changed while the shell started (a refit before the
+    // listener existed, or before the session could take a resize).
+    if (xterm.cols !== cols || xterm.rows !== rows) {
+      lastResize = { cols: xterm.cols, rows: xterm.rows };
+      await invoke("resize_local", {
+        sessionId: params.paneId,
+        cols: xterm.cols,
+        rows: xterm.rows,
+      }).catch(() => {});
+    }
   } catch (err) {
     await finishHistoryAttempt(session.historyAttemptId, "failed", String(err));
     session.historyAttemptId = null;
@@ -727,19 +739,54 @@ function fitSessionSafe(session: Session) {
   if (wasAtBottom) xterm.scrollToBottom();
 }
 
-export function applyTerminalTheme() {
-  const theme: TerminalTheme = terminalThemeFor(
-    useThemeStore.getState().currentTheme,
+let fontsLoaded = false;
+/** Terminals opened before this settles use the system font, then switch (and re-measure). */
+export const terminalFontsReady = loadFonts(FONT_FAMILIES).then(() => {
+  fontsLoaded = true;
+  applyAppearance();
+});
+
+function currentAppearance() {
+  const { settings } = useSettingsStore.getState();
+  const options = xtermOptions(
+    settings,
+    resolveTerminalTheme(
+      useThemeStore.getState().currentTheme,
+      settings.terminalScheme,
+      settings.customSchemes,
+    ),
   );
+  return fontsLoaded ? options : { ...options, fontFamily: "monospace" };
+}
+
+/** Applies the appearance settings and theme to every open terminal. */
+function applyAppearance() {
+  const options = currentAppearance();
   for (const session of sessions.values()) {
-    session.xterm.options.theme = theme;
+    const { fontFamily, fontSize } = session.xterm.options;
+    Object.assign(session.xterm.options, options);
+    session.container.style.background = options.theme.background;
+    // A new font changes the cell size, so the grid must be refitted.
+    if (fontFamily !== options.fontFamily || fontSize !== options.fontSize)
+      fitSessionSafe(session);
   }
 }
 
 useThemeStore.subscribe((state, prev) => {
-  if (state.currentTheme !== prev.currentTheme) {
-    applyTerminalTheme();
-  }
+  if (state.currentTheme !== prev.currentTheme) applyAppearance();
+});
+
+useSettingsStore.subscribe(({ settings: s }, { settings: p }) => {
+  if (
+    s.fontFamily !== p.fontFamily ||
+    s.fontSize !== p.fontSize ||
+    s.cursorStyle !== p.cursorStyle ||
+    s.cursorBlink !== p.cursorBlink ||
+    s.scrollback !== p.scrollback ||
+    s.terminalScheme !== p.terminalScheme ||
+    s.customSchemes !== p.customSchemes
+  )
+    applyAppearance();
 });
 
 export async function destroySession(paneId: string) {
