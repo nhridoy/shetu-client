@@ -80,6 +80,8 @@ const errorText = (error: unknown) =>
 
 // Bumped by every team read and rule save; a read finishing after a newer one is dropped.
 let teamsGeneration = 0;
+// A created team for the next applied read to select; that read started after the create was queued.
+let createdTeamToSelect: string | null = null;
 
 async function importLegacyTeamCacheOnce(userId: string): Promise<void> {
   if (await invoke<boolean>("team_cache_imported", { accountId: userId }))
@@ -138,8 +140,7 @@ interface TeamState {
   accountId: string;
   isLoading: boolean;
   error: string | null;
-  /** False when a newer read or a saved rule superseded this read. */
-  fetchTeams: () => Promise<boolean>;
+  fetchTeams: () => Promise<void>;
   createTeam: (team: Partial<Team>) => Promise<void>;
   updateTeam: (id: string, team: Partial<Team>) => Promise<void>;
   setRequireTwoFactor: (id: string, on: boolean) => Promise<void>;
@@ -204,7 +205,7 @@ export const useTeamStore = create<TeamState>((set, get) => ({
       // A newer read or a rule saved meanwhile is fresher than these rows.
       if (generation !== teamsGeneration) {
         set({ isLoading: false });
-        return false;
+        return;
       }
       const membersByTeam = new Map(
         get().teams.map((team) => [team.id, team.members]),
@@ -223,7 +224,8 @@ export const useTeamStore = create<TeamState>((set, get) => ({
         allowedIps: (row.allowedIps ?? "").split("\n").filter(Boolean),
         members: membersByTeam.get(row.id),
       }));
-      const selectedId = get().selectedTeam?.id;
+      const selectedId = createdTeamToSelect ?? get().selectedTeam?.id;
+      createdTeamToSelect = null;
       set({
         teams,
         selectedTeam:
@@ -236,7 +238,6 @@ export const useTeamStore = create<TeamState>((set, get) => ({
         isLoading: false,
       });
     }
-    return true;
   },
   createTeam: async (team) => {
     set({ isLoading: true, error: null });
@@ -246,10 +247,8 @@ export const useTeamStore = create<TeamState>((set, get) => ({
         team_id: teamId,
         name: team.name?.trim() ?? "",
       });
-      // A superseded read leaves the old list; read again so the new team can be selected.
-      while (!(await get().fetchTeams()));
-      const created = get().teams.find((item) => item.id === teamId) ?? null;
-      set({ selectedTeam: created, isLoading: false });
+      createdTeamToSelect = teamId;
+      await get().fetchTeams();
     } catch (error) {
       set({ error: errorText(error), isLoading: false });
       throw error;

@@ -246,6 +246,49 @@ describe("team store", () => {
     expect(useTeamStore.getState().selectedTeam?.id).toBe(createdId);
   });
 
+  it("overlapping creates settle after one read each and select the latest", async () => {
+    const row = {
+      name: "Team",
+      ownerId: "o",
+      createdAt: "c",
+      updatedAt: "u",
+      syncStatus: "synced",
+      syncError: null,
+    };
+    const ids: string[] = [];
+    const release: Array<(rows: unknown) => void> = [];
+    vi.mocked(invoke).mockImplementation(((cmd: string, args: never) => {
+      if (cmd === "queue_team_operation") {
+        ids.push(JSON.parse((args as { payload: string }).payload).team_id);
+        return Promise.resolve(true);
+      }
+      if (cmd !== "local_teams") return Promise.resolve(true);
+      // Only the first two reads ever finish.
+      return new Promise((r) => {
+        if (release.length < 2) release.push(r);
+      });
+    }) as never);
+    const settled: string[] = [];
+    const first = useTeamStore
+      .getState()
+      .createTeam({ name: "A" })
+      .then(() => settled.push("A"));
+    await vi.waitFor(() => expect(release).toHaveLength(1));
+    const second = useTeamStore
+      .getState()
+      .createTeam({ name: "B" })
+      .then(() => settled.push("B"));
+    await vi.waitFor(() => expect(release).toHaveLength(2));
+    const rows = ids.map((id) => ({ ...row, id }));
+    release[0](rows);
+    release[1](rows);
+    await vi.waitFor(() => expect(settled.sort()).toEqual(["A", "B"]), {
+      timeout: 500,
+    });
+    await Promise.all([first, second]);
+    expect(useTeamStore.getState().selectedTeam?.id).toBe(ids[1]);
+  });
+
   it("keeps create errors visible and does not add a fake team", async () => {
     vi.mocked(invoke).mockRejectedValue(
       new Error("local database unavailable"),
