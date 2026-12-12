@@ -102,6 +102,23 @@ describe("parseITermColors", () => {
     expect(() => parseITermColors(text, "x")).toThrow("has no Ansi 5 Color");
   });
 
+  it("refuses a missing or out-of-range component instead of guessing", () => {
+    const noBlue = itermFile().replace(
+      /(<key>Ansi 2 Color<\/key><dict>[\s\S]*?)<key>Blue Component<\/key><real>1<\/real>/,
+      "$1",
+    );
+    expect(() => parseITermColors(noBlue, "x")).toThrow(
+      "has a bad Ansi 2 Color",
+    );
+    const tooBright = itermFile().replace(
+      /(<key>Background Color<\/key><dict>[\s\S]*?<key>Red Component<\/key><real>)0(<\/real>)/,
+      "$12.5$2",
+    );
+    expect(() => parseITermColors(tooBright, "x")).toThrow(
+      "has a bad Background Color",
+    );
+  });
+
   it("refuses text that isn't a plist", () => {
     expect(() => parseITermColors("{}", "x")).toThrow(
       "isn't an iTerm2 color file",
@@ -140,6 +157,23 @@ describe("parseWindowsTerminal", () => {
     expect(scheme.selection).toBe("#cccccc");
   });
 
+  it("expands #rgb shorthand", () => {
+    const [scheme] = parseWindowsTerminal(
+      JSON.stringify({ ...wtScheme, foreground: "#cCc" }),
+    );
+    expect(scheme.foreground).toBe("#cccccc");
+  });
+
+  it("refuses more schemes than can be kept before reading them", () => {
+    const many = Array.from({ length: 51 }, (_, i) => ({
+      ...wtScheme,
+      name: `s${i}`,
+    }));
+    expect(() => parseWindowsTerminal(JSON.stringify(many))).toThrow(
+      "has more than 50 schemes",
+    );
+  });
+
   it("explains what is wrong", () => {
     expect(() => parseWindowsTerminal("// comment\n{}")).toThrow(
       "isn't valid JSON",
@@ -166,6 +200,14 @@ const custom: ColorScheme = {
 describe("isColorScheme", () => {
   it("accepts a complete scheme", () => {
     expect(isColorScheme(custom)).toBe(true);
+  });
+
+  it("only accepts ids a scheme choice can name", () => {
+    expect(isColorScheme({ ...custom, id: "my scheme" })).toBe(false);
+    expect(isColorScheme({ ...custom, id: "a.b" })).toBe(false);
+    expect(
+      isColorScheme({ ...custom, id: "0b6f6c2e-9c1d-4c55-a2d4-0f1f5c9e7a11" }),
+    ).toBe(true);
   });
 
   it("rejects bad colors, names and ids", () => {

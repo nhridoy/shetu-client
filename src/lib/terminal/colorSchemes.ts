@@ -50,14 +50,15 @@ export const MAX_SCHEMES = 50;
 export const MAX_SCHEME_NAME = 64;
 
 const HEX = /^#[0-9a-f]{6}$/i;
+/** Ids a "custom:<id>" choice can carry (UUIDs fit). */
+export const SCHEME_ID = /^[\w-]{1,64}$/;
 
 export function isColorScheme(value: unknown): value is ColorScheme {
   if (!value || typeof value !== "object") return false;
   const v = value as Record<string, unknown>;
   return (
     typeof v.id === "string" &&
-    v.id.length > 0 &&
-    v.id.length <= MAX_SCHEME_NAME &&
+    SCHEME_ID.test(v.id) &&
     typeof v.name === "string" &&
     v.name.trim().length > 0 &&
     v.name.length <= MAX_SCHEME_NAME &&
@@ -97,7 +98,7 @@ export function resolveTerminalTheme(
 }
 
 const toHex = (unit: number) =>
-  Math.round(Math.min(1, Math.max(0, unit)) * 255)
+  Math.round(unit * 255)
     .toString(16)
     .padStart(2, "0");
 
@@ -112,8 +113,12 @@ export function parseITermColors(text: string, name: string): SchemeColors {
     const dict = entries.get(key);
     if (dict?.tagName !== "dict") throw new Error(`has no ${key}`);
     const parts = dictEntries(dict);
-    const unit = (component: string) =>
-      Number(parts.get(`${component} Component`)?.textContent ?? 0);
+    const unit = (component: string) => {
+      const text = parts.get(`${component} Component`)?.textContent?.trim();
+      const value = text ? Number(text) : Number.NaN;
+      if (!(value >= 0 && value <= 1)) throw new Error(`has a bad ${key}`);
+      return value;
+    };
     return `#${toHex(unit("Red"))}${toHex(unit("Green"))}${toHex(unit("Blue"))}`;
   };
   const scheme: Record<string, string> = {
@@ -167,6 +172,8 @@ export function parseWindowsTerminal(text: string): SchemeColors[] {
         : [];
   if (!Array.isArray(list) || list.length === 0)
     throw new Error("has no color schemes");
+  if (list.length > MAX_SCHEMES)
+    throw new Error(`has more than ${MAX_SCHEMES} schemes`);
   return list.map((raw) => {
     const s = (raw ?? {}) as Record<string, unknown>;
     const name =
@@ -177,12 +184,17 @@ export function parseWindowsTerminal(text: string): SchemeColors[] {
       if (value === undefined && fallback) return fallback;
       if (
         typeof value !== "string" ||
-        !/^#[0-9a-f]{6}([0-9a-f]{2})?$/i.test(value)
+        !/^#([0-9a-f]{3}|[0-9a-f]{6}|[0-9a-f]{8})$/i.test(value)
       )
         throw new Error(
           `has a bad color in ${name}: "${String(value ?? key)}"`,
         );
-      return value.slice(0, 7).toLowerCase();
+      // #rgb shorthand → #rrggbb; alpha on #rrggbbaa is dropped.
+      const full =
+        value.length === 4
+          ? `#${[...value.slice(1)].map((c) => c + c).join("")}`
+          : value;
+      return full.slice(0, 7).toLowerCase();
     };
     const foreground = hex("foreground");
     const scheme: Record<string, string> = {

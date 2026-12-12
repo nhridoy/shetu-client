@@ -34,6 +34,7 @@ let audio: AudioContext | undefined;
 
 // Last bell per pane: a burst (cat of a binary file) rings once, not thousands of times.
 const lastBell = new WeakMap<HTMLElement, number>();
+const flashEnds = new WeakMap<HTMLElement, ReturnType<typeof setTimeout>>();
 
 export function ringBell(style: BellStyle, pane: HTMLElement): void {
   if (style === "none") return;
@@ -42,10 +43,16 @@ export function ringBell(style: BellStyle, pane: HTMLElement): void {
   lastBell.set(pane, now);
   if (style === "visual") {
     pane.classList.add(BELL_FLASH_CLASS);
-    setTimeout(() => pane.classList.remove(BELL_FLASH_CLASS), 150);
+    clearTimeout(flashEnds.get(pane));
+    flashEnds.set(
+      pane,
+      setTimeout(() => pane.classList.remove(BELL_FLASH_CLASS), 150),
+    );
   } else if (style === "sound" && typeof AudioContext !== "undefined") {
     try {
       audio ??= new AudioContext();
+      // Webviews start contexts suspended until playback is allowed.
+      if (audio.state === "suspended") void audio.resume().catch(() => {});
       const tone = audio.createOscillator();
       const volume = audio.createGain();
       tone.frequency.value = 880;

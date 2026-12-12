@@ -22,6 +22,8 @@ type ColorKey = (typeof COLOR_KEYS)[number];
 type Draft = SchemeColors & { id?: string };
 
 const HEX = /^#[0-9a-f]{6}$/i;
+// Scheme files are a few KB; a bigger file isn't one, and reading it could stall the app.
+const MAX_IMPORT_BYTES = 1024 * 1024;
 // "brightBlack" → "Bright black"
 const label = (key: ColorKey) => {
   const words = key.replace(/([A-Z])/g, " $1").toLowerCase();
@@ -94,16 +96,19 @@ export default function TerminalColors() {
       name: colors.name.trim(),
       id: id ?? crypto.randomUUID(),
     };
-    if (!id && customs.length >= MAX_SCHEMES) {
+    // The latest list, not this render's: another save may have landed meanwhile.
+    const current = useSettingsStore.getState().settings.customSchemes;
+    const editing = id !== undefined && current.some((s) => s.id === id);
+    if (!editing && current.length >= MAX_SCHEMES) {
       setStatus({
         ok: false,
         text: `You can keep up to ${MAX_SCHEMES} schemes.`,
       });
       return;
     }
-    const list = id
-      ? customs.map((s) => (s.id === id ? scheme : s))
-      : [...customs, scheme];
+    const list = editing
+      ? current.map((s) => (s.id === id ? scheme : s))
+      : [...current, scheme];
     await save(list, `custom:${scheme.id}`);
     setDraft(null);
   };
@@ -111,6 +116,7 @@ export default function TerminalColors() {
   const importFile = async (file: File) => {
     setDraft(null);
     try {
+      if (file.size > MAX_IMPORT_BYTES) throw new Error("is larger than 1 MB");
       const text = await file.text();
       const parsed =
         file.name.toLowerCase().endsWith(".itermcolors") ||
@@ -122,13 +128,14 @@ export default function TerminalColors() {
               ),
             ]
           : parseWindowsTerminal(text);
-      if (customs.length + parsed.length > MAX_SCHEMES)
+      const current = useSettingsStore.getState().settings.customSchemes;
+      if (current.length + parsed.length > MAX_SCHEMES)
         throw new Error(`would go over the ${MAX_SCHEMES}-scheme limit`);
       const added = parsed.map((s) => ({ ...s, id: crypto.randomUUID() }));
       // The same check settings.json and backups get, so nothing saved vanishes on restart.
       if (!added.every(isColorScheme))
         throw new Error("has a color or name that can't be used");
-      await save([...customs, ...added], `custom:${added[0].id}`);
+      await save([...current, ...added], `custom:${added[0].id}`);
       setStatus({
         ok: true,
         text: `Imported ${added.map((s) => s.name).join(", ")}.`,
@@ -141,6 +148,7 @@ export default function TerminalColors() {
 
   const remove = async () => {
     setDeleting(false);
+    setDraft(null);
     if (!chosen) return;
     await save(
       customs.filter((s) => s.id !== chosen.id),

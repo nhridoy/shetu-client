@@ -166,12 +166,14 @@ function mergeSettings(saved: Partial<AppSettings> | null): AppSettings {
         )
       : {};
   const schemes: unknown = merged.customSchemes;
-  merged.customSchemes = Array.isArray(schemes)
-    ? schemes
-        .filter(isColorScheme)
-        .filter((s, i, all) => all.findIndex((o) => o.id === s.id) === i)
-        .slice(0, MAX_SCHEMES)
-    : [];
+  // One pass that stops at the cap: a corrupt file can hold any number of entries.
+  const kept = new Map<string, ColorScheme>();
+  for (const scheme of Array.isArray(schemes) ? schemes : []) {
+    if (kept.size === MAX_SCHEMES) break;
+    if (isColorScheme(scheme) && !kept.has(scheme.id))
+      kept.set(scheme.id, scheme);
+  }
+  merged.customSchemes = [...kept.values()];
   const choice: unknown = merged.terminalScheme;
   if (typeof choice !== "string" || !SCHEME_CHOICE.test(choice))
     merged.terminalScheme = "";

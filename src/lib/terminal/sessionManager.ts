@@ -554,6 +554,16 @@ async function connectLocal(session: Session) {
       cols,
       rows,
     });
+    // The grid may have changed while the shell started (a refit before the
+    // listener existed, or before the session could take a resize).
+    if (xterm.cols !== cols || xterm.rows !== rows) {
+      lastResize = { cols: xterm.cols, rows: xterm.rows };
+      await invoke("resize_local", {
+        sessionId: params.paneId,
+        cols: xterm.cols,
+        rows: xterm.rows,
+      }).catch(() => {});
+    }
   } catch (err) {
     await finishHistoryAttempt(session.historyAttemptId, "failed", String(err));
     session.historyAttemptId = null;

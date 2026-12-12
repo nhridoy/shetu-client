@@ -54,12 +54,15 @@ describe("xtermOptions", () => {
 describe("ringBell", () => {
   // The bell keeps one AudioContext for the whole run, so stub it once.
   const tone = { start: vi.fn(), stop: vi.fn() };
+  const resume = vi.fn(() => Promise.resolve());
   beforeAll(() => {
     vi.stubGlobal(
       "AudioContext",
       vi.fn(function (this: Record<string, unknown>) {
         this.currentTime = 0;
         this.destination = {};
+        this.state = "suspended";
+        this.resume = resume;
         this.createOscillator = () => ({
           connect: () => ({ connect: vi.fn() }),
           frequency: { value: 0 },
@@ -90,6 +93,25 @@ describe("ringBell", () => {
     ringBell("sound", pane);
     expect(tone.start).toHaveBeenCalled();
     expect(tone.stop).toHaveBeenCalled();
+    expect(pane.classList.contains(BELL_FLASH_CLASS)).toBe(false);
+  });
+
+  it("wakes an audio context the webview suspended", () => {
+    vi.useFakeTimers();
+    vi.advanceTimersByTime(1000);
+    ringBell("sound", document.createElement("div"));
+    expect(resume).toHaveBeenCalled();
+  });
+
+  it("gives a later visual bell its full flash", () => {
+    vi.useFakeTimers();
+    const pane = document.createElement("div");
+    ringBell("visual", pane);
+    vi.advanceTimersByTime(120);
+    ringBell("visual", pane);
+    vi.advanceTimersByTime(100);
+    expect(pane.classList.contains(BELL_FLASH_CLASS)).toBe(true);
+    vi.advanceTimersByTime(60);
     expect(pane.classList.contains(BELL_FLASH_CLASS)).toBe(false);
   });
 
@@ -136,7 +158,9 @@ describe("loadFonts", () => {
     });
     const done = vi.fn();
     void loadFonts(["Fira Code"]).then(done);
-    await vi.advanceTimersByTimeAsync(2000);
+    await vi.advanceTimersByTimeAsync(1999);
+    expect(done).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
     expect(done).toHaveBeenCalled();
   });
 });

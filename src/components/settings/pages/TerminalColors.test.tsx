@@ -162,9 +162,73 @@ it("refuses an import whose colors can't be read", async () => {
     `<?xml version="1.0"?><plist version="1.0"><dict>${keys.map(color).join("")}</dict></plist>`,
   );
   expect(document.body.textContent).toContain(
-    "Odd.itermcolors has a color or name that can't be used.",
+    "Odd.itermcolors has a bad Background Color.",
   );
   expect(settings().customSchemes).toEqual([]);
+});
+
+it("refuses a file over 1 MB without reading it", async () => {
+  await render();
+  const input = document.getElementById(
+    "terminal-scheme-file",
+  ) as HTMLInputElement;
+  const big = new File(["x".repeat(1024 * 1024 + 1)], "big.json");
+  const text = vi.spyOn(big, "text");
+  Object.defineProperty(input, "files", { value: [big], configurable: true });
+  await act(async () => {
+    input.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  expect(document.body.textContent).toContain("big.json is larger than 1 MB.");
+  expect(text).not.toHaveBeenCalled();
+  expect(settings().customSchemes).toEqual([]);
+});
+
+it("keeps a scheme saved while a file was being read", async () => {
+  await render();
+  let finish: (text: string) => void = () => {};
+  const file = new File([""], "late.json");
+  vi.spyOn(file, "text").mockReturnValue(
+    new Promise((resolve) => {
+      finish = resolve;
+    }),
+  );
+  const input = document.getElementById(
+    "terminal-scheme-file",
+  ) as HTMLInputElement;
+  Object.defineProperty(input, "files", { value: [file], configurable: true });
+  await act(async () => {
+    input.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  await act(async () => {
+    useSettingsStore.setState({
+      settings: { ...settings(), customSchemes: [mine] },
+    });
+  });
+  const wt = Object.fromEntries(
+    COLOR_KEYS.filter((k) => k !== "cursor" && k !== "selection").map((k) => [
+      k === "magenta" ? "purple" : k === "brightMagenta" ? "brightPurple" : k,
+      "#abcdef",
+    ]),
+  );
+  await act(async () => finish(JSON.stringify({ name: "Late", ...wt })));
+  await act(async () => {});
+  expect(settings().customSchemes.map((s) => s.name)).toEqual(["Mine", "Late"]);
+});
+
+it("closes the editor when its scheme is deleted", async () => {
+  useSettingsStore.setState({
+    settings: {
+      ...defaults,
+      customSchemes: [mine],
+      terminalScheme: "custom:c1",
+    },
+  });
+  await render();
+  await act(async () => button("Edit").click());
+  await act(async () => button("Delete").click());
+  await act(async () => button("Delete scheme").click());
+  expect(document.getElementById("scheme-name")).toBeNull();
+  expect(settings().terminalScheme).toBe("");
 });
 
 it("edits and deletes the chosen custom scheme", async () => {

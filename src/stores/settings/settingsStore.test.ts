@@ -273,6 +273,20 @@ describe("terminal color schemes", () => {
     expect(customSchemes).toEqual([scheme]);
   });
 
+  it("keeps the first 50 of a huge saved list without scanning it over and over", async () => {
+    const huge = Array.from({ length: 100_000 }, (_, i) => ({
+      ...scheme,
+      id: `s${i}`,
+    }));
+    mocks.entries = [["customSchemes", huge]];
+    const started = Date.now();
+    await useSettingsStore.getState().initSettings();
+    expect(Date.now() - started).toBeLessThan(1000);
+    expect(
+      useSettingsStore.getState().settings.customSchemes.map((s) => s.id),
+    ).toEqual(huge.slice(0, 50).map((s) => s.id));
+  });
+
   it.each([[{ not: "a list" }], [42]])(
     "falls back to no schemes for %j",
     async (junk) => {

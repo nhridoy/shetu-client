@@ -50,10 +50,15 @@ vi.mock("@xterm/addon-fit", () => ({
 vi.mock("@xterm/addon-web-links", () => ({ WebLinksAddon: class {} }));
 vi.mock("@xterm/addon-search", () => ({ SearchAddon: class {} }));
 
+import { invoke } from "@tauri-apps/api/core";
 import { useSettingsStore } from "@/stores/settings/settingsStore";
 import { terminalThemeFor, useThemeStore } from "@/stores/themeStore";
 import { BELL_FLASH_CLASS } from "./appearance";
-import { getOrCreateSession, terminalFontsReady } from "./sessionManager";
+import {
+  attachSession,
+  getOrCreateSession,
+  terminalFontsReady,
+} from "./sessionManager";
 
 function setSettings(
   patch: Partial<ReturnType<typeof useSettingsStore.getState>["settings"]>,
@@ -150,5 +155,38 @@ describe("terminal appearance", () => {
     });
     m.bells.at(-1)?.();
     expect(session.container.classList.contains(BELL_FLASH_CLASS)).toBe(true);
+  });
+
+  it("tells a starting local shell about a grid change it missed", async () => {
+    await fontsLoaded();
+    let started = () => {};
+    vi.mocked(invoke).mockImplementation((command) =>
+      command === "connect_local"
+        ? new Promise((resolve) => {
+            started = () => resolve(undefined);
+          })
+        : Promise.resolve(undefined),
+    );
+    const session = getOrCreateSession({
+      paneId: "p9",
+      tabId: "t",
+      hostId: "local",
+      hostName: "Local",
+      connectionType: "local",
+    });
+    attachSession(session, document.createElement("div"));
+    await vi.waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith("connect_local", expect.anything()),
+    );
+    // A font change refits while the shell starts, before it can be told.
+    (session.xterm as { cols: number }).cols = 100;
+    started();
+    await vi.waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith("resize_local", {
+        sessionId: "p9",
+        cols: 100,
+        rows: 24,
+      }),
+    );
   });
 });
