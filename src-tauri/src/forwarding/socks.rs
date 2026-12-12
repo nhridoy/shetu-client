@@ -11,6 +11,8 @@ pub enum SocksError {
     UnsupportedCommand,
     UnsupportedAddress,
     ConnectFailed,
+    /// A team rule doesn't allow this destination.
+    NotAllowed,
 }
 
 impl SocksError {
@@ -19,6 +21,7 @@ impl SocksError {
             Self::UnsupportedCommand => 0x07,
             Self::UnsupportedAddress => 0x08,
             Self::ConnectFailed => 0x05,
+            Self::NotAllowed => 0x02,
             _ => 0x01,
         }
     }

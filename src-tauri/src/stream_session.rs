@@ -178,11 +178,9 @@ pub(crate) fn route_block(
     host_id: &str,
 ) -> Result<Option<String>, String> {
     // Telnet sends passwords in the clear and can't use a jump host.
-    if let Some(row) = crate::db::get_sync_row(db, crate::db::Table::Hosts, host_id)? {
-        let rules = crate::team_rules::TeamRules::for_vault(db, &row.vault_id)?;
-        if rules.keys_only || rules.require_jump_host {
-            return Ok(Some("Team policy: Telnet isn't allowed for this team's hosts.".into()));
-        }
+    let rules = crate::team_rules::TeamRules::for_host(db, host_id)?;
+    if rules.keys_only || rules.require_jump_host {
+        return Ok(Some("Team policy: Telnet isn't allowed for this team's hosts.".into()));
     }
     let jumps =
         crate::ssh_route::effective_jump_chain(db, crypto, host_id).map_or(true, |c| !c.is_empty());

@@ -52,6 +52,14 @@ impl TeamRules {
         Ok(rules)
     }
 
+    /// The rules for a saved host's vault; none for a host that doesn't exist.
+    pub fn for_host(db: &LocalDb, host_id: &str) -> Result<Self, String> {
+        match crate::db::get_sync_row(db, crate::db::Table::Hosts, host_id)? {
+            Some(row) => Self::for_vault(db, &row.vault_id),
+            None => Ok(Self::default()),
+        }
+    }
+
     pub fn allows_forward(&self, host: &str, port: u16) -> bool {
         self.forward_lists
             .iter()
