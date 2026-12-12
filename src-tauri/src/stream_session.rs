@@ -177,6 +177,13 @@ pub(crate) fn route_block(
     crypto: &CryptoState,
     host_id: &str,
 ) -> Result<Option<String>, String> {
+    // Telnet sends passwords in the clear and can't use a jump host.
+    if let Some(row) = crate::db::get_sync_row(db, crate::db::Table::Hosts, host_id)? {
+        let rules = crate::team_rules::TeamRules::for_vault(db, &row.vault_id)?;
+        if rules.keys_only || rules.require_jump_host {
+            return Ok(Some("Team policy: Telnet isn't allowed for this team's hosts.".into()));
+        }
+    }
     let jumps =
         crate::ssh_route::effective_jump_chain(db, crypto, host_id).map_or(true, |c| !c.is_empty());
     let proxied =
@@ -717,6 +724,42 @@ mod tests {
             route_block(&db, &crypto, "t1").unwrap().as_deref(),
             Some("Telnet can't go through a jump host or proxy (set by group \"Lab\")")
         );
+    }
+
+    #[test]
+    fn team_guard_rails_block_telnet() {
+        for rule in ["keys_only = 1", "require_jump_host = 1"] {
+            let (db, crypto, vault) = fixture();
+            crate::ssh_route::tests::team_rules(&db, &crypto, &vault, rule);
+            host_in(
+                &db,
+                &crypto,
+                "t1",
+                &vault,
+                "none",
+                None,
+                None,
+                json!({"protocol": "telnet", "address": "r1.lab"}),
+            );
+            assert_eq!(
+                route_block(&db, &crypto, "t1").unwrap().as_deref(),
+                Some("Team policy: Telnet isn't allowed for this team's hosts."),
+                "{rule}"
+            );
+        }
+        let (db, crypto, vault) = fixture();
+        crate::ssh_route::tests::team_rules(&db, &crypto, &vault, "block_export = 1");
+        host_in(
+            &db,
+            &crypto,
+            "t1",
+            &vault,
+            "none",
+            None,
+            None,
+            json!({"protocol": "telnet", "address": "r1.lab"}),
+        );
+        assert_eq!(route_block(&db, &crypto, "t1").unwrap(), None);
     }
 
     #[test]

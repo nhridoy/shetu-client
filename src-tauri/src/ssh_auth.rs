@@ -308,6 +308,10 @@ where
         }
     }
 
+    // A team rule: keys, certificates and the agent only; no password or keyboard-interactive.
+    if config.keys_only {
+        return Err("Team policy: this team's hosts accept key sign-in only.".into());
+    }
     let (mut password_ran, mut password_rejected) = (false, false);
     // No saved password: ask once (interactive only); a wrong answer goes on to keyboard-interactive.
     let password = match (&config.password, &ctx.prompter) {
@@ -681,6 +685,24 @@ mod tests {
         let log = srv.log.clone();
         run(srv, config(Some(pem(&host_key)), None), Some(agent), None).await.unwrap();
         assert_eq!(*log.lock().unwrap(), vec![fp(host_key.public_key())]);
+    }
+
+    #[tokio::test]
+    async fn keys_only_never_sends_a_password_or_asks_for_one() {
+        let srv = Srv { password: Some("pw"), ..Default::default() };
+        let log = srv.log.clone();
+        let asked = Arc::new(AtomicUsize::new(0));
+        let seen = asked.clone();
+        let prompter: Prompter = Arc::new(move |_| {
+            seen.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async { Some(vec!["pw".to_string()]) })
+        });
+        let mut keys_only = config(None, Some("pw"));
+        keys_only.keys_only = true;
+        let err = run(srv, keys_only, None, Some(prompter)).await.unwrap_err();
+        assert_eq!(err, "Team policy: this team's hosts accept key sign-in only.");
+        assert!(!log.lock().unwrap().iter().any(|e| e == "password"), "{:?}", log.lock().unwrap());
+        assert_eq!(asked.load(Ordering::SeqCst), 0);
     }
 
     #[tokio::test]
