@@ -41,6 +41,15 @@ const ITEM_VERBS: Record<string, string> = {
 const person = (p: TeamAuditPerson | null) =>
   p?.name || p?.email || "a deleted account";
 
+const GUARD_RAIL_LABELS: Record<string, string> = {
+  "keys_only=on": "required key sign-in on team hosts",
+  "keys_only=off": "allowed password sign-in on team hosts",
+  "require_jump_host=on": "required a jump host for team hosts",
+  "require_jump_host=off": "stopped requiring a jump host for team hosts",
+  "block_export=on": "blocked exporting team hosts",
+  "block_export=off": "allowed exporting team hosts",
+};
+
 /** Plain-language description of an entry, without the actor. */
 export function eventSentence(e: TeamAuditEvent, names: AuditNames): string {
   const known = e.vault_id ? names.vaults[e.vault_id] : undefined;
@@ -103,6 +112,15 @@ export function eventSentence(e: TeamAuditEvent, names: AuditNames): string {
       if (ranges === 1) return "limited vault access to 1 IP address or range";
       if (ranges > 1)
         return `limited vault access to ${ranges} IP addresses or ranges`;
+      const rule = GUARD_RAIL_LABELS[e.detail ?? ""];
+      if (rule) return rule;
+      if (e.detail === "forwards=off") return "removed the port forward limit";
+      const destinations = /^forwards=(\d+)$/.exec(e.detail ?? "")?.[1];
+      if (destinations === "0")
+        return "turned off port forwards over team hosts";
+      if (destinations === "1") return "limited port forwards to 1 destination";
+      if (destinations)
+        return `limited port forwards to ${destinations} destinations`;
       return "changed the team's rules";
     }
     default:

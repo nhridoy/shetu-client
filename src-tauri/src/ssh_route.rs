@@ -403,8 +403,12 @@ pub fn resolve_saved_route_as(
     if host_payload(db, crypto, &row).is_ok_and(|p| crate::host_inherit::protocol(&p) != "ssh") {
         return Err(format!("\"{}\" isn't an SSH host", row.name.as_deref().unwrap_or(host_id)));
     }
+    let rules = crate::team_rules::TeamRules::for_vault(db, &row.vault_id)?;
     let target = ssh::load_host_config_as(db, crypto, host_id, username)?;
     let chain = effective_jump_chain(db, crypto, host_id)?;
+    if rules.require_jump_host && chain.is_empty() {
+        return Err("Team policy: connect to this host through a jump host.".into());
+    }
     let count = chain.len();
     let mut jumps = Vec::with_capacity(count);
     for (i, id) in chain.into_iter().enumerate() {
@@ -423,6 +427,12 @@ pub fn resolve_saved_route_as(
     }
     // Only the first connection goes through a proxy: that host's own.
     let mut target = target;
+    if rules.keys_only {
+        for config in std::iter::once(&mut target).chain(jumps.iter_mut().map(|jump| &mut jump.config)) {
+            config.keys_only = true;
+            config.password = None;
+        }
+    }
     match jumps.first_mut() {
         Some(first) => {
             first.config.proxy = effective_proxy(db, crypto, &first.id).map_err(|e| format!("Jump 1 of {count} ({}): {e}", first.name))?
@@ -829,6 +839,55 @@ pub(crate) mod tests {
         assert_eq!(resolve_saved_route(&db, &crypto, "u").err().as_deref(), Some("Jump host \"s\" is a Serial host"));
     }
 
+    /// Makes `vault` a team vault (key included) in a cached team with the given guard-rail columns set.
+    /// Call before adding hosts: host_in encrypts with the vault's key.
+    pub(crate) fn team_rules(db: &db::LocalDb, crypto: &CryptoState, vault: &str, set: &str) {
+        let team = uuid::Uuid::new_v4().to_string();
+        let key = crate::team_keys::generate_vault_key();
+        let wrapped = crypto::wrap_team_key(&key, &team, vault, 1, &crypto.session.lock().unwrap()).unwrap();
+        db::store_wrapped_team_key(db, vault, &team, 1, &wrapped).unwrap();
+        db::store_team_vault_meta(db, vault, &team, 1, "ready").unwrap();
+        db.conn.lock().unwrap().execute(
+            &format!("INSERT INTO team_records (account_id,id,owner_id,name,created_at,updated_at,sync_status) VALUES ('{a}','{team}','{a}','T','c','u','synced')", a = uuid::Uuid::new_v4()),
+            [],
+        ).unwrap();
+        db.conn.lock().unwrap().execute(&format!("UPDATE team_records SET {set} WHERE id = ?1"), [&team]).unwrap();
+    }
+
+    #[test]
+    fn team_requiring_a_jump_host_refuses_direct_routes() {
+        let (db, crypto, vault) = fixture();
+        team_rules(&db, &crypto, &vault, "require_jump_host = 1");
+        host_in(&db, &crypto, "j", &vault, "none", None, None, plain("j"));
+        host_in(&db, &crypto, "direct", &vault, "none", None, None, plain("direct"));
+        host_in(&db, &crypto, "t", &vault, "none", None, None, with("t", serde_json::json!({"jumpChain": ["j"]})));
+        assert_eq!(
+            resolve_saved_route(&db, &crypto, "direct").err().as_deref(),
+            Some("Team policy: connect to this host through a jump host.")
+        );
+        assert!(resolve_saved_route(&db, &crypto, "t").is_ok());
+        // A personal vault has no team rules.
+        let (db, crypto, vault) = fixture();
+        host_in(&db, &crypto, "direct", &vault, "none", None, None, plain("direct"));
+        assert!(resolve_saved_route(&db, &crypto, "direct").is_ok());
+    }
+
+    #[test]
+    fn keys_only_team_marks_every_hop_and_drops_saved_passwords() {
+        let (db, crypto, vault) = fixture();
+        team_rules(&db, &crypto, &vault, "keys_only = 1");
+        host_in(&db, &crypto, "j", &vault, "password", None, None, with("j", serde_json::json!({"password": "pw"})));
+        host_in(&db, &crypto, "t", &vault, "password", None, None, with("t", serde_json::json!({"password": "pw", "jumpChain": ["j"]})));
+        let route = resolve_saved_route(&db, &crypto, "t").unwrap();
+        assert!(route.target.keys_only && route.jumps[0].config.keys_only);
+        assert_eq!((route.target.password, route.jumps[0].config.password.clone()), (None, None));
+        let (db, crypto, vault) = fixture();
+        host_in(&db, &crypto, "t", &vault, "password", None, None, with("t", serde_json::json!({"password": "pw"})));
+        let route = resolve_saved_route(&db, &crypto, "t").unwrap();
+        assert!(!route.target.keys_only);
+        assert_eq!(route.target.password.as_deref(), Some("pw"));
+    }
+
     /// Forwards (runtime `prepare`) and SFTP resolve through this same route.
     #[test]
     fn connecting_ssh_to_a_telnet_host_is_refused() {
@@ -838,7 +897,7 @@ pub(crate) mod tests {
     }
 
     pub(crate) fn host_in(db: &db::LocalDb, crypto: &CryptoState, id: &str, vault: &str, auth: &str, key_id: Option<&str>, group: Option<&str>, payload: serde_json::Value) {
-        let data = crypto::encrypt_secret(&payload.to_string(), "hosts", &crypto.session.lock().unwrap()).unwrap();
+        let data = crate::team_keys::encrypt_row_secret(db, &crypto.session.lock().unwrap(), &payload.to_string(), "hosts", vault).unwrap();
         db.conn.lock().unwrap().execute(
             "INSERT INTO hosts (id, vault_id, name, data, auth_type, key_id, group_id, created_at, updated_at) VALUES (?1, ?2, ?1, ?3, ?4, ?5, ?6, '2026-10-02T00:00:00Z', '2026-10-02T00:00:00Z')",
             rusqlite::params![id, vault, data, auth, key_id, group],

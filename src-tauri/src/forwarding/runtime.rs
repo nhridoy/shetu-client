@@ -214,6 +214,11 @@ impl ForwardingState {
     ) -> Result<impl std::future::Future<Output = Result<(), String>> + Send + 'static, String>
     {
         let route = crate::ssh_route::resolve_saved_route(db, crypto, &definition.host_id)?;
+        let rules = crate::team_rules::TeamRules::for_host(db, &definition.host_id)?;
+        if let Some(reason) = team_block(&rules, definition) {
+            return Err(reason);
+        }
+        let rules = Arc::new(rules);
         let config = &route.target;
         let listener = if definition.mode != ForwardMode::Remote {
             let port = definition.local_port.ok_or("Local port missing")?;
@@ -294,6 +299,7 @@ impl ForwardingState {
                             let mode = definition.mode;
                             let target = definition.destination_host.clone();
                             let target_port = definition.destination_port;
+                            let rules = Arc::clone(&rules);
                             let child = stop.child_token();
                             tokio::spawn(async move {
                                 let target = if mode == ForwardMode::Dynamic {
@@ -302,6 +308,10 @@ impl ForwardingState {
                                         result = socks::read_connect(&mut stream) => result,
                                     };
                                     match handshake {
+                                        Ok(target) if !rules.allows_forward(&target.0, target.1) => {
+                                            let _ = socks::reply(&mut stream, socks::SocksError::NotAllowed.reply_code()).await;
+                                            return;
+                                        }
                                         Ok(target) => target,
                                         Err(error) => {
                                             if error != socks::SocksError::UnsupportedAuth {
@@ -420,6 +430,18 @@ pub fn is_permanent_failure(error: &str) -> bool {
         || error.contains("No username set")
         || error.contains("does not exist")
         || error.contains("Forward was deleted")
+        || error.contains("Team policy:")
+}
+
+/// Why a team rule stops this forward's fixed destination (local and remote forwards).
+fn team_block(rules: &crate::team_rules::TeamRules, definition: &ForwardDefinition) -> Option<String> {
+    if definition.mode == ForwardMode::Dynamic {
+        return None;
+    }
+    let (Some(host), Some(port)) = (definition.destination_host.as_deref(), definition.destination_port) else {
+        return None;
+    };
+    (!rules.allows_forward(host, port)).then(|| format!("Team policy: forwarding to {host}:{port} isn't allowed."))
 }
 
 /// Auto-start leaves alone a forward that is already up or on its way.
@@ -595,6 +617,39 @@ mod tests {
                 ForwardStatus::Active,
             ]
         );
+    }
+
+    #[test]
+    fn team_forward_list_checks_fixed_destinations() {
+        let rules = crate::team_rules::TeamRules {
+            forward_lists: vec![vec!["db:5432".into()]],
+            ..Default::default()
+        };
+        let forward = |mode, host: &str, port| ForwardDefinition {
+            id: "f".into(),
+            host_id: "h".into(),
+            mode,
+            name: "f".into(),
+            local_port: Some(1),
+            remote_bind_address: None,
+            remote_port: None,
+            destination_host: Some(host.into()),
+            destination_port: Some(port),
+            auto_start: Default::default(),
+        };
+        assert_eq!(team_block(&rules, &forward(ForwardMode::Local, "db", 5432)), None);
+        assert_eq!(
+            team_block(&rules, &forward(ForwardMode::Local, "web", 80)).as_deref(),
+            Some("Team policy: forwarding to web:80 isn't allowed.")
+        );
+        assert!(team_block(&rules, &forward(ForwardMode::Remote, "web", 80)).is_some());
+        // Dynamic destinations are checked per SOCKS request.
+        assert_eq!(team_block(&rules, &forward(ForwardMode::Dynamic, "web", 80)), None);
+        assert_eq!(team_block(&Default::default(), &forward(ForwardMode::Local, "web", 80)), None);
+        assert!(is_permanent_failure("Team policy: forwarding to web:80 isn't allowed."));
+        // Errors from a jump host or after a key problem carry a prefix.
+        assert!(is_permanent_failure("Jump 1 of 1 (j): Team policy: connect to this host through a jump host."));
+        assert_eq!(socks::SocksError::NotAllowed.reply_code(), 0x02);
     }
 
     #[test]

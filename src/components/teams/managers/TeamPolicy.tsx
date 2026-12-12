@@ -3,6 +3,7 @@ import Switch from "@/components/ui/Switch";
 import { TeamApiError } from "@/lib/api/teams";
 import { type Team, useTeamStore } from "@/stores/teams/teamStore";
 import TeamAllowedIps from "./TeamAllowedIps";
+import TeamGuardRails from "./TeamGuardRails";
 
 /** The team's sign-in rule: a switch for owners and admins, a note for members. */
 export default function TeamPolicy({
@@ -98,6 +99,7 @@ export default function TeamPolicy({
           </p>
         )
       )}
+      <TeamGuardRails team={team} canManage={canManage} />
     </>
   );
 }

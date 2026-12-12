@@ -96,6 +96,16 @@ pub(crate) struct TeamWire {
     pub(crate) blocked: String,
     #[serde(default)]
     pub(crate) allowed_ips: Vec<String>,
+    #[serde(default)]
+    pub(crate) keys_only: bool,
+    #[serde(default)]
+    pub(crate) require_jump_host: bool,
+    #[serde(default)]
+    pub(crate) block_export: bool,
+    #[serde(default)]
+    pub(crate) restrict_forwards: bool,
+    #[serde(default)]
+    pub(crate) forward_allow_list: Vec<String>,
 }
 #[derive(Deserialize)]
 pub(crate) struct MemberWire {

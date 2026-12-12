@@ -39,6 +39,17 @@ export interface Team {
   blocked?: string;
   /** Addresses and ranges allowed to see the team's vault data; owners and admins only. */
   allowedIps?: string[];
+  /** Rules this app enforces on the team's hosts. */
+  guardRails?: GuardRails;
+}
+
+export interface GuardRails {
+  keysOnly: boolean;
+  requireJumpHost: boolean;
+  blockExport: boolean;
+  restrictForwards: boolean;
+  /** host:port destinations allowed while restrictForwards is on; empty allows none. */
+  forwardAllowList: string[];
 }
 
 interface RecipientKey {
@@ -79,6 +90,14 @@ const errorText = (error: unknown) =>
   error instanceof Error ? error.message : String(error);
 
 // Bumped by every team read and rule save; a read finishing after a newer one is dropped.
+const NO_GUARD_RAILS: GuardRails = {
+  keysOnly: false,
+  requireJumpHost: false,
+  blockExport: false,
+  restrictForwards: false,
+  forwardAllowList: [],
+};
+
 let teamsGeneration = 0;
 // A created team for the next applied read to select; that read started after the create was queued.
 let createdTeamToSelect: string | null = null;
@@ -145,6 +164,7 @@ interface TeamState {
   updateTeam: (id: string, team: Partial<Team>) => Promise<void>;
   setRequireTwoFactor: (id: string, on: boolean) => Promise<void>;
   setAllowedIps: (id: string, list: string[]) => Promise<void>;
+  setGuardRails: (id: string, patch: Partial<GuardRails>) => Promise<void>;
   deleteTeam: (id: string) => Promise<void>;
   selectTeam: (team: Team | null) => void;
   fetchTeamDetails: (teamId: string) => Promise<void>;
@@ -200,6 +220,11 @@ export const useTeamStore = create<TeamState>((set, get) => ({
           requireTwoFactor?: boolean;
           blocked?: string;
           allowedIps?: string;
+          keysOnly?: boolean;
+          requireJumpHost?: boolean;
+          blockExport?: boolean;
+          restrictForwards?: boolean;
+          forwardAllowList?: string;
         }>
       >("local_teams", { accountId: userId });
       // A newer read or a rule saved meanwhile is fresher than these rows.
@@ -222,6 +247,15 @@ export const useTeamStore = create<TeamState>((set, get) => ({
         requireTwoFactor: row.requireTwoFactor ?? false,
         blocked: row.blocked || undefined,
         allowedIps: (row.allowedIps ?? "").split("\n").filter(Boolean),
+        guardRails: {
+          keysOnly: row.keysOnly ?? false,
+          requireJumpHost: row.requireJumpHost ?? false,
+          blockExport: row.blockExport ?? false,
+          restrictForwards: row.restrictForwards ?? false,
+          forwardAllowList: (row.forwardAllowList ?? "")
+            .split("\n")
+            .filter(Boolean),
+        },
         members: membersByTeam.get(row.id),
       }));
       const selectedId = createdTeamToSelect ?? get().selectedTeam?.id;
@@ -270,6 +304,27 @@ export const useTeamStore = create<TeamState>((set, get) => ({
     await teamsApi.setAllowedIps(id, list);
     const apply = (team: Team) =>
       team.id === id ? { ...team, allowedIps: list } : team;
+    teamsGeneration++;
+    set((state) => ({
+      teams: state.teams.map(apply),
+      selectedTeam: state.selectedTeam && apply(state.selectedTeam),
+    }));
+    notifyTeamMutation();
+  },
+  setGuardRails: async (id, patch) => {
+    await teamsApi.setGuardRails(id, patch);
+    // A list sent alone turns the limit on, as the server does.
+    const change =
+      patch.forwardAllowList && patch.restrictForwards === undefined
+        ? { ...patch, restrictForwards: true }
+        : patch;
+    const apply = (team: Team) =>
+      team.id === id
+        ? {
+            ...team,
+            guardRails: { ...NO_GUARD_RAILS, ...team.guardRails, ...change },
+          }
+        : team;
     teamsGeneration++;
     set((state) => ({
       teams: state.teams.map(apply),

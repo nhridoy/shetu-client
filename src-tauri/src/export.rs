@@ -293,6 +293,9 @@ fn csv(hosts: &[(Exported, bool)]) -> Result<String, String> {
 }
 
 pub(crate) fn export(db: &LocalDb, crypto: &CryptoState, vault_id: &str, group_id: Option<&str>, format: &str) -> Result<String, String> {
+    if crate::team_rules::TeamRules::for_vault(db, vault_id)?.block_export {
+        return Err("Team policy: this team's hosts can't be exported.".into());
+    }
     let hosts = hosts(db, crypto, vault_id, group_id, format == "ssh_config")?;
     match format {
         "ssh_config" => ssh_config(&hosts),
@@ -329,6 +332,23 @@ mod tests {
         host_in(&db, &crypto, "lone", &vault, "password", None, Some("Other"), json!({"address": "l.example.com", "username": "me"}));
         db.conn.lock().unwrap().execute("UPDATE hosts SET tags = '[\"a\",\"b\"]' WHERE id = 'my web'", []).unwrap();
         (db, crypto, vault)
+    }
+
+    #[test]
+    fn team_blocking_export_refuses_both_formats() {
+        let (db, crypto, vault) = fixture();
+        crate::ssh_route::tests::team_rules(&db, &crypto, &vault, "block_export = 1");
+        host_in(&db, &crypto, "h", &vault, "none", None, None, json!({"address": "h.internal", "username": "u"}));
+        for format in ["ssh_config", "csv"] {
+            assert_eq!(
+                export(&db, &crypto, &vault, None, format).err().as_deref(),
+                Some("Team policy: this team's hosts can't be exported.")
+            );
+        }
+        let (db, crypto, vault) = fixture();
+        crate::ssh_route::tests::team_rules(&db, &crypto, &vault, "keys_only = 1");
+        host_in(&db, &crypto, "h", &vault, "none", None, None, json!({"address": "h.internal", "username": "u"}));
+        assert!(export(&db, &crypto, &vault, None, "csv").unwrap().contains("h.internal"));
     }
 
     #[test]

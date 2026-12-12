@@ -647,6 +647,9 @@ pub struct SshConfig {
     /// The saved key's OpenSSH user certificate. Never deserialized from the frontend.
     #[serde(skip)]
     pub certificate: Option<String>,
+    /// A team rule: no password or keyboard-interactive sign-in. Never deserialized from the frontend.
+    #[serde(skip)]
+    pub keys_only: bool,
 }
 
 #[derive(serde::Serialize)]
@@ -1797,6 +1800,8 @@ pub fn load_host_config_as(
         // Set by resolve_saved_route_as on the route's first hop only.
         proxy: None,
         certificate: None,
+        // Set by resolve_saved_route_as from the vault's team rules.
+        keys_only: false,
     };
     if let Some(key_id) = effective.key_id.as_deref() {
         let decrypt = |key_row: &crate::db::SyncRow| -> Result<serde_json::Value, String> {

@@ -111,6 +111,46 @@ describe("eventSentence", () => {
         "removed the IP address limit",
       ],
       [
+        { action: "policy_changed", detail: "keys_only=on" },
+        "required key sign-in on team hosts",
+      ],
+      [
+        { action: "policy_changed", detail: "keys_only=off" },
+        "allowed password sign-in on team hosts",
+      ],
+      [
+        { action: "policy_changed", detail: "require_jump_host=on" },
+        "required a jump host for team hosts",
+      ],
+      [
+        { action: "policy_changed", detail: "require_jump_host=off" },
+        "stopped requiring a jump host for team hosts",
+      ],
+      [
+        { action: "policy_changed", detail: "block_export=on" },
+        "blocked exporting team hosts",
+      ],
+      [
+        { action: "policy_changed", detail: "block_export=off" },
+        "allowed exporting team hosts",
+      ],
+      [
+        { action: "policy_changed", detail: "forwards=0" },
+        "turned off port forwards over team hosts",
+      ],
+      [
+        { action: "policy_changed", detail: "forwards=1" },
+        "limited port forwards to 1 destination",
+      ],
+      [
+        { action: "policy_changed", detail: "forwards=3" },
+        "limited port forwards to 3 destinations",
+      ],
+      [
+        { action: "policy_changed", detail: "forwards=off" },
+        "removed the port forward limit",
+      ],
+      [
         { action: "item_created", item_table: "port_forwards" },
         "created a port forward in Ops",
       ],
