@@ -110,7 +110,7 @@ export function parseITermColors(text: string, name: string): SchemeColors {
   const entries = dictEntries(top);
   const color = (key: string) => {
     const dict = entries.get(key);
-    if (!dict) throw new Error(`${key} is missing`);
+    if (!dict) throw new Error(`has no ${key}`);
     const parts = dictEntries(dict);
     const unit = (component: string) =>
       Number(parts.get(`${component} Component`)?.textContent ?? 0);
@@ -171,7 +171,7 @@ export function parseWindowsTerminal(text: string): SchemeColors[] {
     const s = (raw ?? {}) as Record<string, unknown>;
     const name =
       typeof s.name === "string" && s.name.trim() ? s.name.trim() : "";
-    if (!name) throw new Error("a scheme has no name");
+    if (!name) throw new Error("has a scheme with no name");
     const hex = (key: string, fallback?: string) => {
       const value = s[key];
       if (value === undefined && fallback) return fallback;
@@ -180,7 +180,7 @@ export function parseWindowsTerminal(text: string): SchemeColors[] {
         !/^#[0-9a-f]{6}([0-9a-f]{2})?$/i.test(value)
       )
         throw new Error(
-          `${name}: "${String(value ?? key)}" isn't a #rrggbb color`,
+          `has a bad color in ${name}: "${String(value ?? key)}"`,
         );
       return value.slice(0, 7).toLowerCase();
     };

@@ -60,12 +60,12 @@ Termius-style client notice it.
 ### B. Terminal (client)
 | Feature | Size | Value |
 |---|---|---|
-| In-terminal search (xterm search addon) | S | high |
-| Broadcast input to several panes | S–M | high |
-| Session restore on relaunch (tabs/panes reopen) | M | high |
+| In-terminal search (xterm search addon) — **done** | S | high |
+| Broadcast input to several panes — **done** | S–M | high |
+| Session restore on relaunch (tabs/panes reopen) — **done** | M | high |
 | Shell integration (OSC 133) + history-based autocomplete | L | med |
 | Keyword highlighting / triggers | M | low–med |
-| Theme editor + importers, more themes, Nerd-font symbol fallback | M | med |
+| Theme editor + importers, more themes, Nerd-font symbol fallback — **done** (2026-12-12, `feat/terminal-themes`: terminal color schemes, iTerm2/Windows Terminal import, bundled fonts + Nerd symbols) | M | med |
 | ZMODEM, sixel images | M each | low |
 
 ### C. Connections (client)

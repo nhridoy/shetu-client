@@ -90,7 +90,7 @@ describe("parseITermColors", () => {
 
   it("names the missing color", () => {
     expect(() => parseITermColors(itermFile("Ansi 3 Color"), "x")).toThrow(
-      "Ansi 3 Color is missing",
+      "has no Ansi 3 Color",
     );
   });
 
@@ -141,7 +141,7 @@ describe("parseWindowsTerminal", () => {
     ).toThrow("has no color schemes");
     expect(() =>
       parseWindowsTerminal(JSON.stringify({ ...wtScheme, red: "red" })),
-    ).toThrow('Campbell: "red" isn\'t a #rrggbb color');
+    ).toThrow('has a bad color in Campbell: "red"');
   });
 });
 

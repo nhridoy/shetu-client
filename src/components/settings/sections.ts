@@ -84,6 +84,18 @@ export const SETTINGS_INDEX: IndexEntry[] = [
   ),
   e("security", "close-sessions", "Close all sessions", "disconnect tabs"),
   e("appearance", "theme", "Theme", "colour color dark light"),
+  e(
+    "appearance",
+    "terminalScheme",
+    "Terminal color scheme",
+    "colour palette ansi",
+  ),
+  e(
+    "appearance",
+    "customSchemes",
+    "Custom color schemes",
+    "import iterm2 itermcolors windows terminal",
+  ),
   e("appearance", "fontFamily", "Font family", "typeface"),
   e("appearance", "fontSize", "Font size", "text zoom"),
   e("terminal", "cursorStyle", "Cursor style", "block underline bar"),
