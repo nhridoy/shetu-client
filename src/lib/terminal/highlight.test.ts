@@ -1,0 +1,224 @@
+// @vitest-environment happy-dom
+import { Terminal } from "@xterm/xterm";
+import { describe, expect, it, vi } from "vitest";
+import {
+  attachHighlighter,
+  compileRules,
+  DEFAULT_HIGHLIGHT_RULES,
+  findMatches,
+  type HighlightRule,
+  isHighlightRule,
+  lineText,
+  ruleError,
+} from "./highlight";
+
+const rule = (over: Partial<HighlightRule> = {}): HighlightRule => ({
+  id: "r1",
+  pattern: "error",
+  regex: false,
+  caseSensitive: false,
+  color: "#ff0000",
+  notify: false,
+  ...over,
+});
+
+const words = (text: string, rules: HighlightRule[]) =>
+  findMatches(text, compileRules(rules)).map((m) => text.slice(m.start, m.end));
+
+describe("matching", () => {
+  it("finds a plain word anywhere, ignoring case, with regex characters taken literally", () => {
+    expect(words("Error: errors.", [rule()])).toEqual(["Error", "error"]);
+    expect(words("a.b axb", [rule({ pattern: "a.b" })])).toEqual(["a.b"]);
+  });
+
+  it("matches case when asked", () => {
+    expect(words("Error error", [rule({ caseSensitive: true })])).toEqual([
+      "error",
+    ]);
+  });
+
+  it("uses a regular expression when asked", () => {
+    expect(
+      words("code 404 and 500", [rule({ pattern: "\\d{3}", regex: true })]),
+    ).toEqual(["404", "500"]);
+  });
+
+  it("skips an invalid expression and names its problem", () => {
+    const bad = rule({ pattern: "(unclosed", regex: true });
+    expect(compileRules([bad])).toEqual([]);
+    expect(ruleError(bad)).toBeTruthy();
+    expect(ruleError(rule())).toBeNull();
+  });
+
+  it("skips empty patterns and matches that are empty", () => {
+    expect(compileRules([rule({ pattern: "" })])).toEqual([]);
+    expect(words("abc", [rule({ pattern: "x*", regex: true })])).toEqual([]);
+  });
+
+  it("caps matches on one line at 50", () => {
+    expect(words("a ".repeat(80), [rule({ pattern: "a" })])).toHaveLength(50);
+  });
+
+  it("default rules color whole words only", () => {
+    expect(
+      words(
+        "ERROR failed failure fatal denied terrorism Warning warn",
+        DEFAULT_HIGHLIGHT_RULES,
+      ),
+    ).toEqual([
+      "ERROR",
+      "failed",
+      "failure",
+      "fatal",
+      "denied",
+      "Warning",
+      "warn",
+    ]);
+    expect(DEFAULT_HIGHLIGHT_RULES.every(isHighlightRule)).toBe(true);
+  });
+});
+
+describe("isHighlightRule", () => {
+  it("rejects bad colors, long patterns and wrong types", () => {
+    expect(isHighlightRule(rule())).toBe(true);
+    expect(isHighlightRule(rule({ color: "red" }))).toBe(false);
+    expect(isHighlightRule(rule({ pattern: "x".repeat(201) }))).toBe(false);
+    expect(isHighlightRule({ ...rule(), notify: "yes" })).toBe(false);
+    expect(isHighlightRule(rule({ id: "bad id!" }))).toBe(false);
+    expect(isHighlightRule(null)).toBe(false);
+  });
+});
+
+function term(cols = 40, rows = 5) {
+  return new Terminal({ cols, rows, allowProposedApi: true, scrollback: 100 });
+}
+
+const write = (t: Terminal, data: string) =>
+  new Promise<void>((r) => t.write(data, r));
+
+describe("lineText", () => {
+  it("maps characters to cell columns across wide characters", async () => {
+    const t = term();
+    await write(t, "世界 error");
+    const line = t.buffer.active.getLine(0);
+    if (!line) throw new Error("no line");
+    const { text, cells } = lineText(line, t.cols);
+    expect(text.trimEnd()).toBe("世界 error");
+    const at = text.indexOf("error");
+    expect(cells[at]).toBe(5);
+    expect(cells[at + 5]).toBe(10);
+  });
+});
+
+function spyDecorations(t: Terminal) {
+  const made: {
+    line: number;
+    x: number;
+    width?: number;
+    color?: string;
+    deco: { isDisposed: boolean };
+  }[] = [];
+  const real = t.registerDecoration.bind(t);
+  vi.spyOn(t, "registerDecoration").mockImplementation((opts) => {
+    const deco = real(opts);
+    if (deco)
+      made.push({
+        line: opts.marker.line,
+        x: opts.x ?? 0,
+        width: opts.width,
+        color: opts.foregroundColor,
+        deco,
+      });
+    return deco;
+  });
+  const live = () =>
+    made
+      .filter((d) => !d.deco.isDisposed)
+      .map(({ line, x, width, color }) => ({ line, x, width, color }));
+  return live;
+}
+
+describe("attachHighlighter", () => {
+  it("colors matches at their cells as output arrives", async () => {
+    const t = term();
+    const live = spyDecorations(t);
+    attachHighlighter(t, { rules: [rule()], onNotify: () => {} });
+    await write(t, "ok\r\n世界 error here\r\n");
+    expect(live()).toEqual([{ line: 1, x: 5, width: 5, color: "#ff0000" }]);
+  });
+
+  it("rescans the line being written so a word split across writes is found once", async () => {
+    const t = term();
+    const live = spyDecorations(t);
+    attachHighlighter(t, { rules: [rule()], onNotify: () => {} });
+    await write(t, "an err");
+    await write(t, "or");
+    await write(t, " and more");
+    expect(live()).toEqual([{ line: 0, x: 3, width: 5, color: "#ff0000" }]);
+  });
+
+  it("drops a line's colors when it is rewritten without the word", async () => {
+    const t = term();
+    const live = spyDecorations(t);
+    attachHighlighter(t, { rules: [rule()], onNotify: () => {} });
+    await write(t, "error");
+    await write(t, "\r\x1b[2Kfine");
+    expect(live()).toEqual([]);
+  });
+
+  it("colors lines that scrolled past in one burst", async () => {
+    const t = term(40, 3);
+    const live = spyDecorations(t);
+    attachHighlighter(t, { rules: [rule()], onNotify: () => {} });
+    await write(t, "error 0\r\n1\r\n2\r\n3\r\n4\r\n5\r\n");
+    expect(live().map((d) => d.line)).toEqual([0]);
+  });
+
+  it("notifies once per completed line with a notify rule", async () => {
+    const t = term();
+    const onNotify = vi.fn();
+    attachHighlighter(t, { rules: [rule({ notify: true })], onNotify });
+    await write(t, "build error");
+    expect(onNotify).not.toHaveBeenCalled();
+    await write(t, " here\r\n");
+    await write(t, "next\r\n");
+    expect(onNotify).toHaveBeenCalledTimes(1);
+    expect(onNotify).toHaveBeenCalledWith("build error here");
+  });
+
+  it("refresh recolors all output with new rules without notifying", async () => {
+    const t = term();
+    const live = spyDecorations(t);
+    const onNotify = vi.fn();
+    const h = attachHighlighter(t, { rules: [rule()], onNotify });
+    await write(t, "error\r\nwarn\r\n");
+    h.refresh([
+      rule({ id: "w", pattern: "warn", color: "#00ff00", notify: true }),
+    ]);
+    expect(live()).toEqual([{ line: 1, x: 0, width: 4, color: "#00ff00" }]);
+    await write(t, "more\r\n");
+    expect(onNotify).not.toHaveBeenCalled();
+  });
+
+  it("draws nothing without rules and stops on dispose", async () => {
+    const t = term();
+    const live = spyDecorations(t);
+    const h = attachHighlighter(t, { rules: [], onNotify: () => {} });
+    await write(t, "error\r\n");
+    expect(live()).toEqual([]);
+    h.refresh([rule()]);
+    expect(live()).toHaveLength(1);
+    h.dispose();
+    expect(live()).toEqual([]);
+    await write(t, "error\r\n");
+    expect(live()).toEqual([]);
+  });
+
+  it("leaves the alternate screen alone", async () => {
+    const t = term();
+    const live = spyDecorations(t);
+    attachHighlighter(t, { rules: [rule()], onNotify: () => {} });
+    await write(t, "\x1b[?1049herror in vim");
+    expect(live()).toEqual([]);
+  });
+});
