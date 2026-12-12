@@ -14,6 +14,7 @@ import {
   type CursorStyle,
   useSettingsStore,
 } from "@/stores/settings/settingsStore";
+import KeywordHighlighting from "./KeywordHighlighting";
 
 const CURSORS: { value: CursorStyle; label: string; glyph: string }[] = [
   { value: "block", label: "Block", glyph: "█" },
@@ -115,6 +116,8 @@ export default function TerminalPage() {
           />
         </SettingsRow>
       </SettingsGroup>
+
+      <KeywordHighlighting />
 
       <SettingsGroup title="Session recording">
         <SettingsRow
