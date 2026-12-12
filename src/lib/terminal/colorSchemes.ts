@@ -110,7 +110,7 @@ export function parseITermColors(text: string, name: string): SchemeColors {
   const entries = dictEntries(top);
   const color = (key: string) => {
     const dict = entries.get(key);
-    if (!dict) throw new Error(`has no ${key}`);
+    if (dict?.tagName !== "dict") throw new Error(`has no ${key}`);
     const parts = dictEntries(dict);
     const unit = (component: string) =>
       Number(parts.get(`${component} Component`)?.textContent ?? 0);

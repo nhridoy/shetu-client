@@ -32,7 +32,14 @@ export function xtermOptions(
 // One context for every bell: browsers cap how many can be open.
 let audio: AudioContext | undefined;
 
+// Last bell per pane: a burst (cat of a binary file) rings once, not thousands of times.
+const lastBell = new WeakMap<HTMLElement, number>();
+
 export function ringBell(style: BellStyle, pane: HTMLElement): void {
+  if (style === "none") return;
+  const now = Date.now();
+  if (now - (lastBell.get(pane) ?? -Infinity) < 100) return;
+  lastBell.set(pane, now);
   if (style === "visual") {
     pane.classList.add(BELL_FLASH_CLASS);
     setTimeout(() => pane.classList.remove(BELL_FLASH_CLASS), 150);

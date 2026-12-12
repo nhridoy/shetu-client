@@ -148,6 +148,25 @@ it("says what is wrong with a file and saves nothing", async () => {
   expect(settings().customSchemes).toEqual([]);
 });
 
+it("refuses an import whose colors can't be read", async () => {
+  await render();
+  const keys = [
+    ...Array.from({ length: 16 }, (_, i) => `Ansi ${i} Color`),
+    "Background Color",
+    "Foreground Color",
+  ];
+  const color = (key: string) =>
+    `<key>${key}</key><dict><key>Red Component</key><real>abc</real><key>Green Component</key><real>0</real><key>Blue Component</key><real>0</real></dict>`;
+  await chooseFile(
+    "Odd.itermcolors",
+    `<?xml version="1.0"?><plist version="1.0"><dict>${keys.map(color).join("")}</dict></plist>`,
+  );
+  expect(document.body.textContent).toContain(
+    "Odd.itermcolors has a color or name that can't be used.",
+  );
+  expect(settings().customSchemes).toEqual([]);
+});
+
 it("edits and deletes the chosen custom scheme", async () => {
   useSettingsStore.setState({
     settings: {

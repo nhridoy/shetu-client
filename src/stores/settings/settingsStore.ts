@@ -2,6 +2,13 @@ import { invoke } from "@tauri-apps/api/core";
 import { load } from "@tauri-apps/plugin-store";
 import { create } from "zustand";
 import {
+  BELL_STYLES,
+  CURSOR_STYLES,
+  FONT_FAMILIES,
+  FONT_SIZE,
+  SCROLLBACK,
+} from "@/lib/settings/options";
+import {
   type ColorScheme,
   isColorScheme,
   MAX_SCHEMES,
@@ -105,6 +112,21 @@ function mergeSettings(saved: Partial<AppSettings> | null): AppSettings {
       }
     }
   }
+  // These reach xterm, whose option setters throw on values it doesn't know.
+  const within = (n: number, range: { min: number; max: number }) =>
+    Number.isInteger(n) && n >= range.min && n <= range.max;
+  if (!(FONT_FAMILIES as readonly string[]).includes(merged.fontFamily))
+    merged.fontFamily = DEFAULT_SETTINGS.fontFamily;
+  if (!within(merged.fontSize, FONT_SIZE))
+    merged.fontSize = DEFAULT_SETTINGS.fontSize;
+  if (!within(merged.scrollback, SCROLLBACK))
+    merged.scrollback = DEFAULT_SETTINGS.scrollback;
+  if (!(CURSOR_STYLES as readonly string[]).includes(merged.cursorStyle))
+    merged.cursorStyle = DEFAULT_SETTINGS.cursorStyle;
+  if (!(BELL_STYLES as readonly string[]).includes(merged.bellStyle))
+    merged.bellStyle = DEFAULT_SETTINGS.bellStyle;
+  if (typeof merged.cursorBlink !== "boolean")
+    merged.cursorBlink = DEFAULT_SETTINGS.cursorBlink;
   // Junk in settings.json must not reach Rust (NaN → null fails its i64 args).
   const ka = merged.sshKeepaliveSecs;
   if (!Number.isInteger(ka) || !(ka === 0 || (ka >= 5 && ka <= 600)))

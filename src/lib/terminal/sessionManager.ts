@@ -85,8 +85,11 @@ function createSession(params: SessionParams): Session {
   container.style.height = "100%";
   container.style.display = "block";
 
+  const appearance = currentAppearance();
+  // xterm paints only the cell grid; the strip left over around it shows the container.
+  container.style.background = appearance.theme.background;
   const xterm = new XTerminal({
-    ...currentAppearance(),
+    ...appearance,
     allowTransparency: true,
     convertEol: true,
     // The search add-on highlights matches with decorations, a proposed API.
@@ -752,6 +755,7 @@ function applyAppearance() {
   for (const session of sessions.values()) {
     const { fontFamily, fontSize } = session.xterm.options;
     Object.assign(session.xterm.options, options);
+    session.container.style.background = options.theme.background;
     // A new font changes the cell size, so the grid must be refitted.
     if (fontFamily !== options.fontFamily || fontSize !== options.fontSize)
       fitSessionSafe(session);

@@ -7,6 +7,7 @@ import Select from "@/components/ui/Select";
 import {
   COLOR_KEYS,
   type ColorScheme,
+  isColorScheme,
   MAX_SCHEME_NAME,
   MAX_SCHEMES,
   parseITermColors,
@@ -124,6 +125,9 @@ export default function TerminalColors() {
       if (customs.length + parsed.length > MAX_SCHEMES)
         throw new Error(`would go over the ${MAX_SCHEMES}-scheme limit`);
       const added = parsed.map((s) => ({ ...s, id: crypto.randomUUID() }));
+      // The same check settings.json and backups get, so nothing saved vanishes on restart.
+      if (!added.every(isColorScheme))
+        throw new Error("has a color or name that can't be used");
       await save([...customs, ...added], `custom:${added[0].id}`);
       setStatus({
         ok: true,

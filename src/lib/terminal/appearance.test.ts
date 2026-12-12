@@ -1,5 +1,13 @@
 // @vitest-environment happy-dom
-import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
 import { terminalThemeFor } from "@/stores/themeStore";
 import {
   BELL_FLASH_CLASS,
@@ -44,9 +52,28 @@ describe("xtermOptions", () => {
 });
 
 describe("ringBell", () => {
+  // The bell keeps one AudioContext for the whole run, so stub it once.
+  const tone = { start: vi.fn(), stop: vi.fn() };
+  beforeAll(() => {
+    vi.stubGlobal(
+      "AudioContext",
+      vi.fn(function (this: Record<string, unknown>) {
+        this.currentTime = 0;
+        this.destination = {};
+        this.createOscillator = () => ({
+          connect: () => ({ connect: vi.fn() }),
+          frequency: { value: 0 },
+          ...tone,
+        });
+        this.createGain = () => ({ gain: { value: 1 } });
+      }),
+    );
+  });
+  afterAll(() => vi.unstubAllGlobals());
   afterEach(() => {
     vi.useRealTimers();
-    vi.unstubAllGlobals();
+    tone.start.mockClear();
+    tone.stop.mockClear();
   });
 
   it("flashes the pane briefly for a visual bell", () => {
@@ -59,29 +86,21 @@ describe("ringBell", () => {
   });
 
   it("plays a short tone for a sound bell", () => {
-    const start = vi.fn();
-    const stop = vi.fn();
-    const oscillator = {
-      connect: vi.fn(() => ({ connect: vi.fn() })),
-      frequency: { value: 0 },
-      start,
-      stop,
-    };
-    const gain = { connect: vi.fn(), gain: { value: 1 } };
-    vi.stubGlobal(
-      "AudioContext",
-      vi.fn(function (this: Record<string, unknown>) {
-        this.currentTime = 0;
-        this.destination = {};
-        this.createOscillator = () => oscillator;
-        this.createGain = () => gain;
-      }),
-    );
     const pane = document.createElement("div");
     ringBell("sound", pane);
-    expect(start).toHaveBeenCalled();
-    expect(stop).toHaveBeenCalled();
+    expect(tone.start).toHaveBeenCalled();
+    expect(tone.stop).toHaveBeenCalled();
     expect(pane.classList.contains(BELL_FLASH_CLASS)).toBe(false);
+  });
+
+  it("rings once for a burst of bells, like cat of a binary file", () => {
+    vi.useFakeTimers();
+    const pane = document.createElement("div");
+    for (let i = 0; i < 1000; i++) ringBell("sound", pane);
+    expect(tone.start).toHaveBeenCalledTimes(1);
+    vi.advanceTimersByTime(200);
+    ringBell("sound", pane);
+    expect(tone.start).toHaveBeenCalledTimes(2);
   });
 
   it("does nothing when the bell is off", () => {

@@ -288,3 +288,22 @@ describe("terminal color schemes", () => {
     },
   );
 });
+
+describe("terminal appearance values", () => {
+  it("falls back to defaults for values xterm would refuse", async () => {
+    mocks.entries = [
+      ["cursorStyle", "beam"],
+      ["scrollback", -1],
+      ["fontSize", "abc"],
+      ["fontFamily", "Comic Sans"],
+      ["bellStyle", "loud"],
+    ];
+    await useSettingsStore.getState().initSettings();
+    const s = useSettingsStore.getState().settings;
+    expect(s.cursorStyle).toBe("block");
+    expect(s.scrollback).toBe(10000);
+    expect(s.fontSize).toBe(14);
+    expect(s.fontFamily).toBe("JetBrains Mono");
+    expect(s.bellStyle).toBe("none");
+  });
+});

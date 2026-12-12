@@ -94,6 +94,14 @@ describe("parseITermColors", () => {
     );
   });
 
+  it("treats a color that isn't a dict as missing", () => {
+    const text = itermFile().replace(
+      /<key>Ansi 5 Color<\/key><dict>[\s\S]*?<\/dict>/,
+      "<key>Ansi 5 Color</key><string>red</string>",
+    );
+    expect(() => parseITermColors(text, "x")).toThrow("has no Ansi 5 Color");
+  });
+
   it("refuses text that isn't a plist", () => {
     expect(() => parseITermColors("{}", "x")).toThrow(
       "isn't an iTerm2 color file",

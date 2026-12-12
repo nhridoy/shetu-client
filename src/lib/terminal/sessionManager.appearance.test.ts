@@ -62,6 +62,11 @@ function setSettings(
   useSettingsStore.setState({ settings: { ...settings, ...patch } });
 }
 
+async function fontsLoaded() {
+  m.releaseFonts();
+  await terminalFontsReady;
+}
+
 describe("terminal appearance", () => {
   it("starts on the system font until the bundled fonts load, then switches", async () => {
     setSettings({ fontFamily: "Fira Code" });
@@ -79,7 +84,8 @@ describe("terminal appearance", () => {
     );
   });
 
-  it("creates terminals from the settings and keeps open ones in step", () => {
+  it("creates terminals from the settings and keeps open ones in step", async () => {
+    await fontsLoaded();
     setSettings({
       fontFamily: "Iosevka",
       fontSize: 18,
@@ -115,7 +121,8 @@ describe("terminal appearance", () => {
     expect(session.xterm.options.theme).toEqual(terminalThemeFor("nord"));
   });
 
-  it("uses the chosen terminal color scheme over the app theme", () => {
+  it("uses the chosen terminal color scheme over the app theme", async () => {
+    await fontsLoaded();
     useThemeStore.setState({ currentTheme: "nord" });
     const session = getOrCreateSession({
       paneId: "p3",
@@ -125,6 +132,10 @@ describe("terminal appearance", () => {
     });
     setSettings({ terminalScheme: "theme:dracula" });
     expect(session.xterm.options.theme).toEqual(terminalThemeFor("dracula"));
+    // The pane around the cell grid takes the scheme's background, not the app theme's.
+    expect(session.container.style.background).toBe(
+      terminalThemeFor("dracula").background,
+    );
     setSettings({ terminalScheme: "" });
     expect(session.xterm.options.theme).toEqual(terminalThemeFor("nord"));
   });
