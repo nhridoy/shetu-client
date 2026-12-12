@@ -6,6 +6,7 @@ vi.mock("@/lib/api/teams", () => ({
     createTeam: vi.fn(),
     listMembers: vi.fn(),
     setRequireTwoFactor: vi.fn(),
+    setAllowedIps: vi.fn(),
   },
 }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
@@ -79,6 +80,44 @@ describe("team store", () => {
       "two_factor_required",
     ]);
     expect([b.requireTwoFactor, b.blocked]).toEqual([false, undefined]);
+  });
+
+  it("maps the allowed address list, dropping blanks", async () => {
+    const row = {
+      name: "Ops",
+      ownerId: "o",
+      createdAt: "c",
+      updatedAt: "u",
+      syncStatus: "synced",
+      syncError: null,
+    };
+    vi.mocked(invoke).mockResolvedValue([
+      { ...row, id: "a", allowedIps: "10.0.0.0/8\n203.0.113.5/32" },
+      { ...row, id: "b", allowedIps: "" },
+    ]);
+    await useTeamStore.getState().fetchTeams();
+    const [a, b] = useTeamStore.getState().teams;
+    expect(a.allowedIps).toEqual(["10.0.0.0/8", "203.0.113.5/32"]);
+    expect(b.allowedIps).toEqual([]);
+  });
+
+  it("saves the address list through the server and shows it at once", async () => {
+    vi.mocked(teamsApi.setAllowedIps).mockResolvedValue({} as never);
+    const team = {
+      id: "t1",
+      name: "Ops",
+      ownerId: "o",
+      createdAt: "c",
+      updatedAt: "u",
+      syncStatus: "synced" as const,
+    };
+    useTeamStore.setState({ teams: [team], selectedTeam: team });
+    await useTeamStore.getState().setAllowedIps("t1", ["10.0.0.0/8"]);
+    expect(teamsApi.setAllowedIps).toHaveBeenCalledWith("t1", ["10.0.0.0/8"]);
+    expect(useTeamStore.getState().teams[0].allowedIps).toEqual(["10.0.0.0/8"]);
+    expect(useTeamStore.getState().selectedTeam?.allowedIps).toEqual([
+      "10.0.0.0/8",
+    ]);
   });
 
   it("turns the two-factor rule on through the server and shows it at once", async () => {

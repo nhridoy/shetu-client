@@ -37,6 +37,8 @@ export interface Team {
   requireTwoFactor?: boolean;
   /** Why the server holds back this team's vault data from you, e.g. "two_factor_required". */
   blocked?: string;
+  /** Addresses and ranges allowed to see the team's vault data; owners and admins only. */
+  allowedIps?: string[];
 }
 
 interface RecipientKey {
@@ -137,6 +139,7 @@ interface TeamState {
   createTeam: (team: Partial<Team>) => Promise<void>;
   updateTeam: (id: string, team: Partial<Team>) => Promise<void>;
   setRequireTwoFactor: (id: string, on: boolean) => Promise<void>;
+  setAllowedIps: (id: string, list: string[]) => Promise<void>;
   deleteTeam: (id: string) => Promise<void>;
   selectTeam: (team: Team | null) => void;
   fetchTeamDetails: (teamId: string) => Promise<void>;
@@ -190,6 +193,7 @@ export const useTeamStore = create<TeamState>((set, get) => ({
           ownerDeletionScheduledFor?: string;
           requireTwoFactor?: boolean;
           blocked?: string;
+          allowedIps?: string;
         }>
       >("local_teams", { accountId: userId });
       const membersByTeam = new Map(
@@ -206,6 +210,7 @@ export const useTeamStore = create<TeamState>((set, get) => ({
         ownerDeletionScheduledFor: row.ownerDeletionScheduledFor || undefined,
         requireTwoFactor: row.requireTwoFactor ?? false,
         blocked: row.blocked || undefined,
+        allowedIps: (row.allowedIps ?? "").split("\n").filter(Boolean),
         members: membersByTeam.get(row.id),
       }));
       const selectedId = get().selectedTeam?.id;
@@ -243,6 +248,16 @@ export const useTeamStore = create<TeamState>((set, get) => ({
     await teamsApi.setRequireTwoFactor(id, on);
     const apply = (team: Team) =>
       team.id === id ? { ...team, requireTwoFactor: on } : team;
+    set((state) => ({
+      teams: state.teams.map(apply),
+      selectedTeam: state.selectedTeam && apply(state.selectedTeam),
+    }));
+    notifyTeamMutation();
+  },
+  setAllowedIps: async (id, list) => {
+    await teamsApi.setAllowedIps(id, list);
+    const apply = (team: Team) =>
+      team.id === id ? { ...team, allowedIps: list } : team;
     set((state) => ({
       teams: state.teams.map(apply),
       selectedTeam: state.selectedTeam && apply(state.selectedTeam),

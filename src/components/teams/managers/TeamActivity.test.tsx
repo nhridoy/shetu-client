@@ -99,6 +99,18 @@ describe("eventSentence", () => {
         "turned off required two-factor sign-in",
       ],
       [
+        { action: "policy_changed", detail: "allowed_ips=2" },
+        "limited vault access to 2 IP addresses or ranges",
+      ],
+      [
+        { action: "policy_changed", detail: "allowed_ips=1" },
+        "limited vault access to 1 IP address or range",
+      ],
+      [
+        { action: "policy_changed", detail: "allowed_ips=off" },
+        "removed the IP address limit",
+      ],
+      [
         { action: "item_created", item_table: "port_forwards" },
         "created a port forward in Ops",
       ],
