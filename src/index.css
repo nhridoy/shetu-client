@@ -164,6 +164,11 @@ code {
   background-color: transparent;
 }
 
+/* Visual bell: a brief brightening of the pane. */
+.terminal-bell-flash {
+  filter: brightness(1.5);
+}
+
 /* Sonner toast: follow app theme */
 [data-sonner-toaster] [data-sonner-toast] {
   background: var(--color-dark-900);

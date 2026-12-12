@@ -33,6 +33,7 @@ vi.mock("@xterm/xterm", () => ({
       m.onData = cb;
     }
     onResize() {}
+    onBell() {}
     write(d: string) {
       m.written.push(d);
     }

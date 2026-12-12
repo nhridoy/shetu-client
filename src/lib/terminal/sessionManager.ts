@@ -10,16 +10,14 @@ import {
   hostProtocol,
   useHostStore,
 } from "@/stores/hosts/hostStore";
+import { useSettingsStore } from "@/stores/settings/settingsStore";
 import {
   broadcastTargets,
   useTerminalStore,
 } from "@/stores/terminal/terminalStore";
-import {
-  type TerminalTheme,
-  terminalThemeFor,
-  useThemeStore,
-} from "@/stores/themeStore";
+import { terminalThemeFor, useThemeStore } from "@/stores/themeStore";
 import { ConnectCancelled, connectSavedTerminal } from "./agentForwarding";
+import { ringBell, xtermOptions } from "./appearance";
 import {
   dropPendingCredentials,
   forgetSession,
@@ -86,11 +84,7 @@ function createSession(params: SessionParams): Session {
   container.style.display = "block";
 
   const xterm = new XTerminal({
-    theme: terminalThemeFor(useThemeStore.getState().currentTheme),
-    fontFamily: '"JetBrains Mono", "Fira Code", monospace',
-    fontSize: 14,
-    cursorBlink: true,
-    cursorStyle: "block",
+    ...currentAppearance(),
     allowTransparency: true,
     convertEol: true,
     // The search add-on highlights matches with decorations, a proposed API.
@@ -99,6 +93,9 @@ function createSession(params: SessionParams): Session {
 
   const fitAddon = new FitAddon();
   xterm.loadAddon(fitAddon);
+  xterm.onBell(() =>
+    ringBell(useSettingsStore.getState().settings.bellStyle, container),
+  );
   xterm.loadAddon(new WebLinksAddon());
   const searchAddon = new SearchAddon();
   xterm.loadAddon(searchAddon);
@@ -727,19 +724,38 @@ function fitSessionSafe(session: Session) {
   if (wasAtBottom) xterm.scrollToBottom();
 }
 
-export function applyTerminalTheme() {
-  const theme: TerminalTheme = terminalThemeFor(
-    useThemeStore.getState().currentTheme,
+function currentAppearance() {
+  return xtermOptions(
+    useSettingsStore.getState().settings,
+    terminalThemeFor(useThemeStore.getState().currentTheme),
   );
+}
+
+/** Applies the appearance settings and theme to every open terminal. */
+function applyAppearance() {
+  const options = currentAppearance();
   for (const session of sessions.values()) {
-    session.xterm.options.theme = theme;
+    const { fontFamily, fontSize } = session.xterm.options;
+    Object.assign(session.xterm.options, options);
+    // A new font changes the cell size, so the grid must be refitted.
+    if (fontFamily !== options.fontFamily || fontSize !== options.fontSize)
+      fitSessionSafe(session);
   }
 }
 
 useThemeStore.subscribe((state, prev) => {
-  if (state.currentTheme !== prev.currentTheme) {
-    applyTerminalTheme();
-  }
+  if (state.currentTheme !== prev.currentTheme) applyAppearance();
+});
+
+useSettingsStore.subscribe(({ settings: s }, { settings: p }) => {
+  if (
+    s.fontFamily !== p.fontFamily ||
+    s.fontSize !== p.fontSize ||
+    s.cursorStyle !== p.cursorStyle ||
+    s.cursorBlink !== p.cursorBlink ||
+    s.scrollback !== p.scrollback
+  )
+    applyAppearance();
 });
 
 export async function destroySession(paneId: string) {

@@ -1,0 +1,53 @@
+import type { AppSettings, BellStyle } from "@/stores/settings/settingsStore";
+import type { TerminalTheme } from "@/stores/themeStore";
+
+/** Bundled symbols-only font: Nerd Font icons render whatever family is chosen. */
+export const SYMBOLS_FONT = "Symbols Nerd Font Mono";
+export const BELL_FLASH_CLASS = "terminal-bell-flash";
+
+export function fontStack(family: string): string {
+  if (family === "Monospace") return `monospace, "${SYMBOLS_FONT}"`;
+  return `"${family}", "${SYMBOLS_FONT}", monospace`;
+}
+
+type AppearanceSettings = Pick<
+  AppSettings,
+  "fontFamily" | "fontSize" | "cursorStyle" | "cursorBlink" | "scrollback"
+>;
+
+export function xtermOptions(
+  settings: AppearanceSettings,
+  theme: TerminalTheme,
+) {
+  return {
+    fontFamily: fontStack(settings.fontFamily),
+    fontSize: settings.fontSize,
+    cursorStyle: settings.cursorStyle,
+    cursorBlink: settings.cursorBlink,
+    scrollback: settings.scrollback,
+    theme,
+  };
+}
+
+// One context for every bell: browsers cap how many can be open.
+let audio: AudioContext | undefined;
+
+export function ringBell(style: BellStyle, pane: HTMLElement): void {
+  if (style === "visual") {
+    pane.classList.add(BELL_FLASH_CLASS);
+    setTimeout(() => pane.classList.remove(BELL_FLASH_CLASS), 150);
+  } else if (style === "sound" && typeof AudioContext !== "undefined") {
+    try {
+      audio ??= new AudioContext();
+      const tone = audio.createOscillator();
+      const volume = audio.createGain();
+      tone.frequency.value = 880;
+      volume.gain.value = 0.05;
+      tone.connect(volume).connect(audio.destination);
+      tone.start();
+      tone.stop(audio.currentTime + 0.08);
+    } catch {
+      // No audio device: the bell stays silent.
+    }
+  }
+}
