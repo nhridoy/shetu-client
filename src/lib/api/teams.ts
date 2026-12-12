@@ -279,6 +279,24 @@ export const teamsApi = {
   /** Owner and admins. A non-empty list must include the caller's own address (409 IP_NOT_IN_LIST). */
   setAllowedIps: (teamId: string, list: string[]) =>
     request<TeamDto>("PATCH", teamPath(teamId), { allowed_ips: list }),
+  /** Owner and admins. A forward list sent alone turns the forward limit on. */
+  setGuardRails: (
+    teamId: string,
+    patch: Partial<{
+      keysOnly: boolean;
+      requireJumpHost: boolean;
+      blockExport: boolean;
+      restrictForwards: boolean;
+      forwardAllowList: string[];
+    }>,
+  ) =>
+    request<TeamDto>("PATCH", teamPath(teamId), {
+      keys_only: patch.keysOnly,
+      require_jump_host: patch.requireJumpHost,
+      block_export: patch.blockExport,
+      restrict_forwards: patch.restrictForwards,
+      forward_allow_list: patch.forwardAllowList,
+    }),
   /** Newest first; pass the previous page's `next` to continue. Owner and admins only. */
   audit: (teamId: string, before?: number) =>
     request<{ events: TeamAuditEvent[]; next: number | null }>(

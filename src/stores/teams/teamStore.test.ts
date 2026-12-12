@@ -7,6 +7,7 @@ vi.mock("@/lib/api/teams", () => ({
     listMembers: vi.fn(),
     setRequireTwoFactor: vi.fn(),
     setAllowedIps: vi.fn(),
+    setGuardRails: vi.fn(),
   },
 }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
@@ -99,6 +100,72 @@ describe("team store", () => {
     const [a, b] = useTeamStore.getState().teams;
     expect(a.allowedIps).toEqual(["10.0.0.0/8", "203.0.113.5/32"]);
     expect(b.allowedIps).toEqual([]);
+  });
+
+  it("maps the guard rails", async () => {
+    const row = {
+      name: "Ops",
+      ownerId: "o",
+      createdAt: "c",
+      updatedAt: "u",
+      syncStatus: "synced",
+      syncError: null,
+    };
+    vi.mocked(invoke).mockResolvedValue([
+      {
+        ...row,
+        id: "a",
+        keysOnly: true,
+        requireJumpHost: true,
+        blockExport: true,
+        restrictForwards: true,
+        forwardAllowList: "db:5432\n10.0.0.7:*",
+      },
+      { ...row, id: "b" },
+    ]);
+    await useTeamStore.getState().fetchTeams();
+    const [a, b] = useTeamStore.getState().teams;
+    expect(a.guardRails).toEqual({
+      keysOnly: true,
+      requireJumpHost: true,
+      blockExport: true,
+      restrictForwards: true,
+      forwardAllowList: ["db:5432", "10.0.0.7:*"],
+    });
+    expect(b.guardRails).toEqual({
+      keysOnly: false,
+      requireJumpHost: false,
+      blockExport: false,
+      restrictForwards: false,
+      forwardAllowList: [],
+    });
+  });
+
+  it("saves guard rails through the server and shows them at once", async () => {
+    vi.mocked(teamsApi.setGuardRails).mockResolvedValue({} as never);
+    const team = {
+      id: "t1",
+      name: "Ops",
+      ownerId: "o",
+      createdAt: "c",
+      updatedAt: "u",
+      syncStatus: "synced" as const,
+    };
+    useTeamStore.setState({ teams: [team], selectedTeam: team });
+    await useTeamStore.getState().setGuardRails("t1", { keysOnly: true });
+    expect(teamsApi.setGuardRails).toHaveBeenCalledWith("t1", {
+      keysOnly: true,
+    });
+    expect(useTeamStore.getState().teams[0].guardRails?.keysOnly).toBe(true);
+    // A list sent alone turns the limit on, as on the server.
+    await useTeamStore
+      .getState()
+      .setGuardRails("t1", { forwardAllowList: ["db:5432"] });
+    expect(useTeamStore.getState().selectedTeam?.guardRails).toMatchObject({
+      keysOnly: true,
+      restrictForwards: true,
+      forwardAllowList: ["db:5432"],
+    });
   });
 
   it("saves the address list through the server and shows it at once", async () => {
