@@ -35,6 +35,7 @@ mod stream_session;
 mod sync;
 mod system_lock;
 mod team_keys;
+mod team_rules;
 mod team_sync;
 mod totp;
 mod telnet;

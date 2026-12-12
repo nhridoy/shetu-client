@@ -76,6 +76,18 @@ pub struct TeamRecord {
     /// The team's allowed addresses, one per line; owners and admins only, "" otherwise.
     #[serde(default)]
     pub allowed_ips: String,
+    /// Guard rails this app enforces on the team's hosts (see team_rules.rs).
+    #[serde(default)]
+    pub keys_only: bool,
+    #[serde(default)]
+    pub require_jump_host: bool,
+    #[serde(default)]
+    pub block_export: bool,
+    #[serde(default)]
+    pub restrict_forwards: bool,
+    /// host:port destinations, one per line, while restrict_forwards is on.
+    #[serde(default)]
+    pub forward_allow_list: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -157,9 +169,9 @@ pub fn apply_team_sync_page(
             return Err("team name cannot be empty".into());
         }
         tx.execute(
-            "INSERT INTO team_records (account_id,id,owner_id,name,created_at,updated_at,sync_status,sync_error,owner_deletion_scheduled_for,require_two_factor,blocked,allowed_ips) VALUES (?1,?2,?3,?4,?5,?6,'synced',NULL,?7,?8,?9,?10)
-             ON CONFLICT(account_id,id) DO UPDATE SET owner_deletion_scheduled_for=excluded.owner_deletion_scheduled_for,owner_id=excluded.owner_id,name=excluded.name,updated_at=excluded.updated_at,sync_status='synced',sync_error=NULL,require_two_factor=excluded.require_two_factor,blocked=excluded.blocked,allowed_ips=excluded.allowed_ips",
-            rusqlite::params![account_id, team.id, team.owner_id, team.name.trim(), team.created_at, team.updated_at, team.owner_deletion_scheduled_for, team.require_two_factor, team.blocked, team.allowed_ips.join("\n")],
+            "INSERT INTO team_records (account_id,id,owner_id,name,created_at,updated_at,sync_status,sync_error,owner_deletion_scheduled_for,require_two_factor,blocked,allowed_ips,keys_only,require_jump_host,block_export,restrict_forwards,forward_allow_list) VALUES (?1,?2,?3,?4,?5,?6,'synced',NULL,?7,?8,?9,?10,?11,?12,?13,?14,?15)
+             ON CONFLICT(account_id,id) DO UPDATE SET owner_deletion_scheduled_for=excluded.owner_deletion_scheduled_for,owner_id=excluded.owner_id,name=excluded.name,updated_at=excluded.updated_at,sync_status='synced',sync_error=NULL,require_two_factor=excluded.require_two_factor,blocked=excluded.blocked,allowed_ips=excluded.allowed_ips,keys_only=excluded.keys_only,require_jump_host=excluded.require_jump_host,block_export=excluded.block_export,restrict_forwards=excluded.restrict_forwards,forward_allow_list=excluded.forward_allow_list",
+            rusqlite::params![account_id, team.id, team.owner_id, team.name.trim(), team.created_at, team.updated_at, team.owner_deletion_scheduled_for, team.require_two_factor, team.blocked, team.allowed_ips.join("\n"), team.keys_only, team.require_jump_host, team.block_export, team.restrict_forwards, team.forward_allow_list.join("\n")],
         ).map_err(|e| e.to_string())?;
 
         tx.execute(
@@ -515,7 +527,7 @@ pub fn upsert_team(db: &LocalDb, team: &TeamRecord) -> Result<(), String> {
 pub fn list_teams(db: &LocalDb, account_id: &str) -> Result<Vec<TeamRecord>, String> {
     validate_team_account_id(account_id)?;
     let conn = db.conn.lock().map_err(|e| e.to_string())?;
-    let mut stmt = conn.prepare("SELECT account_id,id,owner_id,name,created_at,updated_at,sync_status,sync_error,owner_deletion_scheduled_for,require_two_factor,blocked,allowed_ips FROM team_records WHERE account_id=?1 ORDER BY name COLLATE NOCASE,id")
+    let mut stmt = conn.prepare("SELECT account_id,id,owner_id,name,created_at,updated_at,sync_status,sync_error,owner_deletion_scheduled_for,require_two_factor,blocked,allowed_ips,keys_only,require_jump_host,block_export,restrict_forwards,forward_allow_list FROM team_records WHERE account_id=?1 ORDER BY name COLLATE NOCASE,id")
         .map_err(|e| e.to_string())?;
     let rows = stmt
         .query_map([account_id], |row| {
@@ -532,6 +544,11 @@ pub fn list_teams(db: &LocalDb, account_id: &str) -> Result<Vec<TeamRecord>, Str
                 require_two_factor: row.get(9)?,
                 blocked: row.get(10)?,
                 allowed_ips: row.get(11)?,
+                keys_only: row.get(12)?,
+                require_jump_host: row.get(13)?,
+                block_export: row.get(14)?,
+                restrict_forwards: row.get(15)?,
+                forward_allow_list: row.get(16)?,
             })
         })
         .map_err(|e| e.to_string())?;
@@ -1718,6 +1735,11 @@ fn migrate_add_columns(conn: &Connection) -> Result<(), String> {
         ("team_records", "require_two_factor", "INTEGER NOT NULL DEFAULT 0"),
         ("team_records", "blocked", "TEXT NOT NULL DEFAULT ''"),
         ("team_records", "allowed_ips", "TEXT NOT NULL DEFAULT ''"),
+        ("team_records", "keys_only", "INTEGER NOT NULL DEFAULT 0"),
+        ("team_records", "require_jump_host", "INTEGER NOT NULL DEFAULT 0"),
+        ("team_records", "block_export", "INTEGER NOT NULL DEFAULT 0"),
+        ("team_records", "restrict_forwards", "INTEGER NOT NULL DEFAULT 0"),
+        ("team_records", "forward_allow_list", "TEXT NOT NULL DEFAULT ''"),
         ("team_members", "id", "TEXT NOT NULL DEFAULT ''"),
         ("team_members", "public_key", "TEXT NOT NULL DEFAULT ''"),
         ("team_members", "fingerprint", "TEXT NOT NULL DEFAULT ''"),
@@ -4010,6 +4032,11 @@ mod team_sync_tests {
             require_two_factor: false,
             blocked: String::new(),
             allowed_ips: String::new(),
+            keys_only: false,
+            require_jump_host: false,
+            block_export: false,
+            restrict_forwards: false,
+            forward_allow_list: String::new(),
         };
         upsert_team(&db, &team).unwrap();
         assert_eq!(list_teams(&db, account_id).unwrap(), vec![team]);
