@@ -1,7 +1,9 @@
 import type { IDisposable, IMarker, Terminal } from "@xterm/xterm";
+import { TERMINAL_REPLY } from "./terminalReply";
 
-// The shell marks its prompt with OSC 133 (FinalTerm's marks): A prompt start, B input start,
-// C command runs, D;<code> command done.
+// A shell may mark its prompt with OSC 133 (FinalTerm's marks): A prompt start, B input start,
+// C command runs, D;<code> command done. Without marks, input starts where the cursor is at
+// the first key after Enter, and the command is read off the screen when Enter is pressed.
 const MAX_PROMPTS = 500;
 const MAX_COMMAND = 1000;
 /** Rows a single command may wrap over before it's taken for something else. */
@@ -18,15 +20,28 @@ export interface ShellIntegration {
 
 export function attachShellIntegration(
   xterm: Terminal,
-  opts: { onCommand: (command: string) => void },
+  opts: {
+    onCommand: (command: string) => void;
+    /** Read commands from the keys typed when the shell doesn't mark its prompts. */
+    readTyped?: boolean;
+  },
 ): ShellIntegration {
   const prompts: IMarker[] = [];
   let inputStart: { marker: IMarker; x: number } | undefined;
   let pending: string | undefined;
+  /** The shell marks its prompts, so typed keys aren't needed to find them. */
+  let marked = false;
+  /** The next key starts a new input. */
+  let awaiting = true;
 
   const clearInput = () => {
     inputStart?.marker.dispose();
     inputStart = undefined;
+  };
+
+  const addPrompt = (marker: IMarker) => {
+    prompts.push(marker);
+    if (prompts.length > MAX_PROMPTS) prompts.shift()?.dispose();
   };
 
   const commit = (code?: string) => {
@@ -77,11 +92,9 @@ export function attachShellIntegration(
       commit();
       clearInput();
       const marker = xterm.registerMarker(0);
-      if (marker) {
-        prompts.push(marker);
-        if (prompts.length > MAX_PROMPTS) prompts.shift()?.dispose();
-      }
+      if (marker) addPrompt(marker);
     } else if (kind === "B") {
+      marked = true;
       commit();
       clearInput();
       const marker = xterm.registerMarker(0);
@@ -93,6 +106,31 @@ export function attachShellIntegration(
     return true;
   };
 
+  const onTyped = (data: string) => {
+    if (marked || xterm.buffer.active.type !== "normal") return;
+    if (TERMINAL_REPLY.test(data)) return;
+    if (awaiting) {
+      // The echo of this key hasn't arrived yet, so the cursor is still where input starts.
+      clearInput();
+      const marker = xterm.registerMarker(0);
+      if (marker) inputStart = { marker, x: xterm.buffer.active.cursorX };
+      awaiting = false;
+    }
+    // biome-ignore lint/suspicious/noControlCharactersInRegex: Ctrl+C and Ctrl+D
+    const end = data.search(/[\r\x03\x04]/);
+    if (end < 0) return;
+    awaiting = true;
+    // Only a lone Enter ends one command; a paste with line breaks inside is several.
+    const command =
+      data[end] === "\r" && end === data.length - 1 ? readCommand() : undefined;
+    // One character is an answer to a question (y/n), not a command.
+    if (command && command.length > 1 && inputStart) {
+      opts.onCommand(command);
+      addPrompt(inputStart.marker);
+      inputStart = undefined;
+    } else clearInput();
+  };
+
   let cols = xterm.cols;
   const subs: IDisposable[] = [
     xterm.parser.registerOscHandler(133, onMark),
@@ -102,6 +140,7 @@ export function attachShellIntegration(
       cols = size.cols;
     }),
   ];
+  if (opts.readTyped) subs.push(xterm.onData(onTyped));
 
   return {
     input() {

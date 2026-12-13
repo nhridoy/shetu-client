@@ -191,3 +191,136 @@ describe("jumping between prompts", () => {
     expect(shell.jump(-1)).toBe(false);
   });
 });
+
+describe("without shell marks", () => {
+  function typed(cols = 40) {
+    const t = new Terminal({
+      cols,
+      rows: 5,
+      allowProposedApi: true,
+      scrollback: 1000,
+      convertEol: true,
+    });
+    const onCommand = vi.fn();
+    const shell = attachShellIntegration(t, { onCommand, readTyped: true });
+    /** A key pressed in the pane, then what the shell echoes back. */
+    const key = async (data: string, echo = data) => {
+      t.input(data, true);
+      if (echo) await write(t, echo);
+    };
+    return { t, onCommand, shell, key };
+  }
+
+  it("records a typed command", async () => {
+    const { t, onCommand, key } = typed();
+    await write(t, "$ ");
+    await key("l");
+    await key("s");
+    await key("\r", "\r\nfile\r\n$ ");
+    expect(onCommand).toHaveBeenCalledWith("ls");
+  });
+
+  it("records what the shell filled in", async () => {
+    const { t, onCommand, key } = typed();
+    await write(t, "$ ");
+    await key("g");
+    await key("\t", "it status");
+    await key("\r", "\r\n");
+    expect(onCommand).toHaveBeenCalledWith("git status");
+  });
+
+  it("saves nothing typed at a hidden prompt", async () => {
+    const { t, onCommand, key } = typed();
+    await write(t, "[sudo] password: ");
+    for (const c of "secret") await key(c, "");
+    await key("\r", "\r\n");
+    expect(onCommand).not.toHaveBeenCalled();
+  });
+
+  it("skips one-character answers", async () => {
+    const { t, onCommand, key } = typed();
+    await write(t, "Continue? [y/N] ");
+    await key("y");
+    await key("\r", "\r\n");
+    expect(onCommand).not.toHaveBeenCalled();
+  });
+
+  it("starts over after Ctrl+C", async () => {
+    const { t, onCommand, key } = typed();
+    await write(t, "$ ");
+    await key("a");
+    await key("b");
+    await key("\x03", "^C\r\n$ ");
+    for (const c of "pwd") await key(c);
+    await key("\r", "\r\n");
+    expect(onCommand.mock.calls).toEqual([["pwd"]]);
+  });
+
+  it("doesn't record a multi-line paste", async () => {
+    const { t, onCommand, key } = typed();
+    await write(t, "$ ");
+    await key("echo a\recho b\r", "echo a\r\n");
+    await key("\r", "\r\n");
+    expect(onCommand).not.toHaveBeenCalled();
+  });
+
+  it("ignores a terminal reply before the first key", async () => {
+    const { t, onCommand, key } = typed();
+    await write(t, "output");
+    t.input("\x1b[?1;2c", false);
+    await write(t, "\r\n$ ");
+    await key("l");
+    await key("s");
+    await key("\r", "\r\n");
+    expect(onCommand).toHaveBeenCalledWith("ls");
+  });
+
+  it("ignores the alternate screen", async () => {
+    const { t, onCommand, shell, key } = typed();
+    await write(t, "\x1b[?1049h:");
+    await key("w");
+    await key("q");
+    expect(shell.input()).toBeNull();
+    await key("\r", "\r\n");
+    expect(onCommand).not.toHaveBeenCalled();
+  });
+
+  it("gives what's typed so far", async () => {
+    const { t, shell, key } = typed();
+    await write(t, "$ ");
+    await key("g");
+    await key("i");
+    expect(shell.input()).toBe("gi");
+  });
+
+  it("jumps between typed commands", async () => {
+    const { t, shell, key } = typed();
+    for (const cmd of ["one", "two"]) {
+      await write(t, "$ ");
+      for (const c of cmd) await key(c);
+      await key("\r", `\r\n${"out\r\n".repeat(6)}`);
+    }
+    expect(shell.jump(-1)).toBe(true);
+    const top = t.buffer.active.viewportY;
+    expect(t.buffer.active.getLine(top)?.translateToString(true)).toBe("$ two");
+  });
+
+  it("reads nothing typed when readTyped is off", async () => {
+    const { t, onCommand } = setup();
+    await write(t, "$ ");
+    t.input("ls", true);
+    await write(t, "ls");
+    t.input("\r", true);
+    await write(t, "\r\n");
+    expect(onCommand).not.toHaveBeenCalled();
+  });
+
+  it("lets the shell's marks win", async () => {
+    const { t, onCommand, key } = typed();
+    await write(t, `${A}$ ${B}`);
+    await key("l");
+    await key("s");
+    await key("\r", `\r\n${C}${D(0)}${A}$ ${B}`);
+    expect(onCommand.mock.calls).toEqual([["ls"]]);
+  });
+});

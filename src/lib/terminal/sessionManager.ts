@@ -51,6 +51,7 @@ import {
 } from "./shellIntegration";
 import { onSnippetsChange, suggestSnippet } from "./snippetSuggestions";
 import { handleTerminalKey } from "./terminalKeys";
+import { TERMINAL_REPLY } from "./terminalReply";
 
 export interface SessionParams {
   paneId: string;
@@ -635,13 +636,6 @@ export function detachSession(session: Session, reactEl: HTMLElement) {
 
 export const getSession = (paneId: string) => sessions.get(paneId);
 
-/**
- * Replies xterm writes on its own (device attributes, cursor/status reports, focus and
- * mouse reports, OSC/DCS answers): they describe this pane, so they never broadcast.
- */
-const TERMINAL_REPLY =
-  // biome-ignore lint/suspicious/noControlCharactersInRegex: matching escape sequences
-  /^\x1b(?:\[[?>]?[\d;]*[cRnyIO$]|\[M[\s\S]{3}|\[<[\d;]+[Mm]|\]\d|P[\d>])/;
 const BRACKETED_PASTE = "\x1b[200~";
 
 /** Input typed in a pane: to its own shell, and to the tab's other panes while it broadcasts. */
@@ -655,6 +649,7 @@ export async function sendBreak(session: Session): Promise<void> {
 
 export function sendInput(session: Session, data: string): void {
   session.send(data);
+  // Replies describe this pane, so they never broadcast.
   if (!session.fanOut || TERMINAL_REPLY.test(data)) return;
   const tab = useTerminalStore
     .getState()
