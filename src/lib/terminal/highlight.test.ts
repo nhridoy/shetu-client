@@ -87,6 +87,20 @@ describe("matching", () => {
     }
   });
 
+  it("stops using a slow rule even when it filled the per-line cap", () => {
+    const compiled = compileRules([rule({ pattern: "a" })]);
+    const now = vi
+      .spyOn(performance, "now")
+      .mockReturnValueOnce(0)
+      .mockReturnValue(100);
+    try {
+      expect(findMatches("a ".repeat(60), compiled)).toHaveLength(50);
+      expect(findMatches("a ".repeat(60), compiled)).toEqual([]);
+    } finally {
+      now.mockRestore();
+    }
+  });
+
   it.each([
     "\\d+\\.\\d+",
     ".*error.*",
@@ -483,6 +497,16 @@ describe("attachHighlighter", () => {
     h.refresh([rule({ notify: true })]);
     await write(t, "\x1b[1B");
     expect(onNotify).toHaveBeenCalledTimes(1);
+  });
+
+  it("notifies for a finished line rewritten above the cursor", async () => {
+    const t = term();
+    const onNotify = vi.fn();
+    attachHighlighter(t, { rules: [rule({ notify: true })], onNotify });
+    await write(t, "a\r\nb\r\nc\r\n");
+    await write(t, "\x1b[H");
+    await write(t, "\x1b[2Kerror\r\n");
+    expect(onNotify).toHaveBeenCalledWith("error");
   });
 
   it("notifies for new output after the screen is cleared", async () => {

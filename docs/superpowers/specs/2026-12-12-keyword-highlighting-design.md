@@ -43,8 +43,9 @@ look away from a long-running command.
   - `attachHighlighter(xterm, { rules, onNotify })`: scans lines from the first one not yet
     complete to the cursor line after each parsed write; the cursor line is rescanned until it is
     complete. `refresh(rules)` disposes all decorations and rescans the buffer; it also runs on
-    attach and once resizes or screen switches settle (150 ms). Rows above the lowest cursor row
-    so far count as noticed, so rescans never repeat or invent notices.
+    attach and once resizes or screen switches settle (150 ms). A row whose text changes is new
+    output and can notify; on a rescan, rows above the lowest cursor row so far count as noticed,
+    so rescans never repeat or invent notices.
 - `sessionManager` attaches one highlighter per terminal, refreshes them (debounced 300 ms) when
   the switch or rules change, and shows `toast` notices.
 - Settings `highlightEnabled: boolean`, `highlightRules: HighlightRule[]`, cleaned on load and

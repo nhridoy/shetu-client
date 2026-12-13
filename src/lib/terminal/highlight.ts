@@ -189,10 +189,11 @@ export function findMatches(text: string, compiled: CompiledRule[]): Match[] {
         continue;
       }
       out.push({ start: m.index, end: m.index + m[0].length, rule });
-      if (out.length >= MAX_MATCHES_PER_LINE) return out;
+      if (out.length >= MAX_MATCHES_PER_LINE) break;
     }
     // One run can't be stopped, but a rule this slow won't get another.
     if (performance.now() - started > SLOW_MS) c.slow = true;
+    if (out.length >= MAX_MATCHES_PER_LINE) break;
   }
   return out;
 }
@@ -248,8 +249,8 @@ export interface Highlighter {
 /**
  * Colors rule matches in a terminal's output with decorations (the text itself is untouched).
  * Rows still on screen can be rewritten, so they're rescanned after every write. A finished
- * line notifies once: rows above the lowest cursor row so far count as already noticed,
- * so rescans (rule edits, resizes, screen switches) never repeat or invent notices.
+ * line notifies once, and again only if it's rewritten: on a rescan, rows above the lowest
+ * cursor row so far count as already noticed, so rescans (rule edits, resizes, screen switches) never repeat or invent notices.
  */
 export function attachHighlighter(
   xterm: Terminal,
@@ -295,8 +296,13 @@ export function attachHighlighter(
     const cursor = buf.baseY + buf.cursorY;
     if (!compiled.length) return markSeen(cursor);
     const end = buf.length;
-    // A trimmed-away marker reads -1: everything left is newer than it.
-    const noticedBelow = seen ? seen.line : Number.POSITIVE_INFINITY;
+    // Between rescans a new entry means the row's text changed, so it's new output. A rescan
+    // rebuilds every entry, so it goes by `seen` (a trimmed-away marker reads -1).
+    const noticedBelow = scanFrom
+      ? Number.NEGATIVE_INFINITY
+      : seen
+        ? seen.line
+        : Number.POSITIVE_INFINITY;
     let from: number;
     if (!scanFrom) from = Math.max(0, end - MAX_SCAN_LINES);
     else from = scanFrom.isDisposed ? 0 : scanFrom.line;
