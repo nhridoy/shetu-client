@@ -10,6 +10,8 @@ interface UseKeyboardShortcutsProps {
   onCommandPalette?: () => void;
   onFind?: () => void;
   onBroadcast?: () => void;
+  onPrevCommand?: () => void;
+  onNextCommand?: () => void;
 }
 
 /** The terminal view's shortcuts, on the user's bindings (Settings → Keyboard). */
@@ -23,6 +25,8 @@ export function useKeyboardShortcuts({
   onCommandPalette,
   onFind,
   onBroadcast,
+  onPrevCommand,
+  onNextCommand,
 }: UseKeyboardShortcutsProps) {
   const run = (cb?: () => void) => [() => cb?.(), { enabled: !!cb }] as const;
   useShortcut("terminal.newTab", ...run(onNewTab));
@@ -34,4 +38,6 @@ export function useKeyboardShortcuts({
   useShortcut("terminal.palette", ...run(onCommandPalette));
   useShortcut("terminal.find", ...run(onFind));
   useShortcut("terminal.broadcast", ...run(onBroadcast));
+  useShortcut("terminal.prevCommand", ...run(onPrevCommand));
+  useShortcut("terminal.nextCommand", ...run(onNextCommand));
 }

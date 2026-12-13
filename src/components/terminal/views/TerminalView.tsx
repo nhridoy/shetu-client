@@ -13,7 +13,7 @@ import {
   runInAllTabs,
   setTerminalSnippetPicker,
 } from "@/lib/terminal/paletteCommand";
-import { insertIntoPane } from "@/lib/terminal/sessionManager";
+import { insertIntoPane, jumpToCommand } from "@/lib/terminal/sessionManager";
 import { dispatchAppAction } from "@/lib/window/menuActions";
 import { useSnippetStore } from "@/stores/snippets/snippetStore";
 import { askSnippetVariables } from "@/stores/snippets/snippetVariablesStore";
@@ -34,6 +34,12 @@ function findLeaf(node: PaneNode, id: string): LeafNode | undefined {
 
 interface TerminalViewProps {
   onSetActiveView?: (view: string) => void;
+}
+
+function jumpInActivePane(direction: -1 | 1) {
+  const { tabs, activeTabId } = useTerminalStore.getState();
+  const paneId = tabs.find((t) => t.id === activeTabId)?.activePaneId;
+  if (paneId) jumpToCommand(paneId, direction);
 }
 
 export default function TerminalView({ onSetActiveView }: TerminalViewProps) {
@@ -170,6 +176,8 @@ export default function TerminalView({ onSetActiveView }: TerminalViewProps) {
       const id = useTerminalStore.getState().activeTabId;
       if (id) toggleTabBroadcast(id);
     },
+    onPrevCommand: () => jumpInActivePane(-1),
+    onNextCommand: () => jumpInActivePane(1),
   });
 
   if (!activeTab) return null;

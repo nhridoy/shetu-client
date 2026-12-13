@@ -19,7 +19,9 @@ import {
 import { useThemeStore } from "@/stores/themeStore";
 import { ConnectCancelled, connectSavedTerminal } from "./agentForwarding";
 import { loadFonts, ringBell, xtermOptions } from "./appearance";
+import { type Autosuggest, attachAutosuggest } from "./autosuggest";
 import { resolveTerminalTheme } from "./colorSchemes";
+import { historyKey, recordCommand, suggestCommand } from "./commandHistory";
 import { attachHighlighter, type Highlighter } from "./highlight";
 import {
   dropPendingCredentials,
@@ -38,6 +40,10 @@ import {
   finishHistoryAttempt,
   markHistoryConnected,
 } from "./sessionHistory";
+import {
+  attachShellIntegration,
+  type ShellIntegration,
+} from "./shellIntegration";
 import { handleTerminalKey } from "./terminalKeys";
 
 export interface SessionParams {
@@ -78,6 +84,8 @@ export interface Session {
   closed: boolean;
   /** Keyword colors; null while highlighting is switched off. */
   highlighter: Highlighter | null;
+  shell: ShellIntegration;
+  autosuggest: Autosuggest | null;
 }
 
 const sessions = new Map<string, Session>();
@@ -107,8 +115,11 @@ function createSession(params: SessionParams): Session {
   xterm.loadAddon(new WebLinksAddon());
   const searchAddon = new SearchAddon();
   xterm.loadAddon(searchAddon);
+  // A shown suggestion takes → first; every other key goes the usual way.
   xterm.attachCustomKeyEventHandler((e) =>
-    handleTerminalKey(e, xterm, navigator.platform.includes("Mac")),
+    session.autosuggest?.handleKey(e)
+      ? false
+      : handleTerminalKey(e, xterm, navigator.platform.includes("Mac")),
   );
 
   const session: Session = {
@@ -127,9 +138,15 @@ function createSession(params: SessionParams): Session {
     historyAttemptId: null,
     closed: false,
     highlighter: null,
+    shell: attachShellIntegration(xterm, {
+      onCommand: (command) => recordCommand(historyKey(params), command),
+    }),
+    autosuggest: null,
   };
   if (useSettingsStore.getState().settings.highlightEnabled)
     startHighlighting(session);
+  if (useSettingsStore.getState().settings.autosuggestEnabled)
+    startAutosuggest(session);
 
   return session;
 }
@@ -807,6 +824,34 @@ function startHighlighting(session: Session) {
   });
 }
 
+function startAutosuggest(session: Session) {
+  session.autosuggest = attachAutosuggest(session.xterm, {
+    input: session.shell.input,
+    suggest: (prefix) => suggestCommand(historyKey(session.params), prefix),
+    send: (text) => sendInput(session, text),
+  });
+}
+
+/** Scrolls a pane to its previous (-1) or next (1) command, when the shell marks them. */
+export function jumpToCommand(paneId: string, direction: -1 | 1): void {
+  const session = sessions.get(paneId);
+  if (!session || session.shell.jump(direction)) return;
+  toast("No commands marked yet", {
+    id: "shell-marks",
+    description:
+      "The shell has to mark its prompts. See Settings → Terminal → Shell integration.",
+  });
+}
+
+useSettingsStore.subscribe(({ settings: s }, { settings: p }) => {
+  if (s.autosuggestEnabled === p.autosuggestEnabled) return;
+  for (const session of sessions.values()) {
+    session.autosuggest?.dispose();
+    session.autosuggest = null;
+    if (s.autosuggestEnabled && !session.closed) startAutosuggest(session);
+  }
+});
+
 let highlightTimer: ReturnType<typeof setTimeout> | undefined;
 
 useSettingsStore.subscribe(({ settings: s }, { settings: p }) => {
@@ -835,6 +880,9 @@ export async function destroySession(paneId: string) {
     // No colors, timers or notices for a pane that's going away.
     closing.highlighter?.dispose();
     closing.highlighter = null;
+    closing.autosuggest?.dispose();
+    closing.autosuggest = null;
+    closing.shell.dispose();
   }
   forgetSession(paneId);
   // Forward definitions remain saved, but their listeners belong to this pane.

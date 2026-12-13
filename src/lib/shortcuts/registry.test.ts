@@ -3,9 +3,9 @@ import { isShellKey, isValidBinding, resolveMod } from "./binding";
 import { SHORTCUTS } from "./registry";
 
 describe("shortcut registry", () => {
-  it("registry_has_31_unique_ids_with_valid_defaults", () => {
-    expect(SHORTCUTS).toHaveLength(31);
-    expect(new Set(SHORTCUTS.map((s) => s.id)).size).toBe(31);
+  it("registry_has_33_unique_ids_with_valid_defaults", () => {
+    expect(SHORTCUTS).toHaveLength(33);
+    expect(new Set(SHORTCUTS.map((s) => s.id)).size).toBe(33);
     // Focus mode was removed and Toggle sidebar never did anything.
     const ids = SHORTCUTS.map((s) => s.id as string);
     expect(ids).not.toContain("terminal.focusMode");
@@ -24,6 +24,25 @@ describe("shortcut registry", () => {
       other: "ctrl+shift+f",
       mac: "meta+f",
       whileTyping: true,
+    });
+  });
+
+  it("previous / next command are Ctrl+Shift+↑/↓, Cmd+↑/↓ on macOS", () => {
+    expect(
+      SHORTCUTS.find((s) => s.id === "terminal.prevCommand"),
+    ).toMatchObject({
+      context: "terminal",
+      label: "Previous command",
+      other: "ctrl+shift+arrowup",
+      mac: "meta+arrowup",
+      whileTyping: true,
+    });
+    expect(
+      SHORTCUTS.find((s) => s.id === "terminal.nextCommand"),
+    ).toMatchObject({
+      label: "Next command",
+      other: "ctrl+shift+arrowdown",
+      mac: "meta+arrowdown",
     });
   });
 

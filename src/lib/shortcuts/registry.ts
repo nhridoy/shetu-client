@@ -16,6 +16,8 @@ export type ShortcutId =
   | "terminal.palette"
   | "terminal.find"
   | "terminal.broadcast"
+  | "terminal.prevCommand"
+  | "terminal.nextCommand"
   | "terminal.copy"
   | "terminal.paste"
   | "files.copy"
@@ -153,6 +155,22 @@ export const SHORTCUTS: readonly ShortcutDef[] = [
     "Broadcast input",
     "ctrl+shift+b",
     "shift+meta+b",
+    true,
+  ),
+  def(
+    "terminal.prevCommand",
+    "terminal",
+    "Previous command",
+    "ctrl+shift+arrowup",
+    "meta+arrowup",
+    true,
+  ),
+  def(
+    "terminal.nextCommand",
+    "terminal",
+    "Next command",
+    "ctrl+shift+arrowdown",
+    "meta+arrowdown",
     true,
   ),
   def("terminal.copy", "terminal", "Copy", "ctrl+shift+c", "", true, {
