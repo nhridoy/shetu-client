@@ -105,6 +105,58 @@ describe("suggestion list", () => {
     expect(send).toHaveBeenCalledWith("usic/");
   });
 
+  it("tells a screen reader which row is highlighted", async () => {
+    const { t, type, options, listbox, menu } = setup();
+    await write(t, "$ ");
+    await type("gi");
+    const area = t.textarea as HTMLTextAreaElement;
+    expect(area.getAttribute("aria-controls")).toBe(listbox()?.id);
+    expect(area.getAttribute("aria-expanded")).toBe("true");
+    expect(area.getAttribute("aria-activedescendant")).toBe(options()[0].id);
+    menu.handleKey(key("ArrowDown"));
+    expect(area.getAttribute("aria-activedescendant")).toBe(options()[1].id);
+    menu.handleKey(key("Escape"));
+    expect(area.getAttribute("aria-activedescendant")).toBeNull();
+    expect(area.getAttribute("aria-expanded")).toBe("false");
+  });
+
+  it("waits for a typed key's echo before taking a row", async () => {
+    const { t, state, type, send, menu } = setup();
+    await write(t, "$ ");
+    await type("gi");
+    // `t` is sent, but its echo hasn't come back: the screen still shows `gi`.
+    t.input("t", true);
+    expect(menu.handleKey(key("Tab"))).toBe(true);
+    expect(send).not.toHaveBeenCalled();
+    state.input = "git";
+    await write(t, "t");
+    expect(send).toHaveBeenCalledWith(" status");
+  });
+
+  it("shortens the list to the side of the cursor with more room", async () => {
+    const { t, container, type, listbox } = setup();
+    const screen = container.querySelector(".xterm-screen") as HTMLElement;
+    const size = (el: HTMLElement, w: number, h: number) => {
+      Object.defineProperty(el, "clientWidth", {
+        value: w,
+        configurable: true,
+      });
+      Object.defineProperty(el, "clientHeight", {
+        value: h,
+        configurable: true,
+      });
+    };
+    // 10 rows of 10px; the cursor on row 4 leaves 50px below and 40px above, and the
+    // three rows need 94px.
+    size(container, 400, 100);
+    size(screen, 400, 100);
+    await write(t, `${"\r\n".repeat(4)}$ `);
+    await type("gi");
+    const host = listbox()?.parentElement as HTMLElement;
+    expect(listbox()?.style.maxHeight).toBe("50px");
+    expect(host.style.top).toBe("50px");
+  });
+
   it("stays closed with nothing to offer", async () => {
     const { t, type, listbox } = setup();
     await write(t, "$ ");

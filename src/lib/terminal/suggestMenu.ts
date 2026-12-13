@@ -8,6 +8,7 @@ import type { Suggestion } from "./suggestions";
 const ROW = 28;
 const VISIBLE = 8;
 const MIN_WIDTH = 280;
+let lists = 0;
 
 export interface SuggestMenu {
   /** Handles a key while the list is open; true when the key was used. */
@@ -41,6 +42,7 @@ export function attachSuggestMenu(
   if (!container.style.position) container.style.position = "relative";
   container.appendChild(host);
   const root = createRoot(host);
+  const listId = `suggest-menu-${++lists}`;
 
   let items: Suggestion[] = [];
   let selected = 0;
@@ -48,6 +50,11 @@ export function attachSuggestMenu(
   /** Closed with Esc: stays closed until the next printable key. */
   let dismissed = false;
   let disposed = false;
+  let maxHeight: number | undefined;
+  /** A key was sent whose echo hasn't been drawn, so the screen's input is behind. */
+  let unechoed = false;
+  /** A row taken while input was behind; typed once the echo arrives. */
+  let deferred: Suggestion | undefined;
 
   const place = () => {
     const screen = container.querySelector<HTMLElement>(".xterm-screen");
@@ -60,14 +67,31 @@ export function attachSuggestMenu(
     const originX = rect.left - box.left;
     const originY = rect.top - box.top;
     const { cursorX, cursorY } = xterm.buffer.active;
-    const height = Math.min(items.length, VISIBLE) * ROW + 10;
-    let top = originY + (cursorY + 1) * cellH;
-    // Above the cursor when the list wouldn't fit below it.
-    if (top + height > container.clientHeight && cursorY * cellH >= height)
-      top = originY + cursorY * cellH - height;
+    const full = Math.min(items.length, VISIBLE) * ROW + 10;
+    const below = container.clientHeight - (originY + (cursorY + 1) * cellH);
+    const above = originY + cursorY * cellH;
+    // Below the cursor when it fits there; else on the side with more room, shortened to it.
+    const down = full <= below || below >= above;
+    const height = Math.min(full, Math.max(ROW + 10, down ? below : above));
+    maxHeight = height < full ? height : undefined;
+    const top = down ? originY + (cursorY + 1) * cellH : above - height;
     const left = originX + cursorX * cellW;
     host.style.top = `${top}px`;
     host.style.left = `${Math.max(0, Math.min(left, container.clientWidth - MIN_WIDTH))}px`;
+  };
+
+  /** Points the terminal's input at the list and its highlighted row (for screen readers). */
+  const describe = (open: boolean) => {
+    const area = xterm.textarea;
+    if (!area) return;
+    area.setAttribute("aria-expanded", String(open));
+    if (open) {
+      area.setAttribute("aria-controls", listId);
+      area.setAttribute("aria-activedescendant", `${listId}-${selected}`);
+    } else {
+      area.removeAttribute("aria-controls");
+      area.removeAttribute("aria-activedescendant");
+    }
   };
 
   const render = () => {
@@ -75,6 +99,7 @@ export function attachSuggestMenu(
     if (!items.length) {
       host.hidden = true;
       flushSync(() => root.render(null));
+      describe(false);
       return;
     }
     place();
@@ -82,6 +107,8 @@ export function attachSuggestMenu(
     flushSync(() =>
       root.render(
         createElement(SuggestMenuView, {
+          id: listId,
+          maxHeight,
           items,
           selected,
           typed,
@@ -94,6 +121,7 @@ export function attachSuggestMenu(
         }),
       ),
     );
+    describe(true);
   };
 
   const close = () => {
@@ -128,11 +156,18 @@ export function attachSuggestMenu(
 
   function pick(index: number) {
     const item = items[index];
-    // The line may have changed since the list was drawn.
-    const input = opts.input();
     close();
     xterm.focus();
-    if (!item || input === null || !item.text.startsWith(input)) return;
+    if (!item) return;
+    // Typed from the screen's input, so wait until it shows every key sent.
+    if (unechoed) deferred = item;
+    else take(item);
+  }
+
+  function take(item: Suggestion) {
+    // The line may have changed since the list was drawn.
+    const input = opts.input();
+    if (input === null || !item.text.startsWith(input)) return;
     opts.send(
       item.text.slice(input.length) + (item.source === "command" ? " " : ""),
     );
@@ -144,11 +179,18 @@ export function attachSuggestMenu(
   container.addEventListener("focusin", onFocusIn);
 
   const subs: IDisposable[] = [
-    xterm.onWriteParsed(update),
+    xterm.onWriteParsed(() => {
+      unechoed = false;
+      const item = deferred;
+      deferred = undefined;
+      if (item) take(item);
+      update();
+    }),
     xterm.onCursorMove(update),
     xterm.onScroll(update),
     xterm.onResize(close),
     xterm.onData((data) => {
+      unechoed = true;
       if (dismissed && data.length === 1 && data >= " " && data !== "\x7f")
         dismissed = false;
     }),
@@ -184,6 +226,7 @@ export function attachSuggestMenu(
       stopSources?.();
       container.removeEventListener("focusout", onFocusOut);
       container.removeEventListener("focusin", onFocusIn);
+      describe(false);
       root.unmount();
       host.remove();
     },

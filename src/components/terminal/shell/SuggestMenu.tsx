@@ -26,7 +26,11 @@ const LABELS = {
 };
 
 export interface SuggestMenuProps {
+  /** The list's id; rows are `<id>-<index>`, so the terminal can point at the highlighted one. */
+  id: string;
   items: Suggestion[];
+  /** Room left in the pane, in pixels. */
+  maxHeight?: number;
   selected: number;
   /** What was typed; shown in bold at the start of each row. */
   typed: string;
@@ -37,7 +41,9 @@ export interface SuggestMenuProps {
 
 /** The list of suggested commands drawn at the terminal cursor. */
 export default function SuggestMenu({
+  id,
   items,
+  maxHeight,
   selected,
   typed,
   fontFamily,
@@ -53,7 +59,9 @@ export default function SuggestMenu({
   return (
     <div
       ref={list}
+      id={id}
       role="listbox"
+      style={maxHeight === undefined ? undefined : { maxHeight }}
       aria-label="Command suggestions"
       // Keeps keyboard focus in the terminal while a row is clicked.
       onMouseDown={(e) => e.preventDefault()}
@@ -64,6 +72,7 @@ export default function SuggestMenu({
         return (
           <div
             key={item.text}
+            id={`${id}-${i}`}
             role="option"
             aria-selected={i === selected}
             tabIndex={-1}
