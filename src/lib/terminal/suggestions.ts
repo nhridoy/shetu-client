@@ -3,6 +3,7 @@ import { COMMANDS } from "./commandList";
 import { snippetMatches } from "./snippetSuggestions";
 
 const MAX = 30;
+const DESCRIBED = new Map(COMMANDS.map((c) => [c.name, c.description]));
 
 export interface Suggestion {
   /** The whole command; taking it types what follows the typed text. */
@@ -18,12 +19,13 @@ export interface Suggestion {
 /**
  * What to offer for `prefix` on the host `hostKey`: `paths` for the argument being typed, its
  * own history, then snippets, then other hosts' history, then built-in commands while the
- * first word is typed.
+ * first word is typed, with the programs `installed` where the shell runs.
  */
 export function suggest(
   hostKey: string,
   prefix: string,
   paths: Suggestion[] = [],
+  installed: readonly string[] = [],
 ): Suggestion[] {
   if (!prefix) return [];
   const { here, elsewhere } = historyMatches(hostKey, prefix);
@@ -37,10 +39,13 @@ export function suggest(
     })),
     ...elsewhere.map((text) => ({ text, source: "history" as const })),
   ];
-  if (!prefix.includes(" "))
-    for (const c of COMMANDS)
-      if (c.name.length > prefix.length && c.name.startsWith(prefix))
-        all.push({ text: c.name, source: "command", detail: c.description });
+  if (!prefix.includes(" ")) {
+    const adds = (name: string) =>
+      name.length > prefix.length && name.startsWith(prefix);
+    const names = [...COMMANDS.map((c) => c.name), ...installed].filter(adds);
+    for (const name of [...new Set(names)].sort())
+      all.push({ text: name, source: "command", detail: DESCRIBED.get(name) });
+  }
   const seen = new Set<string>();
   return all.filter((s) => !seen.has(s.text) && seen.add(s.text)).slice(0, MAX);
 }

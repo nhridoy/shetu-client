@@ -76,6 +76,23 @@ describe("suggest", () => {
     );
   });
 
+  it("offers installed commands with the built-in ones, alphabetically, once each", () => {
+    const got = suggest("h1", "cl", [], ["claude", "clear", "clangd"]);
+    expect(got.map((s) => [s.text, s.source])).toEqual([
+      ["clangd", "command"],
+      ["claude", "command"],
+      ["clear", "command"],
+    ]);
+    expect(got.find((s) => s.text === "clear")?.detail).toBe(
+      COMMANDS.find((c) => c.name === "clear")?.description,
+    );
+    expect(got.find((s) => s.text === "claude")?.detail).toBeUndefined();
+  });
+
+  it("offers installed commands only for the first word", () => {
+    expect(suggest("h1", "git cl", [], ["claude"])).toEqual([]);
+  });
+
   it("only offers what adds to the typed text", () => {
     m.here = ["ls"];
     expect(suggest("h1", "ls").map((s) => s.text)).not.toContain("ls");

@@ -196,7 +196,7 @@ describe("shell integration in sessions", () => {
     expect(s?.suggest("git st")).toEqual([
       { text: "git status", source: "history" },
     ]);
-    expect(m.suggest).toHaveBeenCalledWith("h1", "git st", []);
+    expect(m.suggest).toHaveBeenCalledWith("h1", "git st", [], []);
     session.send = vi.fn();
     s?.send("atus");
     expect(session.send).toHaveBeenCalledWith("atus");
@@ -216,9 +216,12 @@ describe("shell integration in sessions", () => {
       dir: "",
     });
     s?.suggest("cd ");
-    expect(m.suggest).toHaveBeenLastCalledWith("h1", "cd ", [
-      expect.objectContaining({ text: "cd app/", source: "folder" }),
-    ]);
+    expect(m.suggest).toHaveBeenLastCalledWith(
+      "h1",
+      "cd ",
+      [expect.objectContaining({ text: "cd app/", source: "folder" })],
+      [],
+    );
   });
 
   it("lists a local shell's paths without a folder from its prompt", async () => {
@@ -263,7 +266,38 @@ describe("shell integration in sessions", () => {
       "shell_list_dir",
       expect.anything(),
     );
-    expect(m.suggest).toHaveBeenLastCalledWith("h1", "cd ", []);
+    expect(m.suggest).toHaveBeenLastCalledWith("h1", "cd ", [], []);
+  });
+
+  it("offers the programs installed where the pane's shell runs", async () => {
+    vi.mocked(invoke).mockImplementation(async (cmd) =>
+      cmd === "shell_list_commands" ? ["claude"] : [],
+    );
+    const { session, suggest } = open({
+      hostId: "local_5",
+      connectionType: "local",
+    });
+    const s = suggest();
+    const redraw = vi.fn();
+    s?.onSourcesChange(redraw);
+    s?.suggest("cla");
+    await vi.waitFor(() => expect(redraw).toHaveBeenCalled());
+    expect(invoke).toHaveBeenCalledWith("shell_list_commands", {
+      sessionId: session.params.paneId,
+    });
+    s?.suggest("cla");
+    expect(m.suggest).toHaveBeenLastCalledWith("local", "cla", [], ["claude"]);
+  });
+
+  it("lists no programs on serial or Telnet", () => {
+    vi.mocked(invoke).mockClear();
+    const { suggest } = open({ connectionType: "serial" });
+    suggest()?.suggest("cla");
+    expect(invoke).not.toHaveBeenCalledWith(
+      "shell_list_commands",
+      expect.anything(),
+    );
+    expect(m.suggest).toHaveBeenLastCalledWith("h1", "cla", [], []);
   });
 
   it("redraws when history or snippets arrive", () => {

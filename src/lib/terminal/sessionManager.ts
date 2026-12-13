@@ -22,6 +22,7 @@ import { loadFonts, ringBell, xtermOptions } from "./appearance";
 import { resolveTerminalTheme } from "./colorSchemes";
 import { historyKey, onHistoryChange, recordCommand } from "./commandHistory";
 import { attachHighlighter, type Highlighter } from "./highlight";
+import { createInstalledCommands } from "./installedCommands";
 import { createPathSuggestions, type DirEntry } from "./pathSuggestions";
 import {
   dropPendingCredentials,
@@ -845,6 +846,12 @@ function startSuggestMenu(session: Session) {
     // A local shell's folder comes from the shell process itself.
     needsCwd: session.params.connectionType !== "local",
   });
+  const installed = createInstalledCommands(async () => {
+    const { invoke } = await import("@tauri-apps/api/core");
+    return invoke<string[]>("shell_list_commands", {
+      sessionId: session.params.paneId,
+    });
+  });
   session.suggestMenu = attachSuggestMenu(session.xterm, {
     container: session.container,
     input: session.shell.input,
@@ -852,7 +859,8 @@ function startSuggestMenu(session: Session) {
       const kind = session.params.connectionType;
       const shell = kind !== "serial" && kind !== "telnet";
       const rows = shell ? paths.matches(prefix) : [];
-      return suggest(historyKey(session.params), prefix, rows);
+      const names = shell && !prefix.includes(" ") ? installed.names() : [];
+      return suggest(historyKey(session.params), prefix, rows, names);
     },
     send: (text) => sendInput(session, text),
     onSubmit: paths.reset,
@@ -860,10 +868,12 @@ function startSuggestMenu(session: Session) {
       const stopHistory = onHistoryChange(cb);
       const stopSnippets = onSnippetsChange(cb);
       const stopPaths = paths.onChange(cb);
+      const stopInstalled = installed.onChange(cb);
       return () => {
         stopHistory();
         stopSnippets();
         stopPaths();
+        stopInstalled();
       };
     },
   });
