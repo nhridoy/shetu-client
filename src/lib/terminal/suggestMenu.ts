@@ -54,13 +54,18 @@ export function attachSuggestMenu(
     if (!screen) return;
     const cellW = screen.clientWidth / xterm.cols;
     const cellH = screen.clientHeight / xterm.rows;
+    // The screen sits inside xterm's own padded wrapper, so measure from the pane itself.
+    const box = container.getBoundingClientRect();
+    const rect = screen.getBoundingClientRect();
+    const originX = rect.left - box.left;
+    const originY = rect.top - box.top;
     const { cursorX, cursorY } = xterm.buffer.active;
     const height = Math.min(items.length, VISIBLE) * ROW + 10;
-    let top = screen.offsetTop + (cursorY + 1) * cellH;
+    let top = originY + (cursorY + 1) * cellH;
     // Above the cursor when the list wouldn't fit below it.
     if (top + height > container.clientHeight && cursorY * cellH >= height)
-      top = screen.offsetTop + cursorY * cellH - height;
-    const left = screen.offsetLeft + cursorX * cellW;
+      top = originY + cursorY * cellH - height;
+    const left = originX + cursorX * cellW;
     host.style.top = `${top}px`;
     host.style.left = `${Math.max(0, Math.min(left, container.clientWidth - MIN_WIDTH))}px`;
   };
