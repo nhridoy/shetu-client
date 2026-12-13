@@ -61,6 +61,150 @@ pub fn list_local(path: &Path) -> Result<Vec<DirEntry>, String> {
         .collect())
 }
 
+/// System program folders listed on an SSH host, before `~/.local/bin` and `~/bin`.
+const REMOTE_BINS: &[&str] = &[
+    "/usr/local/sbin",
+    "/usr/local/bin",
+    "/usr/sbin",
+    "/usr/bin",
+    "/sbin",
+    "/bin",
+    "/snap/bin",
+];
+/// Home-folder program folders: installers put programs here and shells add them to `PATH`
+/// in startup files the app never reads.
+const HOME_BINS: &[&str] = &[
+    ".local/bin",
+    "bin",
+    ".cargo/bin",
+    "go/bin",
+    ".bun/bin",
+    ".deno/bin",
+];
+
+/// A name the suggestion list can type as is.
+fn usable(name: &str) -> bool {
+    !name.is_empty() && !name.chars().any(|c| c.is_whitespace() || c.is_control())
+}
+
+/// The programs in `dir`: executable files, links to them included.
+pub fn commands_in(dir: &Path) -> Vec<String> {
+    let Ok(read) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    read.filter_map(Result::ok)
+        .take(MAX_ENTRIES)
+        .filter_map(|e| {
+            let meta = std::fs::metadata(e.path()).ok()?;
+            if !meta.is_file() {
+                return None;
+            }
+            let name = e.file_name().to_string_lossy().into_owned();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                (meta.permissions().mode() & 0o111 != 0).then_some(name)
+            }
+            #[cfg(not(unix))]
+            {
+                let (stem, ext) = name.rsplit_once('.')?;
+                ["exe", "bat", "cmd", "com"]
+                    .contains(&ext.to_ascii_lowercase().as_str())
+                    .then(|| stem.to_string())
+            }
+        })
+        .filter(|n| usable(n))
+        .collect()
+}
+
+/// Every name once, sorted.
+fn command_names(lists: Vec<Vec<String>>) -> Vec<String> {
+    let mut names: Vec<String> = lists.into_iter().flatten().filter(|n| usable(n)).collect();
+    names.sort();
+    names.dedup();
+    names
+}
+
+/// The app's `PATH`, then the usual places programs are installed that it may lack.
+fn local_command_dirs() -> Vec<std::path::PathBuf> {
+    let mut dirs: Vec<std::path::PathBuf> = std::env::var_os("PATH")
+        .map(|p| std::env::split_paths(&p).collect())
+        .unwrap_or_default();
+    if let Some(home) = std::env::var_os("HOME") {
+        let home = Path::new(&home);
+        dirs.extend(HOME_BINS.iter().map(|d| home.join(d)));
+    }
+    dirs.extend(["/usr/local/bin", "/opt/homebrew/bin", "/snap/bin"].map(Into::into));
+    let mut seen = std::collections::HashSet::new();
+    dirs.retain(|d| seen.insert(d.clone()));
+    dirs
+}
+
+/// The programs in an SSH host's usual folders; a folder it lacks is skipped.
+async fn remote_commands(sftp: &russh_sftp::client::SftpSession) -> Vec<String> {
+    let mut dirs: Vec<String> = REMOTE_BINS.iter().map(|d| d.to_string()).collect();
+    if let Ok(home) = sftp.canonicalize(".").await {
+        let home = home.trim_end_matches('/');
+        dirs.extend(["/.local/bin", "/bin"].map(|d| format!("{home}{d}")));
+    }
+    let lists = futures::future::join_all(dirs.iter().map(|dir| async move {
+        let Ok(read) = sftp.read_dir(dir.as_str()).await else {
+            return Vec::new();
+        };
+        read.take(MAX_ENTRIES)
+            .filter(|e| {
+                let kind = e.file_type();
+                // Links aren't followed (a round trip each); in a bin folder they're programs.
+                kind.is_symlink()
+                    || (kind.is_file() && e.metadata().permissions.is_some_and(|p| p & 0o111 != 0))
+            })
+            .map(|e| e.file_name())
+            .collect()
+    }))
+    .await;
+    command_names(lists)
+}
+
+fn is_local(app: &tauri::AppHandle, session_id: &str) -> Result<bool, String> {
+    use tauri::Manager;
+    Ok(app
+        .state::<crate::LocalSessions>()
+        .sessions
+        .lock()
+        .map_err(|e| e.to_string())?
+        .contains_key(session_id))
+}
+
+/// The programs installed where the pane's shell runs, for the command-word suggestions.
+#[tauri::command]
+pub async fn shell_list_commands(
+    app: tauri::AppHandle,
+    session_id: String,
+) -> Result<Vec<String>, String> {
+    use tauri::Manager;
+    if is_local(&app, &session_id)? {
+        return tauri::async_runtime::spawn_blocking(|| {
+            command_names(
+                local_command_dirs()
+                    .iter()
+                    .map(|d| commands_in(d))
+                    .collect(),
+            )
+        })
+        .await
+        .map_err(|e| e.to_string());
+    }
+    let forget = || app.state::<ShellSftp>().forget(&session_id);
+    within_deadline(
+        async {
+            let sftp = terminal_sftp(&app, &session_id).await?;
+            Ok(remote_commands(&sftp).await)
+        },
+        forget,
+    )
+    .await
+}
+
 /// SFTP sessions opened on terminals' own SSH connections, by terminal session id, with the
 /// connection (its handle's address) each was opened on.
 #[derive(Default)]
@@ -283,13 +427,8 @@ pub async fn shell_list_dir(
     dir: String,
 ) -> Result<Vec<DirEntry>, String> {
     use tauri::Manager;
-    let local = app.state::<crate::LocalSessions>();
-    let is_local = local
-        .sessions
-        .lock()
-        .map_err(|e| e.to_string())?
-        .contains_key(&session_id);
-    if is_local {
+    if is_local(&app, &session_id)? {
+        let local = app.state::<crate::LocalSessions>();
         let foreground = local_foreground(&local, &session_id).ok_or("Shell folder unknown")?;
         // Off the async threads: on macOS finding the folder runs `ps` and `lsof`.
         return tauri::async_runtime::spawn_blocking(move || {
@@ -441,5 +580,33 @@ mod tests {
             },
         );
         assert_eq!(got, want);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn commands_in_keeps_executables_and_links_to_them() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = std::env::temp_dir().join(format!("shetu-cmds-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(root.join("folder")).unwrap();
+        for name in ["tool", "plain", "two words"] {
+            std::fs::write(root.join(name), "x").unwrap();
+        }
+        let exec = std::fs::Permissions::from_mode(0o755);
+        std::fs::set_permissions(root.join("tool"), exec.clone()).unwrap();
+        std::fs::set_permissions(root.join("two words"), exec).unwrap();
+        std::os::unix::fs::symlink(root.join("tool"), root.join("alias")).unwrap();
+        let mut got = commands_in(&root);
+        got.sort();
+        std::fs::remove_dir_all(&root).unwrap();
+        assert_eq!(got, vec!["alias".to_string(), "tool".to_string()]);
+    }
+
+    #[test]
+    fn command_names_sorts_and_dedupes() {
+        let got = command_names(vec![
+            vec!["zip".into(), "cat".into()],
+            vec!["cat".into(), "bad\u{7}".into(), "awk".into()],
+        ]);
+        assert_eq!(got, vec!["awk", "cat", "zip"]);
     }
 }

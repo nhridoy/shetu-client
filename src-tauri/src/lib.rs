@@ -2048,6 +2048,7 @@ pub fn run() {
             sftp::sftp_disconnect,
             sftp::sftp_list,
             shell_paths::shell_list_dir,
+            shell_paths::shell_list_commands,
             sftp::sftp_stat,
             sftp::sftp_read,
             sftp::sftp_write,
