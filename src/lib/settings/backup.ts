@@ -57,6 +57,7 @@ const PORTABLE: { [K in keyof AppSettings]?: (v: unknown) => boolean } = {
     new Set(v.map((s) => s.id)).size === v.length,
   highlightEnabled: bool,
   autosuggestEnabled: bool,
+  suggestInstalledCommands: bool,
   highlightRules: (v) =>
     Array.isArray(v) &&
     v.length <= MAX_HIGHLIGHT_RULES &&

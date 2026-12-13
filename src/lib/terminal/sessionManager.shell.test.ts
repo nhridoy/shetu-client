@@ -150,7 +150,7 @@ const open = (params: Partial<SessionParams> = {}) => {
 };
 
 afterEach(() => {
-  setSettings({ autosuggestEnabled: true });
+  setSettings({ autosuggestEnabled: true, suggestInstalledCommands: false });
   m.record.mockClear();
   m.toast.mockClear();
 });
@@ -269,7 +269,21 @@ describe("shell integration in sessions", () => {
     expect(m.suggest).toHaveBeenLastCalledWith("h1", "cd ", [], []);
   });
 
+  it("lists no programs while that setting is off", async () => {
+    vi.mocked(invoke).mockClear();
+    const { suggest } = open({ hostId: "local_5", connectionType: "local" });
+    suggest()?.suggest("cla");
+    await vi.dynamicImportSettled();
+    await new Promise((r) => setTimeout(r));
+    expect(invoke).not.toHaveBeenCalledWith(
+      "shell_list_commands",
+      expect.anything(),
+    );
+    expect(m.suggest).toHaveBeenLastCalledWith("local", "cla", [], []);
+  });
+
   it("offers the programs installed where the pane's shell runs", async () => {
+    setSettings({ suggestInstalledCommands: true });
     vi.mocked(invoke).mockImplementation(async (cmd) =>
       cmd === "shell_list_commands" ? ["claude"] : [],
     );
@@ -290,6 +304,7 @@ describe("shell integration in sessions", () => {
   });
 
   it("lists no programs on serial or Telnet", () => {
+    setSettings({ suggestInstalledCommands: true });
     vi.mocked(invoke).mockClear();
     const { suggest } = open({ connectionType: "serial" });
     suggest()?.suggest("cla");

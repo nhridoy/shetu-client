@@ -115,6 +115,12 @@ export const SETTINGS_INDEX: IndexEntry[] = [
     "Suggest commands as you type",
     "autocomplete autosuggest completion suggestions history snippets",
   ),
+  e(
+    "terminal",
+    "suggestInstalledCommands",
+    "Suggest every installed program",
+    "installed programs commands path binaries all",
+  ),
   e("terminal", "commandHistory", "Command history", "clear forget commands"),
   e(
     "terminal",

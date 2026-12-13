@@ -50,6 +50,18 @@ it("turns suggestions off and on", async () => {
   expect(useSettingsStore.getState().settings.autosuggestEnabled).toBe(false);
 });
 
+it("offers installed programs only once switched on", async () => {
+  expect(useSettingsStore.getState().settings.suggestInstalledCommands).toBe(
+    false,
+  );
+  await click(
+    document.getElementById("suggest-installed-commands") as HTMLElement,
+  );
+  expect(useSettingsStore.getState().settings.suggestInstalledCommands).toBe(
+    true,
+  );
+});
+
 it("clears the command history after asking", async () => {
   await click(button("Clear command history"));
   expect(m.clear).not.toHaveBeenCalled();

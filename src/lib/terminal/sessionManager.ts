@@ -863,7 +863,9 @@ function startSuggestMenu(session: Session) {
       const kind = session.params.connectionType;
       const shell = kind !== "serial" && kind !== "telnet";
       const rows = shell ? paths.matches(prefix) : [];
-      const names = shell && !prefix.includes(" ") ? installed.names() : [];
+      const all = useSettingsStore.getState().settings.suggestInstalledCommands;
+      const names =
+        all && shell && !prefix.includes(" ") ? installed.names() : [];
       return suggest(historyKey(session.params), prefix, rows, names);
     },
     send: (text) => sendInput(session, text),

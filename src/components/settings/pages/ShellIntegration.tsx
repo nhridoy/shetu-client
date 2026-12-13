@@ -9,6 +9,9 @@ import { useSettingsStore } from "@/stores/settings/settingsStore";
 
 export default function ShellIntegration() {
   const enabled = useSettingsStore((st) => st.settings.autosuggestEnabled);
+  const installed = useSettingsStore(
+    (st) => st.settings.suggestInstalledCommands,
+  );
   const updateSetting = useSettingsStore((st) => st.updateSetting);
   const [clearing, setClearing] = useState(false);
 
@@ -34,6 +37,21 @@ export default function ShellIntegration() {
           id="autosuggest-enabled"
           checked={enabled}
           onCheckedChange={(on) => void updateSetting("autosuggestEnabled", on)}
+        />
+      </SettingsRow>
+      <SettingsRow
+        id="suggestInstalledCommands"
+        title="Suggest every installed program"
+        htmlFor="suggest-installed-commands"
+        description="Off: the first word offers about 160 common commands, each with a description. On: also every program installed where the shell runs (local, or the SSH server's bin folders), like claude or kubectl."
+      >
+        <Switch
+          id="suggest-installed-commands"
+          checked={installed}
+          disabled={!enabled}
+          onCheckedChange={(on) =>
+            void updateSetting("suggestInstalledCommands", on)
+          }
         />
       </SettingsRow>
       <SettingsRow

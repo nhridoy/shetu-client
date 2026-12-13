@@ -186,6 +186,23 @@ describe("command suggestions in backups", () => {
     expect(result.skipped).toBe(1);
     expect(useSettingsStore.getState().settings.autosuggestEnabled).toBe(false);
   });
+
+  it("round-trips the installed-programs switch", async () => {
+    useSettingsStore.setState({
+      settings: { ...defaults, suggestInstalledCommands: true },
+    });
+    expect(buildBackup().settings.suggestInstalledCommands).toBe(true);
+    useSettingsStore.setState({ settings: { ...defaults } });
+    await applyBackup({
+      app: "shetu",
+      version: 1,
+      settings: { suggestInstalledCommands: true },
+      shortcuts: {},
+    });
+    expect(useSettingsStore.getState().settings.suggestInstalledCommands).toBe(
+      true,
+    );
+  });
 });
 
 describe("applyBackup", () => {
