@@ -1,0 +1,122 @@
+import type { IDisposable, IMarker, Terminal } from "@xterm/xterm";
+
+// The shell marks its prompt with OSC 133 (FinalTerm's marks): A prompt start, B input start,
+// C command runs, D;<code> command done.
+const MAX_PROMPTS = 500;
+const MAX_COMMAND = 1000;
+/** Rows a single command may wrap over before it's taken for something else. */
+const MAX_COMMAND_ROWS = 20;
+const NOT_FOUND = "127";
+
+export interface ShellIntegration {
+  /** Text typed at the prompt so far, or null when not at the end of a marked prompt. */
+  input(): string | null;
+  /** Scrolls to the previous (-1) or next (1) prompt; false when the shell marked none. */
+  jump(direction: -1 | 1): boolean;
+  dispose(): void;
+}
+
+export function attachShellIntegration(
+  xterm: Terminal,
+  opts: { onCommand: (command: string) => void },
+): ShellIntegration {
+  const prompts: IMarker[] = [];
+  let inputStart: { marker: IMarker; x: number } | undefined;
+  let pending: string | undefined;
+
+  const clearInput = () => {
+    inputStart?.marker.dispose();
+    inputStart = undefined;
+  };
+
+  const commit = (code?: string) => {
+    if (pending !== undefined && code !== NOT_FOUND) opts.onCommand(pending);
+    pending = undefined;
+  };
+
+  /** The command between the input start and the cursor, or undefined if it isn't one line. */
+  const readCommand = (): string | undefined => {
+    const buf = xterm.buffer.active;
+    if (!inputStart || inputStart.marker.line < 0) return;
+    const first = inputStart.marker.line;
+    const cursor = buf.baseY + buf.cursorY;
+    let text = "";
+    for (let y = first; y <= cursor && y < first + MAX_COMMAND_ROWS; y++) {
+      const line = buf.getLine(y);
+      if (!line) break;
+      if (y > first && !line.isWrapped) {
+        // A real line break: whatever follows (the cursor's empty row aside) is another line.
+        if (line.translateToString(true).trim() || y < cursor) return;
+        break;
+      }
+      text += line.translateToString(
+        y === cursor,
+        y === first ? inputStart.x : 0,
+      );
+    }
+    const command = text.trimEnd();
+    if (
+      !command.trim() ||
+      command.startsWith(" ") ||
+      command.length > MAX_COMMAND
+    )
+      return;
+    return command;
+  };
+
+  const onMark = (data: string): boolean => {
+    if (xterm.buffer.active.type !== "normal") return true;
+    const kind = data.split(";")[0];
+    if (kind === "A") {
+      commit();
+      clearInput();
+      const marker = xterm.registerMarker(0);
+      if (marker) {
+        prompts.push(marker);
+        if (prompts.length > MAX_PROMPTS) prompts.shift()?.dispose();
+      }
+    } else if (kind === "B") {
+      commit();
+      clearInput();
+      const marker = xterm.registerMarker(0);
+      if (marker) inputStart = { marker, x: xterm.buffer.active.cursorX };
+    } else if (kind === "C") {
+      pending = readCommand();
+      clearInput();
+    } else if (kind === "D") commit(data.split(";")[1]);
+    return true;
+  };
+
+  const subs: IDisposable[] = [xterm.parser.registerOscHandler(133, onMark)];
+
+  return {
+    input() {
+      const buf = xterm.buffer.active;
+      if (!inputStart || buf.type !== "normal") return null;
+      if (inputStart.marker.line !== buf.baseY + buf.cursorY) return null;
+      const line = buf.getLine(inputStart.marker.line);
+      if (!line || buf.cursorX < inputStart.x) return null;
+      // Anything printed after the cursor means it's mid-line.
+      if (line.translateToString(true, buf.cursorX)) return null;
+      return line.translateToString(false, inputStart.x, buf.cursorX);
+    },
+    jump(direction) {
+      const live = prompts.filter((m) => m.line >= 0);
+      if (!live.length) return false;
+      const top = xterm.buffer.active.viewportY;
+      const target =
+        direction < 0
+          ? live.filter((m) => m.line < top).at(-1)
+          : live.find((m) => m.line > top);
+      if (target) xterm.scrollToLine(target.line);
+      return true;
+    },
+    dispose() {
+      for (const s of subs) s.dispose();
+      for (const m of prompts) m.dispose();
+      prompts.length = 0;
+      clearInput();
+      pending = undefined;
+    },
+  };
+}
