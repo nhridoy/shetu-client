@@ -57,7 +57,8 @@ export function attachShellIntegration(
         if (cell?.getWidth()) text += cell.getChars();
       }
     }
-    const command = text.trimEnd();
+    // Only plain spaces are padding; other trailing whitespace (a no-break space) is typed.
+    const command = text.replace(/ +$/, "");
     if (
       !command.trim() ||
       command.startsWith(" ") ||

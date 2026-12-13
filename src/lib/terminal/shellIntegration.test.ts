@@ -93,6 +93,12 @@ describe("recording commands", () => {
     expect(onCommand).not.toHaveBeenCalled();
   });
 
+  it("keeps a trailing no-break space, which bash reads as part of the argument", async () => {
+    const { t, onCommand } = setup();
+    await write(t, run("touch name "));
+    expect(onCommand).toHaveBeenCalledWith("touch name ");
+  });
+
   it("records each command once", async () => {
     const { t, onCommand } = setup();
     await write(t, run("pwd") + run("whoami"));
