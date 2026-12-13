@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { Terminal } from "@xterm/xterm";
 import { describe, expect, it, vi } from "vitest";
-import { attachShellIntegration } from "./shellIntegration";
+import { attachShellIntegration, promptDir } from "./shellIntegration";
 
 const A = "\x1b]133;A\x07";
 const B = "\x1b]133;B\x07";
@@ -406,5 +406,60 @@ describe("without shell marks", () => {
     await key("\x0c", "\x1b[H\x1b[2J$ ls");
     await key("\r", "\r\n");
     expect(onCommand).toHaveBeenCalledWith("ls");
+  });
+});
+
+describe("current folder", () => {
+  it("reads the folder from common prompts", () => {
+    expect(promptDir("u@h:~/src$ ")).toBe("~/src");
+    expect(promptDir("u@h:~$ ")).toBe("~");
+    expect(promptDir("[u@h ~]$ ")).toBe("~");
+    expect(promptDir("h:/etc# ")).toBe("/etc");
+    expect(promptDir("u@h:/var/log/nginx$")).toBe("/var/log/nginx");
+    expect(promptDir("(venv) u@h:~/app$ ")).toBe("~/app");
+  });
+
+  it("finds no folder in prompts that show only its name", () => {
+    expect(promptDir("➜  src ")).toBeNull();
+    expect(promptDir("[u@h src]$ ")).toBeNull();
+    expect(promptDir("% ")).toBeNull();
+    expect(promptDir("$ ")).toBeNull();
+  });
+
+  function typed() {
+    const t = new Terminal({ cols: 60, rows: 5, allowProposedApi: true });
+    const shell = attachShellIntegration(t, {
+      onCommand: vi.fn(),
+      readTyped: () => true,
+    });
+    return { t, shell };
+  }
+
+  it("is the prompt's folder while typing", async () => {
+    const { t, shell } = typed();
+    await write(t, "u@h:~/src$ ");
+    t.input("c", true);
+    await write(t, "c");
+    expect(shell.cwd()).toBe("~/src");
+  });
+
+  it("prefers the folder the shell reported", async () => {
+    const { t, shell } = typed();
+    await write(t, "\x1b]7;file://h/home/u/My%20Docs\x07u@h:~$ ");
+    t.input("c", true);
+    await write(t, "c");
+    expect(shell.cwd()).toBe("/home/u/My Docs");
+  });
+
+  it("reads the folder of a marked prompt", async () => {
+    const { t, shell } = setup(60);
+    await write(t, `${A}h:/etc# ${B}c`);
+    expect(shell.cwd()).toBe("/etc");
+  });
+
+  it("is unknown before anything is typed", async () => {
+    const { t, shell } = typed();
+    await write(t, "u@h:~/src$ ");
+    expect(shell.cwd()).toBeNull();
   });
 });

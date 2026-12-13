@@ -15,9 +15,19 @@ const NOT_FOUND = "127";
  */
 const PROMPT_SIGN = /[$#%>❯➜λ»]/;
 
+/** A full path just before the prompt sign (`u@h:~/src$`, `[u@h ~]$`, `h:/etc#`), or null. */
+const PROMPT_DIR = /(?:^|[:\s[])(~(?:\/[^\s\]]*)?|\/[^\s\]]*)\]?\s*[$#%>]\s*$/;
+
+/** The folder a prompt shows, when it shows the whole path rather than only its name. */
+export function promptDir(prompt: string): string | null {
+  return PROMPT_DIR.exec(prompt)?.[1] ?? null;
+}
+
 export interface ShellIntegration {
   /** Text typed at the prompt so far, or null when not at the end of a prompt's input. */
   input(): string | null;
+  /** The shell's folder: as it last reported it (OSC 7), else as its prompt shows it. */
+  cwd(): string | null;
   /** Scrolls to the previous (-1) or next (1) prompt; false when there are none. */
   jump(direction: -1 | 1): boolean;
   dispose(): void;
@@ -45,6 +55,8 @@ export function attachShellIntegration(
   let marked = false;
   /** The next key starts a new input. */
   let awaiting = true;
+  /** The folder the shell last reported with OSC 7. */
+  let reported: string | null = null;
 
   const clearInput = () => {
     inputStart?.marker.dispose();
@@ -188,6 +200,13 @@ export function attachShellIntegration(
   let cols = xterm.cols;
   const subs: IDisposable[] = [
     xterm.parser.registerOscHandler(133, onMark),
+    xterm.parser.registerOscHandler(7, (data) => {
+      const path = /^file:\/\/[^/]*(\/.*)$/.exec(data)?.[1];
+      try {
+        if (path) reported = decodeURIComponent(path);
+      } catch {}
+      return true;
+    }),
     // A width change reflows rows, so the saved input column no longer points at the input.
     xterm.onResize((size) => {
       if (size.cols !== cols) clearInput();
@@ -207,6 +226,12 @@ export function attachShellIntegration(
         buf.getLine(row)?.translateToString(false, inputStart.x, buf.cursorX) ??
         null
       );
+    },
+    cwd() {
+      if (reported) return reported;
+      const row = startRow();
+      if (!inputStart || row === undefined) return null;
+      return promptDir(rowText(row, inputStart.x));
     },
     jump(direction) {
       const live = prompts.filter((m) => m.line >= 0);
