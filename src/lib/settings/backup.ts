@@ -1,4 +1,5 @@
 import { isColorScheme, MAX_SCHEMES } from "@/lib/terminal/colorSchemes";
+import { isHighlightRule, MAX_HIGHLIGHT_RULES } from "@/lib/terminal/highlight";
 import {
   type AppSettings,
   SCHEME_CHOICE,
@@ -54,6 +55,12 @@ const PORTABLE: { [K in keyof AppSettings]?: (v: unknown) => boolean } = {
     v.length <= MAX_SCHEMES &&
     v.every(isColorScheme) &&
     new Set(v.map((s) => s.id)).size === v.length,
+  highlightEnabled: bool,
+  highlightRules: (v) =>
+    Array.isArray(v) &&
+    v.length <= MAX_HIGHLIGHT_RULES &&
+    v.every(isHighlightRule) &&
+    new Set(v.map((r) => r.id)).size === v.length,
 };
 
 export interface SettingsBackup {

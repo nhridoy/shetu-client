@@ -139,6 +139,38 @@ describe("terminal color schemes in a backup", () => {
   });
 });
 
+describe("keyword highlighting backup", () => {
+  const rule = {
+    id: "k1",
+    pattern: "boom",
+    regex: true,
+    caseSensitive: true,
+    color: "#00ff00",
+    notify: false,
+  };
+
+  it("round-trips the switch and rules and skips a list with a bad rule", async () => {
+    useSettingsStore.setState({
+      settings: { ...defaults, highlightEnabled: true, highlightRules: [rule] },
+    });
+    const b = buildBackup();
+    expect(b.settings.highlightEnabled).toBe(true);
+    expect(b.settings.highlightRules).toEqual([rule]);
+
+    const result = await applyBackup({
+      app: "shetu",
+      version: 1,
+      settings: {
+        highlightEnabled: "yes" as never,
+        highlightRules: [rule, { ...rule, id: "k2", color: "green" }],
+      },
+      shortcuts: {},
+    });
+    expect(result.skipped).toBe(2);
+    expect(useSettingsStore.getState().settings.highlightRules).toEqual([rule]);
+  });
+});
+
 describe("applyBackup", () => {
   it("applies valid values and skips invalid ones", async () => {
     const result = await applyBackup({
