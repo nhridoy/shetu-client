@@ -28,6 +28,7 @@ const m = vi.hoisted(() => ({
   snippetListeners: [] as (() => void)[],
   historyListeners: [] as (() => void)[],
   toast: vi.fn(),
+  cwd: "~/src" as string | null,
 }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 vi.mock("@tauri-apps/api/event", () => ({
@@ -50,6 +51,7 @@ vi.mock("./shellIntegration", () => ({
       jump: vi.fn(() => false),
       dispose: vi.fn(),
       input: () => "git st",
+      cwd: () => m.cwd,
     };
     m.shells.push(s);
     return s;
@@ -113,6 +115,7 @@ vi.mock("@xterm/addon-fit", () => ({ FitAddon: class {} }));
 vi.mock("@xterm/addon-web-links", () => ({ WebLinksAddon: class {} }));
 vi.mock("@xterm/addon-search", () => ({ SearchAddon: class {} }));
 
+import { invoke } from "@tauri-apps/api/core";
 import { useSettingsStore } from "@/stores/settings/settingsStore";
 import {
   destroySession,
@@ -192,10 +195,56 @@ describe("shell integration in sessions", () => {
     expect(s?.suggest("git st")).toEqual([
       { text: "git status", source: "history" },
     ]);
-    expect(m.suggest).toHaveBeenCalledWith("h1", "git st");
+    expect(m.suggest).toHaveBeenCalledWith("h1", "git st", []);
     session.send = vi.fn();
     s?.send("atus");
     expect(session.send).toHaveBeenCalledWith("atus");
+  });
+
+  it("offers paths listed in the pane's own session", async () => {
+    vi.mocked(invoke).mockResolvedValue([{ name: "app", dir: true }]);
+    const { session, suggest } = open();
+    const s = suggest();
+    const redraw = vi.fn();
+    s?.onSourcesChange(redraw);
+    s?.suggest("cd ");
+    await vi.waitFor(() => expect(redraw).toHaveBeenCalled());
+    expect(invoke).toHaveBeenCalledWith("shell_list_dir", {
+      sessionId: session.params.paneId,
+      cwd: "~/src",
+      dir: "",
+    });
+    s?.suggest("cd ");
+    expect(m.suggest).toHaveBeenLastCalledWith("h1", "cd ", [
+      expect.objectContaining({ text: "cd app/", source: "folder" }),
+    ]);
+  });
+
+  it("lists a local shell's paths without a folder from its prompt", async () => {
+    vi.mocked(invoke).mockResolvedValue([]);
+    m.cwd = null;
+    const { suggest } = open({ hostId: "local_5", connectionType: "local" });
+    suggest()?.suggest("cd ");
+    m.cwd = "~/src";
+    await vi.waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith("shell_list_dir", {
+        sessionId: expect.any(String),
+        cwd: null,
+        dir: "",
+      }),
+    );
+  });
+
+  it("offers no paths on serial or Telnet", () => {
+    vi.mocked(invoke).mockClear();
+    const { session, suggest } = open();
+    session.params.connectionType = "telnet";
+    suggest()?.suggest("cd ");
+    expect(invoke).not.toHaveBeenCalledWith(
+      "shell_list_dir",
+      expect.anything(),
+    );
+    expect(m.suggest).toHaveBeenLastCalledWith("h1", "cd ", []);
   });
 
   it("redraws when history or snippets arrive", () => {

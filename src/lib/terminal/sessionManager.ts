@@ -22,6 +22,7 @@ import { loadFonts, ringBell, xtermOptions } from "./appearance";
 import { resolveTerminalTheme } from "./colorSchemes";
 import { historyKey, onHistoryChange, recordCommand } from "./commandHistory";
 import { attachHighlighter, type Highlighter } from "./highlight";
+import { createPathSuggestions, type DirEntry } from "./pathSuggestions";
 import {
   dropPendingCredentials,
   forgetSession,
@@ -831,17 +832,37 @@ function startHighlighting(session: Session) {
 }
 
 function startSuggestMenu(session: Session) {
+  const paths = createPathSuggestions({
+    list: async (cwd, dir) => {
+      const { invoke } = await import("@tauri-apps/api/core");
+      return invoke<DirEntry[]>("shell_list_dir", {
+        sessionId: session.params.paneId,
+        cwd,
+        dir,
+      });
+    },
+    cwd: session.shell.cwd,
+    // A local shell's folder comes from the shell process itself.
+    needsCwd: session.params.connectionType !== "local",
+  });
   session.suggestMenu = attachSuggestMenu(session.xterm, {
     container: session.container,
     input: session.shell.input,
-    suggest: (prefix) => suggest(historyKey(session.params), prefix),
+    suggest: (prefix) => {
+      const kind = session.params.connectionType;
+      const shell = kind !== "serial" && kind !== "telnet";
+      const rows = shell ? paths.matches(prefix) : [];
+      return suggest(historyKey(session.params), prefix, rows);
+    },
     send: (text) => sendInput(session, text),
     onSourcesChange: (cb) => {
       const stopHistory = onHistoryChange(cb);
       const stopSnippets = onSnippetsChange(cb);
+      const stopPaths = paths.onChange(cb);
       return () => {
         stopHistory();
         stopSnippets();
+        stopPaths();
       };
     },
   });
