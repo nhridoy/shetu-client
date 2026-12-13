@@ -50,14 +50,47 @@ describe("matching", () => {
     "((ab)*)+",
     "(?:x+){2,}",
     "(a*){3}",
+    "(?:(?:a|aa))+$",
   ])("refuses %s, which can take forever on some output", (pattern) => {
     const risky = rule({ pattern, regex: true });
     expect(ruleError(risky)).toMatch(/take forever/);
     expect(compileRules([risky])).toEqual([]);
   });
 
+  it.each(["a*a*a*b", ".*a.*b.*c", "a{1,50}a{1,50}a{1,50}b"])(
+    "refuses %s, whose long repeats take seconds on some output",
+    (pattern) => {
+      const risky = rule({ pattern, regex: true });
+      expect(ruleError(risky)).toMatch(/run long/);
+      expect(compileRules([risky])).toEqual([]);
+    },
+  );
+
+  it("stops using a rule that took too long on one line", () => {
+    const compiled = compileRules([
+      rule({ pattern: "slow" }),
+      rule({ id: "b", pattern: "ok" }),
+    ]);
+    const now = vi
+      .spyOn(performance, "now")
+      .mockReturnValueOnce(0)
+      .mockReturnValueOnce(100)
+      .mockReturnValue(100);
+    try {
+      const text = "slow ok";
+      const found = () =>
+        findMatches(text, compiled).map((m) => text.slice(m.start, m.end));
+      expect(found()).toEqual(["slow", "ok"]);
+      expect(found()).toEqual(["ok"]);
+    } finally {
+      now.mockRestore();
+    }
+  });
+
   it.each([
     "\\d+\\.\\d+",
+    ".*error.*",
+    "\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}",
     "fail(ed|ure)?",
     "[(a+)]+",
     "\\(a+\\)+",
@@ -426,6 +459,39 @@ describe("attachHighlighter", () => {
     });
     await write(t, `${"a ".repeat(60)}boom\r\n`);
     expect(onNotify).toHaveBeenCalledTimes(1);
+  });
+
+  it("counts lines finished while no rule applied as noticed", async () => {
+    const t = term();
+    const onNotify = vi.fn();
+    const h = attachHighlighter(t, { rules: [], onNotify });
+    await write(t, "error\r\n");
+    h.refresh([rule({ notify: true })]);
+    await write(t, "next\r\n");
+    expect(onNotify).not.toHaveBeenCalled();
+  });
+
+  it("doesn't notify again for a finished line the cursor moved back over", async () => {
+    const t = term();
+    const onNotify = vi.fn();
+    const h = attachHighlighter(t, {
+      rules: [rule({ notify: true })],
+      onNotify,
+    });
+    await write(t, "error\r\n");
+    await write(t, "\x1b[1A");
+    h.refresh([rule({ notify: true })]);
+    await write(t, "\x1b[1B");
+    expect(onNotify).toHaveBeenCalledTimes(1);
+  });
+
+  it("notifies for new output after the screen is cleared", async () => {
+    const t = term();
+    const onNotify = vi.fn();
+    attachHighlighter(t, { rules: [rule({ notify: true })], onNotify });
+    await write(t, "a\r\nb\r\nc\r\n");
+    await write(t, "\x1b[H\x1b[2Jerror\r\n");
+    expect(onNotify).toHaveBeenCalledWith("error");
   });
 
   it("switched on inside vim, raises no notices for older output on return", async () => {

@@ -22,7 +22,11 @@ export interface HighlightRule {
 export const MAX_HIGHLIGHT_RULES = 50;
 export const MAX_PATTERN = 200;
 const MAX_MATCHES_PER_LINE = 50;
-const MAX_LINE_CHARS = 2000;
+// Bounds how long one expression can run on one row; rows are as wide as the terminal.
+// shortcut: text past column 500 isn't matched, raise it if wider terminals are common.
+const MAX_LINE_CHARS = 500;
+/** A rule whose expression runs this long on one row is dropped until rules change. */
+const SLOW_MS = 50;
 // shortcut: a burst or rescan looks at the newest 5000 lines only, raise it if older scrollback must be colored.
 const MAX_SCAN_LINES = 5000;
 // Every marker is shifted on each scrollback trim, so thousands of them stall heavy output.
@@ -68,6 +72,7 @@ export function isHighlightRule(v: unknown): v is HighlightRule {
 export interface CompiledRule {
   rule: HighlightRule;
   re: RegExp;
+  slow?: boolean;
 }
 
 function compile(rule: HighlightRule): RegExp {
@@ -106,10 +111,30 @@ export function backtracksBadly(source: string): boolean {
       const group = groups.pop() as (typeof groups)[number];
       const repeated = repeatAt(source, i + 1) > 0;
       if (repeated && (group.repeats || group.alternates)) return true;
-      if (repeated || group.repeats) groups[groups.length - 1].repeats = true;
+      const parent = groups[groups.length - 1];
+      if (repeated || group.repeats) parent.repeats = true;
+      if (group.alternates) parent.alternates = true;
     } else if (repeatAt(source, i)) top.repeats = true;
   }
   return false;
+}
+
+/** Count of repeats that can run long: `*`, `+`, `{n,}`, or `{n,m}` with m of 10 or more. */
+function longRepeats(source: string): number {
+  let count = 0;
+  for (let i = 0; i < source.length; i++) {
+    const c = source[i];
+    if (c === "\\") i++;
+    else if (c === "[") {
+      for (i++; i < source.length && source[i] !== "]"; i++)
+        if (source[i] === "\\") i++;
+    } else if (c === "*" || c === "+") count++;
+    else if (c === "{") {
+      const brace = /^\{\d+,(\d*)\}/.exec(source.slice(i));
+      if (brace && (brace[1] === "" || Number(brace[1]) >= 10)) count++;
+    }
+  }
+  return count;
 }
 
 /** Why a rule's expression can't be used, or null when it can (or is still empty). */
@@ -120,9 +145,13 @@ export function ruleError(rule: HighlightRule): string | null {
   } catch (e) {
     return e instanceof Error ? e.message : String(e);
   }
-  return rule.regex && backtracksBadly(rule.pattern)
-    ? "it repeats a group that itself repeats or has alternatives, which can take forever on some output"
-    : null;
+  if (!rule.regex) return null;
+  if (backtracksBadly(rule.pattern))
+    return "it repeats a group that itself repeats or has alternatives, which can take forever on some output";
+  // Each long repeat multiplies the work on a row that almost matches.
+  if (longRepeats(rule.pattern) > 2)
+    return "it has more than two repeats that can run long (*, + or a count of 10 or more), which can take seconds on some output";
+  return null;
 }
 
 /** Rules ready to match; empty and invalid ones are left out. */
@@ -149,7 +178,10 @@ export function findMatches(text: string, compiled: CompiledRule[]): Match[] {
     ...compiled.filter((c) => c.rule.notify),
     ...compiled.filter((c) => !c.rule.notify),
   ];
-  for (const { rule, re } of ordered) {
+  for (const c of ordered) {
+    if (c.slow) continue;
+    const { rule, re } = c;
+    const started = performance.now();
     re.lastIndex = 0;
     for (let m = re.exec(line); m; m = re.exec(line)) {
       if (m[0] === "") {
@@ -159,6 +191,8 @@ export function findMatches(text: string, compiled: CompiledRule[]): Match[] {
       out.push({ start: m.index, end: m.index + m[0].length, rule });
       if (out.length >= MAX_MATCHES_PER_LINE) return out;
     }
+    // One run can't be stopped, but a rule this slow won't get another.
+    if (performance.now() - started > SLOW_MS) c.slow = true;
   }
   return out;
 }
@@ -214,7 +248,7 @@ export interface Highlighter {
 /**
  * Colors rule matches in a terminal's output with decorations (the text itself is untouched).
  * Rows still on screen can be rewritten, so they're rescanned after every write. A finished
- * line notifies once: rows above the cursor at the previous scan count as already noticed,
+ * line notifies once: rows above the lowest cursor row so far count as already noticed,
  * so rescans (rule edits, resizes, screen switches) never repeat or invent notices.
  */
 export function attachHighlighter(
@@ -228,7 +262,7 @@ export function attachHighlighter(
   const live = new Set<Entry>();
   /** First row that was still on screen at the last scan; unset means rescan. */
   let scanFrom: IMarker | undefined;
-  /** The cursor row at the last scan: rows above it were finished and have been noticed. */
+  /** The lowest cursor row seen so far: rows above it were finished and have been noticed. */
   // Unset (attached on the alternate screen) means every finished row counts as noticed.
   let seen: IMarker | undefined =
     xterm.buffer.active.type === "normal" ? xterm.registerMarker(0) : undefined;
@@ -248,11 +282,18 @@ export function attachHighlighter(
     scanFrom = undefined;
   };
 
+  // Only moves down, so a cursor moving back up doesn't turn finished lines into new ones.
+  const markSeen = (cursor: number) => {
+    if (seen && seen.line >= cursor) return;
+    seen?.dispose();
+    seen = xterm.registerMarker(0);
+  };
+
   const scan = () => {
     const buf = xterm.buffer.active;
-    if (disposed || settleTimer || !compiled.length || buf.type !== "normal")
-      return;
+    if (disposed || settleTimer || buf.type !== "normal") return;
     const cursor = buf.baseY + buf.cursorY;
+    if (!compiled.length) return markSeen(cursor);
     const end = buf.length;
     // A trimmed-away marker reads -1: everything left is newer than it.
     const noticedBelow = seen ? seen.line : Number.POSITIVE_INFINITY;
@@ -315,14 +356,17 @@ export function attachHighlighter(
     for (const e of live) if (e.marker.line < buf.baseY) live.delete(e);
     scanFrom?.dispose();
     scanFrom = xterm.registerMarker(buf.baseY - cursor);
-    seen?.dispose();
-    seen = xterm.registerMarker(0);
+    markSeen(cursor);
+  };
+
+  const rescan = () => {
+    dropAll();
+    scan();
   };
 
   const refresh = () => {
     compiled = compileRules(rules);
-    dropAll();
-    scan();
+    rescan();
   };
 
   // Resizes and screen switches come in bursts (a window drag, a program flipping screens),
@@ -331,7 +375,7 @@ export function attachHighlighter(
     clearTimeout(settleTimer);
     settleTimer = setTimeout(() => {
       settleTimer = undefined;
-      refresh();
+      rescan();
     }, SETTLE_MS);
   };
 

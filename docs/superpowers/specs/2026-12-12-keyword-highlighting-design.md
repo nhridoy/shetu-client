@@ -38,12 +38,13 @@ look away from a long-running command.
   - `lineText(line, cols)`: the line's text and, per character, its cell column (wide characters
     take two cells).
   - `findMatches(text, compiled)`: matches per rule, empty matches skipped, at most 50 per line,
-    lines longer than 2000 characters are cut there.
+    text past 500 characters is left out. A rule that runs longer than 50 ms on one row is
+    dropped until the rules change.
   - `attachHighlighter(xterm, { rules, onNotify })`: scans lines from the first one not yet
     complete to the cursor line after each parsed write; the cursor line is rescanned until it is
     complete. `refresh(rules)` disposes all decorations and rescans the buffer; it also runs on
-    attach and once resizes or screen switches settle (150 ms). Rows above the cursor at the
-    previous scan count as noticed, so rescans never repeat or invent notices.
+    attach and once resizes or screen switches settle (150 ms). Rows above the lowest cursor row
+    so far count as noticed, so rescans never repeat or invent notices.
 - `sessionManager` attaches one highlighter per terminal, refreshes them (debounced 300 ms) when
   the switch or rules change, and shows `toast` notices.
 - Settings `highlightEnabled: boolean`, `highlightRules: HighlightRule[]`, cleaned on load and
@@ -53,8 +54,11 @@ look away from a long-running command.
 
 - A match that wraps onto the next row isn't found (each row is scanned on its own).
 - An expression that repeats a group which itself repeats or has alternatives (`(a+)+`,
-  `(a|aa)*`) is refused: it can backtrack for ever on a line a host prints. Expressions with
-  many adjacent unbounded repeats (`.*.*.*.*x`) can still be slow on long rows.
+  `(a|aa)*`) is refused: it can backtrack for ever on a line a host prints. So is one with more
+  than two long repeats (`*`, `+`, or a count of 10 or more), whose work multiplies on a row
+  that almost matches. Other shapes can still be slow; a rule that takes over 50 ms on one row
+  is dropped until the rules change, so it costs that pause once, not on every row.
+- Text past column 500 isn't matched.
 - Only the newest 1000 matching lines keep their colors, and a rescan (rule change, resize,
   return from the alternate screen) reads the newest 5000 lines: every colored line holds a
   marker that xterm shifts on each scrollback trim, and thousands of them stall heavy output.
