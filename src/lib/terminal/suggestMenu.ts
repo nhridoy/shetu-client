@@ -1,0 +1,184 @@
+import type { IDisposable, Terminal } from "@xterm/xterm";
+import { createElement } from "react";
+import { flushSync } from "react-dom";
+import { createRoot } from "react-dom/client";
+import SuggestMenuView from "@/components/terminal/shell/SuggestMenu";
+import type { Suggestion } from "./suggestions";
+
+const ROW = 28;
+const VISIBLE = 8;
+const MIN_WIDTH = 280;
+
+export interface SuggestMenu {
+  /** Handles a key while the list is open; true when the key was used. */
+  handleKey(e: KeyboardEvent): boolean;
+  dispose(): void;
+}
+
+/**
+ * A list of commands at the cursor that finish what was typed. While it is open, ↑/↓ move
+ * the highlight, Tab types the rest of it and Esc closes it; every other key, Enter included,
+ * goes to the shell.
+ */
+export function attachSuggestMenu(
+  xterm: Terminal,
+  opts: {
+    container: HTMLElement;
+    /** What's typed at the prompt, or null when not at its end. */
+    input: () => string | null;
+    suggest: (prefix: string) => Suggestion[];
+    send: (text: string) => void;
+    /** Subscribes to sources arriving late (history, snippets); returns the unsubscribe. */
+    onSourcesChange?: (cb: () => void) => () => void;
+  },
+): SuggestMenu {
+  const { container } = opts;
+  const host = document.createElement("div");
+  host.dataset.suggestMenu = "";
+  host.style.position = "absolute";
+  host.style.zIndex = "20";
+  host.hidden = true;
+  if (!container.style.position) container.style.position = "relative";
+  container.appendChild(host);
+  const root = createRoot(host);
+
+  let items: Suggestion[] = [];
+  let selected = 0;
+  let typed = "";
+  /** Closed with Esc: stays closed until the next printable key. */
+  let dismissed = false;
+  let disposed = false;
+
+  const place = () => {
+    const screen = container.querySelector<HTMLElement>(".xterm-screen");
+    if (!screen) return;
+    const cellW = screen.clientWidth / xterm.cols;
+    const cellH = screen.clientHeight / xterm.rows;
+    const { cursorX, cursorY } = xterm.buffer.active;
+    const height = Math.min(items.length, VISIBLE) * ROW + 10;
+    let top = screen.offsetTop + (cursorY + 1) * cellH;
+    // Above the cursor when the list wouldn't fit below it.
+    if (top + height > container.clientHeight && cursorY * cellH >= height)
+      top = screen.offsetTop + cursorY * cellH - height;
+    const left = screen.offsetLeft + cursorX * cellW;
+    host.style.top = `${top}px`;
+    host.style.left = `${Math.max(0, Math.min(left, container.clientWidth - MIN_WIDTH))}px`;
+  };
+
+  const render = () => {
+    if (disposed) return;
+    if (!items.length) {
+      host.hidden = true;
+      flushSync(() => root.render(null));
+      return;
+    }
+    place();
+    host.hidden = false;
+    flushSync(() =>
+      root.render(
+        createElement(SuggestMenuView, {
+          items,
+          selected,
+          typed,
+          fontFamily: xterm.options.fontFamily,
+          onPick: pick,
+          onHover: (i: number) => {
+            selected = i;
+            render();
+          },
+        }),
+      ),
+    );
+  };
+
+  const close = () => {
+    items = [];
+    render();
+  };
+
+  const focused = () =>
+    !!xterm.textarea && document.activeElement === xterm.textarea;
+
+  const update = () => {
+    if (disposed) return;
+    const buf = xterm.buffer.active;
+    const input = opts.input();
+    if (
+      dismissed ||
+      !input ||
+      !focused() ||
+      buf.type !== "normal" ||
+      buf.viewportY !== buf.baseY
+    )
+      return close();
+    const next = opts.suggest(input);
+    if (input !== typed) selected = 0;
+    typed = input;
+    items = next;
+    selected = Math.min(selected, Math.max(0, items.length - 1));
+    render();
+  };
+
+  function pick(index: number) {
+    const item = items[index];
+    // The line may have changed since the list was drawn.
+    const input = opts.input();
+    close();
+    xterm.focus();
+    if (!item || input === null || !item.text.startsWith(input)) return;
+    opts.send(
+      item.text.slice(input.length) + (item.source === "command" ? " " : ""),
+    );
+  }
+
+  const onFocusOut = () => close();
+  const onFocusIn = () => update();
+  container.addEventListener("focusout", onFocusOut);
+  container.addEventListener("focusin", onFocusIn);
+
+  const subs: IDisposable[] = [
+    xterm.onWriteParsed(update),
+    xterm.onCursorMove(update),
+    xterm.onScroll(update),
+    xterm.onResize(close),
+    xterm.onData((data) => {
+      if (dismissed && data.length === 1 && data >= " " && data !== "\x7f")
+        dismissed = false;
+    }),
+  ];
+  const stopSources = opts.onSourcesChange?.(update);
+
+  return {
+    handleKey(e) {
+      if (e.type !== "keydown" || host.hidden || !items.length) return false;
+      // An input method uses these keys inside its own candidate list.
+      if (e.isComposing || e.keyCode === 229) return false;
+      if (e.ctrlKey || e.altKey || e.metaKey || e.shiftKey) return false;
+      if (e.key === "Enter") {
+        close();
+        return false;
+      }
+      if (e.key === "ArrowDown")
+        selected = Math.min(selected + 1, items.length - 1);
+      else if (e.key === "ArrowUp") selected = Math.max(selected - 1, 0);
+      else if (e.key === "Tab") pick(selected);
+      else if (e.key === "Escape") {
+        dismissed = true;
+        close();
+      } else return false;
+      // Without this, Tab would move focus out of the terminal.
+      e.preventDefault();
+      if (e.key.startsWith("Arrow")) render();
+      return true;
+    },
+    dispose() {
+      disposed = true;
+      for (const s of subs) s.dispose();
+      stopSources?.();
+      container.removeEventListener("focusout", onFocusOut);
+      container.removeEventListener("focusin", onFocusIn);
+      root.unmount();
+      host.remove();
+    },
+  };
+}

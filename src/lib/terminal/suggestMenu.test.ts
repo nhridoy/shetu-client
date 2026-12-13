@@ -1,0 +1,176 @@
+// @vitest-environment happy-dom
+import { Terminal } from "@xterm/xterm";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { Suggestion } from "./suggestions";
+import { attachSuggestMenu, type SuggestMenu } from "./suggestMenu";
+
+const write = (t: Terminal, data: string) =>
+  new Promise<void>((r) => t.write(data, r));
+
+const ITEMS: Suggestion[] = [
+  { text: "git status", source: "history" },
+  { text: "git pull --rebase", source: "snippet", detail: "pull" },
+  { text: "git", source: "command", detail: "version control" },
+];
+
+let cleanup: (() => void) | undefined;
+afterEach(() => {
+  cleanup?.();
+  cleanup = undefined;
+  document.body.innerHTML = "";
+});
+
+function setup(items: Suggestion[] = ITEMS) {
+  const container = document.body.appendChild(document.createElement("div"));
+  const t = new Terminal({ cols: 40, rows: 10, allowProposedApi: true });
+  t.open(container);
+  t.focus();
+  const state = { input: null as string | null, items };
+  const send = vi.fn();
+  const menu: SuggestMenu = attachSuggestMenu(t, {
+    container,
+    input: () => state.input,
+    suggest: (p) =>
+      state.items.filter(
+        (s) => s.text.startsWith(p) && s.text.length > p.length,
+      ),
+    send,
+  });
+  cleanup = () => {
+    menu.dispose();
+    t.dispose();
+  };
+  /** The shell echoes what was typed, which redraws the list. */
+  const type = async (text: string) => {
+    state.input = (state.input ?? "") + text;
+    t.input(text, true);
+    await write(t, text);
+  };
+  const options = () =>
+    [...container.querySelectorAll('[role="option"]')] as HTMLElement[];
+  const selected = () =>
+    options().findIndex((o) => o.getAttribute("aria-selected") === "true");
+  const listbox = () =>
+    container.querySelector('[role="listbox"]') as HTMLElement | null;
+  return { t, container, state, send, menu, type, options, selected, listbox };
+}
+
+const key = (k: string, mods: Partial<KeyboardEventInit> = {}) =>
+  new KeyboardEvent("keydown", { key: k, cancelable: true, ...mods });
+
+describe("suggestion list", () => {
+  it("opens with the first row selected once something is typed", async () => {
+    const { t, type, options, selected, listbox } = setup();
+    await write(t, "$ ");
+    expect(listbox()).toBeNull();
+    await type("gi");
+    expect(options().map((o) => o.textContent)).toEqual([
+      expect.stringContaining("git status"),
+      expect.stringContaining("git pull --rebase"),
+      expect.stringContaining("git"),
+    ]);
+    expect(options()[1].textContent).toContain("pull");
+    expect(selected()).toBe(0);
+  });
+
+  it("stays closed with nothing to offer", async () => {
+    const { t, type, listbox } = setup();
+    await write(t, "$ ");
+    await type("zz");
+    expect(listbox()).toBeNull();
+  });
+
+  it("moves the highlight with ↑ and ↓ without wrapping", async () => {
+    const { t, type, menu, selected } = setup();
+    await write(t, "$ ");
+    await type("gi");
+    expect(menu.handleKey(key("ArrowUp"))).toBe(true);
+    expect(selected()).toBe(0);
+    for (let i = 0; i < 5; i++) menu.handleKey(key("ArrowDown"));
+    expect(selected()).toBe(2);
+  });
+
+  it("types the rest of the highlighted item on Tab", async () => {
+    const { t, type, menu, send, listbox } = setup();
+    await write(t, "$ ");
+    await type("gi");
+    menu.handleKey(key("ArrowDown"));
+    const tab = key("Tab");
+    expect(menu.handleKey(tab)).toBe(true);
+    expect(tab.defaultPrevented).toBe(true);
+    expect(send).toHaveBeenCalledWith("t pull --rebase");
+    expect(listbox()).toBeNull();
+  });
+
+  it("adds a space after a built-in command", async () => {
+    const { t, type, menu, send } = setup([
+      { text: "git", source: "command", detail: "version control" },
+    ]);
+    await write(t, "$ ");
+    await type("g");
+    menu.handleKey(key("Tab"));
+    expect(send).toHaveBeenCalledWith("it ");
+  });
+
+  it("closes on Esc until the next printable key", async () => {
+    const { t, type, menu, listbox } = setup();
+    await write(t, "$ ");
+    await type("g");
+    expect(menu.handleKey(key("Escape"))).toBe(true);
+    expect(listbox()).toBeNull();
+    await write(t, "");
+    expect(listbox()).toBeNull();
+    await type("i");
+    expect(listbox()).not.toBeNull();
+  });
+
+  it("leaves Enter to the shell and closes", async () => {
+    const { t, type, menu, send, listbox } = setup();
+    await write(t, "$ ");
+    await type("gi");
+    expect(menu.handleKey(key("Enter"))).toBe(false);
+    expect(send).not.toHaveBeenCalled();
+    expect(listbox()).toBeNull();
+  });
+
+  it("takes no keys while closed", async () => {
+    const { t, menu } = setup();
+    await write(t, "$ ");
+    for (const k of ["Tab", "ArrowUp", "ArrowDown", "Escape"])
+      expect(menu.handleKey(key(k))).toBe(false);
+  });
+
+  it("leaves modified keys and input methods alone", async () => {
+    const { t, type, menu } = setup();
+    await write(t, "$ ");
+    await type("gi");
+    expect(menu.handleKey(key("Tab", { ctrlKey: true }))).toBe(false);
+    expect(menu.handleKey(key("Tab", { shiftKey: true }))).toBe(false);
+    expect(menu.handleKey(key("ArrowDown", { isComposing: true }))).toBe(false);
+  });
+
+  it("types an item that is clicked", async () => {
+    const { t, type, options, send } = setup();
+    await write(t, "$ ");
+    await type("gi");
+    options()[0].click();
+    expect(send).toHaveBeenCalledWith("t status");
+  });
+
+  it("hides when the terminal loses focus", async () => {
+    const { t, type, listbox } = setup();
+    await write(t, "$ ");
+    await type("gi");
+    t.blur();
+    expect(listbox()).toBeNull();
+  });
+
+  it("is removed from the page on dispose", async () => {
+    const { t, type, menu, container } = setup();
+    await write(t, "$ ");
+    await type("gi");
+    menu.dispose();
+    expect(container.querySelector('[role="listbox"]')).toBeNull();
+    expect(container.querySelector("[data-suggest-menu]")).toBeNull();
+  });
+});
