@@ -19,7 +19,7 @@ export interface Suggestion {
 /**
  * What to offer for `prefix` on the host `hostKey`: `paths` for the argument being typed, its
  * own history, then snippets, then other hosts' history, then built-in commands while the
- * first word is typed, with the programs `installed` where the shell runs.
+ * first word is typed, then the other programs `installed` where the shell runs.
  */
 export function suggest(
   hostKey: string,
@@ -42,9 +42,12 @@ export function suggest(
   if (!prefix.includes(" ")) {
     const adds = (name: string) =>
       name.length > prefix.length && name.startsWith(prefix);
-    const names = [...COMMANDS.map((c) => c.name), ...installed].filter(adds);
-    for (const name of [...new Set(names)].sort())
-      all.push({ text: name, source: "command", detail: DESCRIBED.get(name) });
+    // Ours first: a few hundred installed `g…` names would otherwise crowd out `git`.
+    for (const c of COMMANDS)
+      if (adds(c.name))
+        all.push({ text: c.name, source: "command", detail: c.description });
+    for (const name of [...installed].filter(adds).sort())
+      if (!DESCRIBED.has(name)) all.push({ text: name, source: "command" });
   }
   const seen = new Set<string>();
   return all.filter((s) => !seen.has(s.text) && seen.add(s.text)).slice(0, MAX);

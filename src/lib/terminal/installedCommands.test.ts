@@ -42,6 +42,39 @@ describe("installed commands", () => {
     expect(list).toHaveBeenCalledTimes(2);
   });
 
+  it("waits as long as it's told between listings", async () => {
+    const list = vi.fn(() => Promise.resolve(["claude"]));
+    const installed = createInstalledCommands(list, 600_000);
+    installed.names();
+    await settle();
+    vi.advanceTimersByTime(300_000);
+    installed.names();
+    expect(list).toHaveBeenCalledTimes(1);
+    vi.advanceTimersByTime(300_000);
+    installed.names();
+    expect(list).toHaveBeenCalledTimes(2);
+  });
+
+  it("waits twice as long after each failed listing", async () => {
+    const list = vi.fn(() => Promise.reject(new Error("timed out")));
+    const installed = createInstalledCommands(list);
+    installed.names();
+    await settle();
+    vi.advanceTimersByTime(60_000);
+    installed.names();
+    expect(list).toHaveBeenCalledTimes(1);
+    vi.advanceTimersByTime(60_000);
+    installed.names();
+    expect(list).toHaveBeenCalledTimes(2);
+    await settle();
+    vi.advanceTimersByTime(200_000);
+    installed.names();
+    expect(list).toHaveBeenCalledTimes(2);
+    vi.advanceTimersByTime(40_000);
+    installed.names();
+    expect(list).toHaveBeenCalledTimes(3);
+  });
+
   it("keeps the old names when listing again fails, and waits before retrying", async () => {
     const list = vi
       .fn()

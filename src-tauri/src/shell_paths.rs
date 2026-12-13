@@ -117,6 +117,16 @@ pub fn commands_in(dir: &Path) -> Vec<String> {
         .collect()
 }
 
+/// The folders that exist, each once, in order.
+fn distinct_dirs(resolved: Vec<Option<String>>) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
+    resolved
+        .into_iter()
+        .flatten()
+        .filter(|d| seen.insert(d.clone()))
+        .collect()
+}
+
 /// Every name once, sorted.
 fn command_names(lists: Vec<Vec<String>>) -> Vec<String> {
     let mut names: Vec<String> = lists.into_iter().flatten().filter(|n| usable(n)).collect();
@@ -147,6 +157,13 @@ async fn remote_commands(sftp: &russh_sftp::client::SftpSession) -> Vec<String> 
         let home = home.trim_end_matches('/');
         dirs.extend(["/.local/bin", "/bin"].map(|d| format!("{home}{d}")));
     }
+    // `/bin` is often a link to `/usr/bin`: read each real folder once.
+    let resolved = futures::future::join_all(
+        dirs.iter()
+            .map(|dir| async move { sftp.canonicalize(dir.as_str()).await.ok() }),
+    )
+    .await;
+    let dirs = distinct_dirs(resolved);
     let lists = futures::future::join_all(dirs.iter().map(|dir| async move {
         let Ok(read) = sftp.read_dir(dir.as_str()).await else {
             return Vec::new();
@@ -599,6 +616,17 @@ mod tests {
         got.sort();
         std::fs::remove_dir_all(&root).unwrap();
         assert_eq!(got, vec!["alias".to_string(), "tool".to_string()]);
+    }
+
+    #[test]
+    fn distinct_dirs_lists_each_real_folder_once() {
+        let got = distinct_dirs(vec![
+            Some("/usr/bin".into()),
+            None,
+            Some("/usr/sbin".into()),
+            Some("/usr/bin".into()),
+        ]);
+        assert_eq!(got, vec!["/usr/bin", "/usr/sbin"]);
     }
 
     #[test]

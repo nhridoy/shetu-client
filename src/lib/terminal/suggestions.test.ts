@@ -76,17 +76,24 @@ describe("suggest", () => {
     );
   });
 
-  it("offers installed commands with the built-in ones, alphabetically, once each", () => {
+  it("offers installed commands after the built-in ones, alphabetically, once each", () => {
     const got = suggest("h1", "cl", [], ["claude", "clear", "clangd"]);
     expect(got.map((s) => [s.text, s.source])).toEqual([
+      ["clear", "command"],
       ["clangd", "command"],
       ["claude", "command"],
-      ["clear", "command"],
     ]);
     expect(got.find((s) => s.text === "clear")?.detail).toBe(
       COMMANDS.find((c) => c.name === "clear")?.description,
     );
     expect(got.find((s) => s.text === "claude")?.detail).toBeUndefined();
+  });
+
+  it("keeps built-in commands ahead of names only found installed", () => {
+    const installed = Array.from({ length: 300 }, (_, i) => `g${i}tool`);
+    const got = suggest("h1", "g", [], installed).map((s) => s.text);
+    expect(got).toContain("git");
+    expect(got.indexOf("git")).toBeLessThan(got.indexOf("g0tool"));
   });
 
   it("offers installed commands only for the first word", () => {

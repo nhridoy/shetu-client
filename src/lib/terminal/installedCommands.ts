@@ -5,26 +5,33 @@ export interface InstalledCommands {
   onChange(cb: () => void): () => void;
 }
 
-/** A listing is reused this long, so a program installed meanwhile shows up soon after. */
+/** A local listing is reused this long, so a program installed meanwhile shows up soon after. */
 const TTL = 60_000;
 
+/** Lists the names again `ttl` after the last listing, twice as late after each failure. */
 export function createInstalledCommands(
   list: () => Promise<string[]>,
+  ttl = TTL,
 ): InstalledCommands {
   let names: readonly string[] = [];
-  /** When the last listing started; a failed one also waits out the TTL. */
+  /** When the last listing started. */
   let at: number | null = null;
+  let wait = ttl;
   const listeners = new Set<() => void>();
   return {
     names() {
-      if (at === null || Date.now() - at >= TTL) {
+      if (at === null || Date.now() - at >= wait) {
         at = Date.now();
         list().then(
           (got) => {
             names = got;
+            wait = ttl;
             for (const cb of listeners) cb();
           },
-          () => {},
+          () => {
+            // A slow host timed out: don't spend its link on the same listing every minute.
+            wait = Math.min(wait * 2, ttl * 16);
+          },
         );
       }
       return names;

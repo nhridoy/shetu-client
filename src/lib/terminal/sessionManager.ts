@@ -846,12 +846,16 @@ function startSuggestMenu(session: Session) {
     // A local shell's folder comes from the shell process itself.
     needsCwd: session.params.connectionType !== "local",
   });
-  const installed = createInstalledCommands(async () => {
-    const { invoke } = await import("@tauri-apps/api/core");
-    return invoke<string[]>("shell_list_commands", {
-      sessionId: session.params.paneId,
-    });
-  });
+  const installed = createInstalledCommands(
+    async () => {
+      const { invoke } = await import("@tauri-apps/api/core");
+      return invoke<string[]>("shell_list_commands", {
+        sessionId: session.params.paneId,
+      });
+    },
+    // An SSH listing reads whole bin folders over the pane's own link: rarely.
+    session.params.connectionType === "local" ? undefined : 600_000,
+  );
   session.suggestMenu = attachSuggestMenu(session.xterm, {
     container: session.container,
     input: session.shell.input,
