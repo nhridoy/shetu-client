@@ -93,7 +93,15 @@ export function attachShellIntegration(
     return true;
   };
 
-  const subs: IDisposable[] = [xterm.parser.registerOscHandler(133, onMark)];
+  let cols = xterm.cols;
+  const subs: IDisposable[] = [
+    xterm.parser.registerOscHandler(133, onMark),
+    // A width change reflows rows, so the saved input column no longer points at the input.
+    xterm.onResize((size) => {
+      if (size.cols !== cols) clearInput();
+      cols = size.cols;
+    }),
+  ];
 
   return {
     input() {

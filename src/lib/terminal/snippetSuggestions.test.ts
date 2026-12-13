@@ -2,9 +2,10 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const m = vi.hoisted(() => ({
   decrypt: vi.fn(async (data: string) => JSON.parse(data)),
+  getRow: vi.fn(),
 }));
 vi.mock("@/lib/crypto/crypto", () => ({ decryptRowData: m.decrypt }));
-vi.mock("@/lib/db/db", () => ({}));
+vi.mock("@/lib/db/db", () => ({ getRow: m.getRow }));
 vi.mock("@/stores/vault/vaultStore", () => ({
   useVaultStore: { getState: () => ({ currentVaultId: null }) },
 }));
@@ -30,6 +31,7 @@ const flush = async () => {
 beforeEach(async () => {
   vi.resetModules();
   m.decrypt.mockClear();
+  m.getRow.mockReset();
   store = (await import("@/stores/snippets/snippetStore")).useSnippetStore;
   s = await import("./snippetSuggestions");
 });
@@ -74,6 +76,34 @@ describe("snippet suggestions", () => {
     setSnippets([]);
     await flush();
     expect(s.suggestSnippet("up")).toBeNull();
+  });
+
+  it("tell listeners when the last snippet goes, so its suggestion is taken down", async () => {
+    const changed = vi.fn();
+    s.onSnippetsChange(changed);
+    setSnippets([snippet("a", "uptime")]);
+    s.suggestSnippet("up");
+    await flush();
+    changed.mockClear();
+    setSnippets([]);
+    await flush();
+    expect(changed).toHaveBeenCalledTimes(1);
+  });
+
+  it("read the saved command of a snippet whose cached copy was cleared by an edit", async () => {
+    m.getRow.mockResolvedValue({
+      id: "a",
+      name: "a",
+      data: JSON.stringify({ command: "git pull --rebase" }),
+    });
+    // What updateSnippet leaves after saving only "Run on hosts" targets.
+    setSnippets([
+      { ...snippet("a", "x"), command: "", data: undefined } as never,
+    ]);
+    s.suggestSnippet("git");
+    await flush();
+    expect(m.getRow).toHaveBeenCalledWith("snippets", "a");
+    expect(s.suggestSnippet("git p")).toBe("git pull --rebase");
   });
 
   it("skip a snippet that can't be decrypted", async () => {

@@ -111,6 +111,16 @@ describe("recording commands", () => {
     await write(t, `${D(0)}${A}$ ${B}`);
     expect(onCommand).not.toHaveBeenCalled();
   });
+
+  it("doesn't record a command cut short by a width change before it ran", async () => {
+    const { t, onCommand, shell } = setup(40);
+    await write(t, `${A}${"x".repeat(20)}$ ${B}`);
+    t.resize(20, 5);
+    await write(t, `echo hi\r\n${C}${D(0)}`);
+    expect(onCommand).not.toHaveBeenCalledWith("cho hi");
+    expect(onCommand).not.toHaveBeenCalled();
+    expect(shell.input()).toBeNull();
+  });
 });
 
 describe("input", () => {

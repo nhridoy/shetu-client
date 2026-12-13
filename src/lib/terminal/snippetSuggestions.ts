@@ -1,4 +1,3 @@
-import { decryptRowData } from "@/lib/crypto/crypto";
 import { snippetVariables } from "@/lib/snippets/variables";
 import { useSnippetStore } from "@/stores/snippets/snippetStore";
 
@@ -25,12 +24,18 @@ function rebuild(snippets: Snippets) {
   source = snippets;
   commands = [];
   const current = ++generation;
-  if (!snippets.length) return;
+  const ready = () => {
+    for (const cb of listeners) cb();
+  };
+  // Empty: tell listeners now, so a suggestion of a deleted snippet comes down.
+  if (!snippets.length) return ready();
+  const { getDecryptedSnippet } = useSnippetStore.getState();
   void Promise.all(
     snippets.map((s) =>
-      s.data
-        ? decryptRowData(s.data).then(
-            (p) => (p as { command?: unknown } | null)?.command,
+      // A new snippet carries its command; listed or edited ones are read from the vault.
+      s.data || !s.command
+        ? getDecryptedSnippet(s.id).then(
+            (full) => full?.command,
             () => undefined,
           )
         : Promise.resolve(s.command),
@@ -38,7 +43,7 @@ function rebuild(snippets: Snippets) {
   ).then((list) => {
     if (current !== generation) return;
     commands = list.filter(suggestable);
-    for (const cb of listeners) cb();
+    ready();
   });
 }
 

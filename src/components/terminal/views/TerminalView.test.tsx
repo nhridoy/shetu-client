@@ -7,6 +7,8 @@ const m = vi.hoisted(() => ({
   insert: vi.fn((): string => "ok"),
   error: vi.fn(),
   success: vi.fn(),
+  jump: vi.fn(),
+  focused: vi.fn((): string | null => null),
 }));
 vi.mock("@tauri-apps/plugin-store", () => ({
   load: vi.fn(async () => ({ get: vi.fn(), set: vi.fn(), save: vi.fn() })),
@@ -26,7 +28,11 @@ vi.mock("@/stores/workspaces/workspaceStore", () => ({
 vi.mock("@/components/terminal/panes/PaneTree", () => ({
   default: () => null,
 }));
-vi.mock("@/lib/terminal/sessionManager", () => ({ insertIntoPane: m.insert }));
+vi.mock("@/lib/terminal/sessionManager", () => ({
+  insertIntoPane: m.insert,
+  jumpToCommand: m.jump,
+  focusedPaneId: m.focused,
+}));
 vi.mock("@/stores/snippets/snippetStore", () => ({
   useSnippetStore: {
     getState: () => ({ getDecryptedSnippet: async () => ({ command: "ls" }) }),
@@ -147,5 +153,40 @@ describe("TerminalView and the command palette", () => {
     });
     stop();
     expect(opened).toHaveBeenCalledWith("snippets");
+  });
+
+  it("jumps in the active tab when focus stayed in a tab left behind", () => {
+    const leaf = (id: string) => ({
+      type: "leaf",
+      id,
+      hostId: "h1",
+      hostName: "web-1",
+      connectionType: "ssh",
+      connectionStatus: "connected",
+      reconnect: null,
+      size: 100,
+    });
+    useTerminalStore.setState({
+      tabs: [
+        { id: "t1", title: "a", activePaneId: "p1", root: leaf("p1") },
+        { id: "t2", title: "b", activePaneId: "p2", root: leaf("p2") },
+      ] as never,
+      activeTabId: "t2",
+    });
+    m.focused.mockReturnValue("p1");
+    render();
+    act(() => {
+      for (const type of ["keydown", "keyup"])
+        document.body.dispatchEvent(
+          new KeyboardEvent(type, {
+            key: "ArrowUp",
+            code: "ArrowUp",
+            ctrlKey: true,
+            shiftKey: true,
+            bubbles: true,
+          }),
+        );
+    });
+    expect(m.jump).toHaveBeenCalledWith("p2", -1);
   });
 });

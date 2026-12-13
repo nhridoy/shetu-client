@@ -42,8 +42,12 @@ interface TerminalViewProps {
 
 function jumpInActivePane(direction: -1 | 1) {
   const { tabs, activeTabId } = useTerminalStore.getState();
+  const tab = tabs.find((t) => t.id === activeTabId);
+  if (!tab) return;
+  // Focus can stay in a tab left behind by a tab-switch shortcut; only trust it inside this tab.
+  const focused = focusedPaneId();
   const paneId =
-    focusedPaneId() ?? tabs.find((t) => t.id === activeTabId)?.activePaneId;
+    focused && findLeaf(tab.root, focused) ? focused : tab.activePaneId;
   if (paneId) jumpToCommand(paneId, direction);
 }
 
