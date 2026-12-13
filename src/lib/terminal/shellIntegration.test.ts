@@ -202,7 +202,10 @@ describe("without shell marks", () => {
       convertEol: true,
     });
     const onCommand = vi.fn();
-    const shell = attachShellIntegration(t, { onCommand, readTyped: true });
+    const shell = attachShellIntegration(t, {
+      onCommand,
+      readTyped: () => true,
+    });
     /** A key pressed in the pane, then what the shell echoes back. */
     const key = async (data: string, echo = data) => {
       t.input(data, true);
@@ -322,5 +325,86 @@ describe("without shell marks", () => {
     await key("s");
     await key("\r", `\r\n${C}${D(0)}${A}$ ${B}`);
     expect(onCommand.mock.calls).toEqual([["ls"]]);
+  });
+
+  it("saves nothing typed at a question that shows the answer", async () => {
+    const { t, onCommand, shell, key } = typed(60);
+    await write(t, "AWS Secret Access Key [None]: ");
+    for (const c of "wJalrXUtnFEMIK7MDENG") await key(c);
+    expect(shell.input()).toBeNull();
+    await key("\r", "\r\n");
+    expect(onCommand).not.toHaveBeenCalled();
+  });
+
+  it("saves nothing typed into a pager's search", async () => {
+    const { t, onCommand, shell, key } = typed();
+    await write(t, "commit 1234\r\n:");
+    for (const c of "/bugfix") await key(c);
+    expect(shell.input()).toBeNull();
+    await key("\r", "\r\n");
+    expect(onCommand).not.toHaveBeenCalled();
+  });
+
+  it("saves nothing from a reverse history search", async () => {
+    const { t, onCommand, key } = typed(60);
+    await write(t, "$ ");
+    await key("\x12", "\r(reverse-i-search)`': ");
+    for (const c of "doc") await key(c, "");
+    await write(t, "\r(reverse-i-search)`doc': docker ps");
+    await key("\r", "\r\n");
+    expect(onCommand).not.toHaveBeenCalled();
+  });
+
+  it("saves nothing typed before the prompt came back", async () => {
+    const { t, onCommand, key } = typed();
+    await write(t, "$ sleep 5\r\n");
+    await key("l");
+    await key("s");
+    await write(t, "$ ");
+    await key("\r", "\r\n");
+    expect(onCommand).not.toHaveBeenCalledWith("ls$");
+    expect(onCommand).not.toHaveBeenCalledWith("ls$ ls");
+  });
+
+  it("leaves a right-side prompt out", async () => {
+    const { t, onCommand, shell, key } = typed();
+    await write(t, "% ");
+    for (const c of "ls -la") await key(c);
+    // zsh draws RPROMPT at the far right and puts the cursor back.
+    await write(t, "\x1b7\x1b[1;34H10:32\x1b8");
+    expect(shell.input()).toBe("ls -la");
+    await key("\r", "\r\n");
+    expect(onCommand).toHaveBeenCalledWith("ls -la");
+  });
+
+  it("saves nothing when text sits right after the cursor", async () => {
+    const { t, onCommand, shell, key } = typed();
+    await write(t, "% ");
+    for (const c of "git s") await key(c);
+    // A grey inline suggestion (zsh-autosuggestions), cursor left before it.
+    await write(t, "tatus --short\x1b[13D");
+    expect(shell.input()).toBeNull();
+    await key("\r", "\r\n");
+    expect(onCommand).not.toHaveBeenCalled();
+  });
+
+  it("follows the prompt when the shell reprints it after a completion list", async () => {
+    const { t, onCommand, shell, key } = typed();
+    await write(t, "$ ");
+    for (const c of "git ch") await key(c);
+    await key("\t", "\r\ncheckout  cherry  cherry-pick\r\n$ git ch");
+    expect(shell.input()).toBe("git ch");
+    await key("e");
+    await key("\r", "\r\n");
+    expect(onCommand).toHaveBeenCalledWith("git che");
+  });
+
+  it("follows the prompt after the screen is cleared", async () => {
+    const { t, onCommand, key } = typed();
+    await write(t, "$ ");
+    for (const c of "ls") await key(c);
+    await key("\x0c", "\x1b[H\x1b[2J$ ls");
+    await key("\r", "\r\n");
+    expect(onCommand).toHaveBeenCalledWith("ls");
   });
 });

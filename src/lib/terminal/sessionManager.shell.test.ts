@@ -6,7 +6,7 @@ const m = vi.hoisted(() => ({
   shells: [] as {
     xterm: { keyHandler?: KeyHandler };
     onCommand: (c: string) => void;
-    readTyped?: boolean;
+    readTyped?: () => boolean;
     jump: ReturnType<typeof vi.fn>;
     dispose: ReturnType<typeof vi.fn>;
     input: () => string | null;
@@ -172,10 +172,16 @@ describe("shell integration in sessions", () => {
   });
 
   it("reads typed commands in SSH and local shells, not on serial or Telnet", () => {
-    expect(open().shell.readTyped).toBe(true);
-    expect(open({ connectionType: "local" }).shell.readTyped).toBe(true);
-    expect(open({ connectionType: "serial" }).shell.readTyped).toBe(false);
-    expect(open({ connectionType: "telnet" }).shell.readTyped).toBe(false);
+    expect(open().shell.readTyped?.()).toBe(true);
+    expect(open({ connectionType: "local" }).shell.readTyped?.()).toBe(true);
+    expect(open({ connectionType: "serial" }).shell.readTyped?.()).toBe(false);
+    expect(open({ connectionType: "telnet" }).shell.readTyped?.()).toBe(false);
+  });
+
+  it("stops reading typed keys once a saved host turns out to be Telnet", () => {
+    const { session, shell } = open();
+    session.params.connectionType = "telnet";
+    expect(shell.readTyped?.()).toBe(false);
   });
 
   it("lists suggestions for the host in the pane and types into the session", () => {

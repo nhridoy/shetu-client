@@ -81,6 +81,16 @@ Extends `attachShellIntegration(xterm, { onCommand })`; its outward API (`input(
 - Extra filter in this mode: skip one-character commands (answers like `y` to a program's
   question).
 - A column change clears the input start (as in the current code).
+- **Only at a shell prompt** (added after review): the row's text left of the input start is
+  kept when typing begins. Input counts (for the list and for saving) only while that same text
+  is still left of the input on the cursor's line and contains a prompt sign (`$ # % > ❯ ➜ λ »`).
+  This keeps out answers to questions that show what's typed (`aws configure`'s key, git's
+  username), pager searches (`less`), Ctrl+R searches and keys typed before the prompt came
+  back. When the shell reprints the same prompt (double-Tab list, Ctrl+L), the start follows it.
+- Typed text is read only up to the cursor (a right-side prompt stays out); with text right at
+  the cursor (mid-line edit, zsh-autosuggestions' grey text) there is no list and nothing saved.
+- Whether a session reads typed keys is asked on every key: a saved host's connection type is
+  only known after the session is made.
 
 ### Suggestions — `suggestions.ts` (new)
 
@@ -133,8 +143,10 @@ Unchanged: per account, per host, 500 per host, encrypted with the account key, 
 - Typing before the previous command's output ends puts the input start in the wrong place
   until the next Enter.
 - Ctrl+L or a prompt redraw mid-typing loses the part typed before it until the next Enter.
-- Programs that read a line with echo (REPLs like `python`, `mysql`) get suggestions too, and
-  their lines are saved to the host's history.
+- REPLs whose prompt has a prompt sign (`python`'s `>>>`, `psql`'s `=#`) get suggestions too,
+  and their lines are saved to the host's history.
+- A prompt with none of the prompt signs gets no list and nothing saved.
+- With zsh-autosuggestions showing grey text, there's no list and the command isn't saved.
 - A command wrapping onto a second row shows no list (input is read from one row, as today).
 - Without marks, a mistyped command (`command not found`) is saved too.
 

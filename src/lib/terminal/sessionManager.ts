@@ -148,7 +148,8 @@ function createSession(params: SessionParams): Session {
           recordCommand(historyKey(params), command);
       },
       // Serial and Telnet are mostly device consoles, whose pagers wait for keys mid-output.
-      readTyped:
+      // Asked each time: a saved host's kind is filled in after the session is made.
+      readTyped: () =>
         params.connectionType !== "serial" &&
         params.connectionType !== "telnet",
     }),

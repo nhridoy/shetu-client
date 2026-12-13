@@ -9,25 +9,37 @@ const MAX_COMMAND = 1000;
 /** Rows a single command may wrap over before it's taken for something else. */
 const MAX_COMMAND_ROWS = 20;
 const NOT_FOUND = "127";
+/**
+ * Shell prompts carry one of these (bash `$ #`, zsh `%`, fish and PowerShell `>`, themes'
+ * arrows); questions such as `Password:` or `Key [None]:` and pager prompts don't.
+ */
+const PROMPT_SIGN = /[$#%>❯➜λ»]/;
 
 export interface ShellIntegration {
-  /** Text typed at the prompt so far, or null when not at the end of a marked prompt. */
+  /** Text typed at the prompt so far, or null when not at the end of a prompt's input. */
   input(): string | null;
-  /** Scrolls to the previous (-1) or next (1) prompt; false when the shell marked none. */
+  /** Scrolls to the previous (-1) or next (1) prompt; false when there are none. */
   jump(direction: -1 | 1): boolean;
   dispose(): void;
+}
+
+interface InputStart {
+  marker: IMarker;
+  x: number;
+  /** Without marks: the row's text left of the input when typing began. */
+  prompt?: string;
 }
 
 export function attachShellIntegration(
   xterm: Terminal,
   opts: {
     onCommand: (command: string) => void;
-    /** Read commands from the keys typed when the shell doesn't mark its prompts. */
-    readTyped?: boolean;
+    /** Whether to read commands from typed keys when the shell doesn't mark its prompts. */
+    readTyped?: () => boolean;
   },
 ): ShellIntegration {
   const prompts: IMarker[] = [];
-  let inputStart: { marker: IMarker; x: number } | undefined;
+  let inputStart: InputStart | undefined;
   let pending: string | undefined;
   /** The shell marks its prompts, so typed keys aren't needed to find them. */
   let marked = false;
@@ -49,11 +61,49 @@ export function attachShellIntegration(
     pending = undefined;
   };
 
+  const rowText = (y: number, end: number) =>
+    xterm.buffer.active.getLine(y)?.translateToString(false, 0, end) ?? "";
+
+  /**
+   * The row where input starts. Without marks, the same prompt must still be left of the
+   * input on the cursor's line; when the shell reprinted it (a completion list, Ctrl+L) the
+   * start follows it. Anything else (a question, a search, a pager) isn't a shell prompt.
+   */
+  const startRow = (): number | undefined => {
+    if (!inputStart) return;
+    if (inputStart.prompt === undefined)
+      return inputStart.marker.line >= 0 ? inputStart.marker.line : undefined;
+    const buf = xterm.buffer.active;
+    const cursor = buf.baseY + buf.cursorY;
+    let row = cursor;
+    while (row > 0 && buf.getLine(row)?.isWrapped) row--;
+    const prompt = rowText(row, inputStart.x);
+    if (prompt !== inputStart.prompt || !PROMPT_SIGN.test(prompt)) return;
+    if (row !== inputStart.marker.line) {
+      const marker = xterm.registerMarker(row - cursor);
+      if (!marker) return;
+      inputStart.marker.dispose();
+      inputStart.marker = marker;
+    }
+    return row;
+  };
+
+  /** Without marks the cursor is on the input; text right at it isn't part of what's typed. */
+  const textAtCursor = () => {
+    const buf = xterm.buffer.active;
+    return !!buf
+      .getLine(buf.baseY + buf.cursorY)
+      ?.getCell(buf.cursorX)
+      ?.getChars();
+  };
+
   /** The command between the input start and the cursor, or undefined if it isn't one line. */
   const readCommand = (): string | undefined => {
+    const first = startRow();
+    if (!inputStart || first === undefined) return;
+    const typed = inputStart.prompt !== undefined;
+    if (typed && textAtCursor()) return;
     const buf = xterm.buffer.active;
-    if (!inputStart || inputStart.marker.line < 0) return;
-    const first = inputStart.marker.line;
     const cursor = buf.baseY + buf.cursorY;
     let text = "";
     for (let y = first; y <= cursor; y++) {
@@ -66,8 +116,10 @@ export function attachShellIntegration(
         if (line.translateToString(true).trim() || y < cursor) return;
         break;
       }
+      // Typed: only up to the cursor, so a right-side prompt stays out.
+      const end = typed && y === cursor ? buf.cursorX : xterm.cols;
       // Cell by cell: a wide character that wrapped leaves an empty cell that isn't a space.
-      for (let x = y === first ? inputStart.x : 0; x < xterm.cols; x++) {
+      for (let x = y === first ? inputStart.x : 0; x < end; x++) {
         const cell = line.getCell(x);
         if (cell?.getWidth()) text += cell.getChars();
       }
@@ -107,13 +159,15 @@ export function attachShellIntegration(
   };
 
   const onTyped = (data: string) => {
-    if (marked || xterm.buffer.active.type !== "normal") return;
-    if (TERMINAL_REPLY.test(data)) return;
+    if (marked || !opts.readTyped?.()) return;
+    if (xterm.buffer.active.type !== "normal" || TERMINAL_REPLY.test(data))
+      return;
     if (awaiting) {
       // The echo of this key hasn't arrived yet, so the cursor is still where input starts.
       clearInput();
       const marker = xterm.registerMarker(0);
-      if (marker) inputStart = { marker, x: xterm.buffer.active.cursorX };
+      const x = xterm.buffer.active.cursorX;
+      if (marker) inputStart = { marker, x, prompt: rowText(marker.line, x) };
       awaiting = false;
     }
     // biome-ignore lint/suspicious/noControlCharactersInRegex: Ctrl+C and Ctrl+D
@@ -146,12 +200,13 @@ export function attachShellIntegration(
     input() {
       const buf = xterm.buffer.active;
       if (!inputStart || buf.type !== "normal") return null;
-      if (inputStart.marker.line !== buf.baseY + buf.cursorY) return null;
-      const line = buf.getLine(inputStart.marker.line);
-      if (!line || buf.cursorX < inputStart.x) return null;
-      // Anything printed after the cursor means it's mid-line.
-      if (line.translateToString(true, buf.cursorX)) return null;
-      return line.translateToString(false, inputStart.x, buf.cursorX);
+      const row = startRow();
+      if (row === undefined || row !== buf.baseY + buf.cursorY) return null;
+      if (buf.cursorX < inputStart.x || textAtCursor()) return null;
+      return (
+        buf.getLine(row)?.translateToString(false, inputStart.x, buf.cursorX) ??
+        null
+      );
     },
     jump(direction) {
       const live = prompts.filter((m) => m.line >= 0);

@@ -1,6 +1,19 @@
 // @vitest-environment happy-dom
 import { Terminal } from "@xterm/xterm";
 import { afterEach, describe, expect, it, vi } from "vitest";
+
+const m = vi.hoisted(() => ({ flushes: 0 }));
+vi.mock("react-dom", async (real) => {
+  const dom = await real<typeof import("react-dom")>();
+  return {
+    ...dom,
+    flushSync: <R>(fn: () => R) => {
+      m.flushes++;
+      return dom.flushSync(fn);
+    },
+  };
+});
+
 import type { Suggestion } from "./suggestions";
 import { attachSuggestMenu, type SuggestMenu } from "./suggestMenu";
 
@@ -163,6 +176,14 @@ describe("suggestion list", () => {
     await type("gi");
     t.blur();
     expect(listbox()).toBeNull();
+  });
+
+  it("doesn't redraw while output streams with the list closed", async () => {
+    const { t } = setup();
+    await write(t, "$ ");
+    m.flushes = 0;
+    for (let i = 0; i < 50; i++) await write(t, `line ${i}\r\n`);
+    expect(m.flushes).toBe(0);
   });
 
   it("is removed from the page on dispose", async () => {

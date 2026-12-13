@@ -97,6 +97,8 @@ export function attachSuggestMenu(
   };
 
   const close = () => {
+    // Already closed: output streaming past mustn't redraw anything.
+    if (!items.length && host.hidden) return;
     items = [];
     render();
   };
