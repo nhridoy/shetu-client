@@ -132,6 +132,22 @@ describe("path suggestions", () => {
     expect(list).not.toHaveBeenCalled();
   });
 
+  it("offers nothing on a line that's only spaces", async () => {
+    const { ask, list } = setup();
+    expect(await ask(" ")).toEqual([]);
+    expect(await ask("   ")).toEqual([]);
+    expect(list).not.toHaveBeenCalled();
+  });
+
+  it("knows the command after leading spaces", async () => {
+    const { ask } = setup();
+    expect((await ask(" cd ")).map((s) => s.text)).toEqual([
+      " cd apps/",
+      " cd Music/",
+      " cd My\\ Docs/",
+    ]);
+  });
+
   it("needs the folder for relative paths when the shell's isn't known", async () => {
     const { ask, list } = setup(HOME, { cwd: null });
     expect(await ask("cd ")).toEqual([]);

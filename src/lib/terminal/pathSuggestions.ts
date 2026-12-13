@@ -31,15 +31,17 @@ const shellEscape = (s: string) => s.replace(SHELL_CHARS, "\\$&");
  */
 function argument(input: string): { command: string; word: string } | null {
   if (/['"]/.test(input)) return null;
-  const spaces = [...input.matchAll(/(?<!\\) /g)];
+  // Leading spaces (a command kept out of history) come before the command word.
+  const line = input.replace(/^ +/, "");
+  const spaces = [...line.matchAll(/(?<!\\) /g)];
   const last = spaces.at(-1)?.index;
   if (last === undefined) return null;
-  const raw = input.slice(last + 1);
+  const raw = line.slice(last + 1);
   const word = raw.replace(/\\(.)/g, "$1");
   if (word.startsWith("-") || /[$*`]/.test(word)) return null;
   // `\~` is a folder named `~` here, not the home folder.
   const literal = raw.startsWith("\\~") ? `./${word}` : word;
-  return { command: input.slice(0, spaces[0].index), word: literal };
+  return { command: line.slice(0, spaces[0].index), word: literal };
 }
 
 export function createPathSuggestions(opts: {
