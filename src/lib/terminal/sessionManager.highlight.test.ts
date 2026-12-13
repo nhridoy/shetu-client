@@ -53,7 +53,7 @@ vi.mock("@xterm/addon-search", () => ({ SearchAddon: class {} }));
 
 import { useSettingsStore } from "@/stores/settings/settingsStore";
 import type { HighlightRule } from "./highlight";
-import { getOrCreateSession } from "./sessionManager";
+import { destroySession, getOrCreateSession } from "./sessionManager";
 
 function setSettings(
   patch: Partial<ReturnType<typeof useSettingsStore.getState>["settings"]>,
@@ -99,6 +99,7 @@ describe("keyword highlighting in sessions", () => {
     expect(mine?.rules).toEqual([rule]);
     const second = open();
     expect(m.attached.at(-1)?.xterm).toBe(second.xterm);
+    expect(m.attached.at(-1)?.rules).toEqual([rule]);
   });
 
   it("switching off removes the colors", () => {
@@ -132,5 +133,14 @@ describe("keyword highlighting in sessions", () => {
       id: `highlight-${s.params.paneId}`,
       description: "boom happened",
     });
+  });
+
+  it("stops highlighting as soon as a pane starts closing", () => {
+    const s = open();
+    setSettings({ highlightEnabled: true });
+    const h = m.attached.find((a) => a.xterm === s.xterm);
+    void destroySession(s.params.paneId);
+    expect(h?.dispose).toHaveBeenCalled();
+    expect(s.highlighter).toBeNull();
   });
 });

@@ -815,7 +815,7 @@ useSettingsStore.subscribe(({ settings: s }, { settings: p }) => {
     for (const session of sessions.values()) {
       session.highlighter?.dispose();
       session.highlighter = null;
-      if (s.highlightEnabled) startHighlighting(session);
+      if (s.highlightEnabled && !session.closed) startHighlighting(session);
     }
   } else if (s.highlightEnabled && s.highlightRules !== p.highlightRules) {
     // Rules change per keystroke while editing; recolor once the edits settle.
@@ -830,7 +830,12 @@ useSettingsStore.subscribe(({ settings: s }, { settings: p }) => {
 
 export async function destroySession(paneId: string) {
   const closing = sessions.get(paneId);
-  if (closing) closing.closed = true;
+  if (closing) {
+    closing.closed = true;
+    // No colors, timers or notices for a pane that's going away.
+    closing.highlighter?.dispose();
+    closing.highlighter = null;
+  }
   forgetSession(paneId);
   // Forward definitions remain saved, but their listeners belong to this pane.
   try {

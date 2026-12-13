@@ -244,6 +244,8 @@ function parseValue(key: string, value: unknown): unknown {
   return String(value);
 }
 
+let saving = Promise.resolve();
+
 // initSettings is started without awaiting, so readers of saved values wait on this.
 let markLoaded = () => {};
 const loaded = new Promise<void>((resolve) => {
@@ -301,12 +303,18 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
     // Awaited: a connect right after an approval must find it already in Rust.
     if (key === "proxyCommandApprovals")
       await pushProxyCommandApprovals(value as Record<string, string>);
-    try {
-      const store = await load(STORE_KEY, { autoSave: false });
-      await store.set(key, value);
-      await store.save();
-    } catch {
-      // best-effort: the in-memory value still applies for this session
-    }
+    // One write at a time: overlapping writes can reach the store out of order and leave
+    // an older value saved (e.g. a keyword typed quickly).
+    const write = saving.then(async () => {
+      try {
+        const store = await load(STORE_KEY, { autoSave: false });
+        await store.set(key, value);
+        await store.save();
+      } catch {
+        // best-effort: the in-memory value still applies for this session
+      }
+    });
+    saving = write;
+    await write;
   },
 }));

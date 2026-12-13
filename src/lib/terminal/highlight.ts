@@ -28,7 +28,7 @@ const MAX_SCAN_LINES = 5000;
 // Every marker is shifted on each scrollback trim, so thousands of them stall heavy output.
 // shortcut: only the newest 1000 matching lines keep their colors, raise it if trims get cheaper.
 export const MAX_COLORED_LINES = 1000;
-const RESIZE_SETTLE_MS = 150;
+const SETTLE_MS = 150;
 
 export const DEFAULT_HIGHLIGHT_RULES: HighlightRule[] = [
   {
@@ -77,15 +77,52 @@ function compile(rule: HighlightRule): RegExp {
   return new RegExp(source, rule.caseSensitive ? "g" : "gi");
 }
 
+/** Length of a repeating quantifier (`*`, `+`, `{n,}`, `{n,m}` with m > 1) at `i`, or 0. */
+function repeatAt(source: string, i: number): number {
+  const c = source[i];
+  if (c === "*" || c === "+") return 1;
+  const brace = /^\{(\d+)(,(\d*))?\}/.exec(source.slice(i));
+  if (!brace) return 0;
+  const max = brace[2] ? brace[3] : brace[1];
+  return max === "" || Number(max) > 1 ? brace[0].length : 0;
+}
+
+/**
+ * True when a repeated group holds a repetition or alternatives, e.g. `(a+)+` or `(a|aa)*`.
+ * Those backtrack exponentially on some inputs, and the input is whatever a host prints.
+ */
+export function backtracksBadly(source: string): boolean {
+  const groups = [{ repeats: false, alternates: false }];
+  for (let i = 0; i < source.length; i++) {
+    const c = source[i];
+    const top = groups[groups.length - 1];
+    if (c === "\\") i++;
+    else if (c === "[") {
+      for (i++; i < source.length && source[i] !== "]"; i++)
+        if (source[i] === "\\") i++;
+    } else if (c === "(") groups.push({ repeats: false, alternates: false });
+    else if (c === "|") top.alternates = true;
+    else if (c === ")" && groups.length > 1) {
+      const group = groups.pop() as (typeof groups)[number];
+      const repeated = repeatAt(source, i + 1) > 0;
+      if (repeated && (group.repeats || group.alternates)) return true;
+      if (repeated || group.repeats) groups[groups.length - 1].repeats = true;
+    } else if (repeatAt(source, i)) top.repeats = true;
+  }
+  return false;
+}
+
 /** Why a rule's expression can't be used, or null when it can (or is still empty). */
 export function ruleError(rule: HighlightRule): string | null {
   if (!rule.pattern) return null;
   try {
     compile(rule);
-    return null;
   } catch (e) {
     return e instanceof Error ? e.message : String(e);
   }
+  return rule.regex && backtracksBadly(rule.pattern)
+    ? "it repeats a group that itself repeats or has alternatives, which can take forever on some output"
+    : null;
 }
 
 /** Rules ready to match; empty and invalid ones are left out. */
@@ -107,7 +144,12 @@ export interface Match {
 export function findMatches(text: string, compiled: CompiledRule[]): Match[] {
   const line = text.slice(0, MAX_LINE_CHARS);
   const out: Match[] = [];
-  for (const { rule, re } of compiled) {
+  // Notify rules first, so other rules filling the cap can't hide a notice.
+  const ordered = [
+    ...compiled.filter((c) => c.rule.notify),
+    ...compiled.filter((c) => !c.rule.notify),
+  ];
+  for (const { rule, re } of ordered) {
     re.lastIndex = 0;
     for (let m = re.exec(line); m; m = re.exec(line)) {
       if (m[0] === "") {
@@ -122,28 +164,37 @@ export function findMatches(text: string, compiled: CompiledRule[]): Match[] {
 }
 
 /**
- * A buffer row's text and, for each character, the cell column it starts at.
- * Wide characters take two cells; `cells[text.length]` is the column after the last one.
+ * A buffer row's printed text and, per character, the cells it covers: `cells[i]` is the
+ * column it starts at and `ends[i]` the column after its cell (wide characters take two
+ * cells; combining marks share their base's cell). Never-written cells at the end are left out.
  */
 export function lineText(
   line: IBufferLine,
   cols: number,
-): { text: string; cells: number[] } {
+): { text: string; cells: number[]; ends: number[] } {
   let text = "";
   const cells: number[] = [];
-  let next = 0;
+  const ends: number[] = [];
+  let printed = 0;
   for (let x = 0; x < cols; x++) {
     const cell = line.getCell(x);
     if (!cell) break;
     const width = cell.getWidth();
     if (width === 0) continue;
-    const chars = cell.getChars() || " ";
-    for (let i = 0; i < chars.length; i++) cells.push(x);
-    text += chars;
-    next = x + width;
+    const chars = cell.getChars();
+    const shown = chars || " ";
+    for (let i = 0; i < shown.length; i++) {
+      cells.push(x);
+      ends.push(x + width);
+    }
+    text += shown;
+    if (chars) printed = text.length;
   }
-  cells.push(next);
-  return { text, cells };
+  return {
+    text: text.slice(0, printed),
+    cells: cells.slice(0, printed),
+    ends: ends.slice(0, printed),
+  };
 }
 
 interface Entry {
@@ -155,14 +206,16 @@ interface Entry {
 }
 
 export interface Highlighter {
-  /** Drops every color and rescans the whole buffer with these rules, without notifying. */
+  /** Drops every color and rescans the buffer with these rules. */
   refresh(rules: HighlightRule[]): void;
   dispose(): void;
 }
 
 /**
  * Colors rule matches in a terminal's output with decorations (the text itself is untouched).
- * Rows still on screen can be rewritten, so they're rescanned after every write.
+ * Rows still on screen can be rewritten, so they're rescanned after every write. A finished
+ * line notifies once: rows above the cursor at the previous scan count as already noticed,
+ * so rescans (rule edits, resizes, screen switches) never repeat or invent notices.
  */
 export function attachHighlighter(
   xterm: Terminal,
@@ -173,11 +226,13 @@ export function attachHighlighter(
   const entries = new Set<Entry>();
   /** Entries on rows that can still change (on screen at the last scan). */
   const live = new Set<Entry>();
-  /** First row that was still on screen at the last scan. */
+  /** First row that was still on screen at the last scan; unset means rescan. */
   let scanFrom: IMarker | undefined;
-  /** A rescan is owed that must not notify (set by refresh, kept across the alternate screen). */
-  let quiet = false;
-  let resizeTimer: ReturnType<typeof setTimeout> | undefined;
+  /** The cursor row at the last scan: rows above it were finished and have been noticed. */
+  // Unset (attached on the alternate screen) means every finished row counts as noticed.
+  let seen: IMarker | undefined =
+    xterm.buffer.active.type === "normal" ? xterm.registerMarker(0) : undefined;
+  let settleTimer: ReturnType<typeof setTimeout> | undefined;
   let disposed = false;
 
   const drop = (entry: Entry) => {
@@ -187,30 +242,37 @@ export function attachHighlighter(
     live.delete(entry);
   };
 
-  const scan = (silent: boolean) => {
+  const dropAll = () => {
+    for (const e of [...entries]) drop(e);
+    scanFrom?.dispose();
+    scanFrom = undefined;
+  };
+
+  const scan = () => {
     const buf = xterm.buffer.active;
-    if (disposed || !compiled.length || buf.type !== "normal") return;
-    const silentNow = silent || quiet;
-    quiet = false;
+    if (disposed || settleTimer || !compiled.length || buf.type !== "normal")
+      return;
     const cursor = buf.baseY + buf.cursorY;
     const end = buf.length;
-    let from = scanFrom && !scanFrom.isDisposed ? scanFrom.line : 0;
-    from = Math.max(from, end - MAX_SCAN_LINES);
+    // A trimmed-away marker reads -1: everything left is newer than it.
+    const noticedBelow = seen ? seen.line : Number.POSITIVE_INFINITY;
+    let from: number;
+    if (!scanFrom) from = Math.max(0, end - MAX_SCAN_LINES);
+    else from = scanFrom.isDisposed ? 0 : scanFrom.line;
     const byLine = new Map<number, Entry>();
     for (const e of live) byLine.set(e.marker.line, e);
 
     for (let y = from; y < end; y++) {
       const line = buf.getLine(y);
       if (!line) continue;
-      const { text, cells } = lineText(line, xterm.cols);
+      const { text, cells, ends } = lineText(line, xterm.cols);
       let entry = byLine.get(y);
       if (entry && entry.text !== text) {
         drop(entry);
         entry = undefined;
       }
       if (!entry) {
-        // Trailing blank cells aren't output; without trimming, `error$` never matches.
-        const matches = findMatches(text.trimEnd(), compiled);
+        const matches = findMatches(text, compiled);
         const marker = matches.length
           ? xterm.registerMarker(y - cursor)
           : undefined;
@@ -220,13 +282,13 @@ export function attachHighlighter(
             decorations: [],
             text,
             notify: matches.some((m) => m.rule.notify),
-            notified: silentNow,
+            notified: y < noticedBelow,
           };
           for (const m of matches) {
             const deco = xterm.registerDecoration({
               marker,
               x: cells[m.start],
-              width: cells[m.end] - cells[m.start],
+              width: ends[m.end - 1] - cells[m.start],
               foregroundColor: m.rule.color,
               layer: "top",
             });
@@ -253,28 +315,36 @@ export function attachHighlighter(
     for (const e of live) if (e.marker.line < buf.baseY) live.delete(e);
     scanFrom?.dispose();
     scanFrom = xterm.registerMarker(buf.baseY - cursor);
+    seen?.dispose();
+    seen = xterm.registerMarker(0);
   };
 
   const refresh = () => {
     compiled = compileRules(rules);
-    for (const e of [...entries]) drop(e);
-    scanFrom?.dispose();
-    scanFrom = undefined;
-    quiet = true;
-    scan(true);
+    dropAll();
+    scan();
+  };
+
+  // Resizes and screen switches come in bursts (a window drag, a program flipping screens),
+  // and each would rescan thousands of rows: wait for them to stop, then rescan once.
+  const settle = () => {
+    clearTimeout(settleTimer);
+    settleTimer = setTimeout(() => {
+      settleTimer = undefined;
+      refresh();
+    }, SETTLE_MS);
   };
 
   const subs: IDisposable[] = [
-    xterm.onWriteParsed(() => scan(false)),
-    // Reflow moves text between rows, so colors drawn by column are stale; a window drag
-    // sends many resizes, so recolor once they settle.
-    xterm.onResize(() => {
-      clearTimeout(resizeTimer);
-      resizeTimer = setTimeout(refresh, RESIZE_SETTLE_MS);
-    }),
-    // Decorations are found by row on whichever screen shows, so drop them for the
+    xterm.onWriteParsed(scan),
+    // Reflow moves text between rows, so colors drawn by column are stale.
+    xterm.onResize(settle),
+    // Decorations are found by row on whichever screen shows, so hide them at once for the
     // alternate screen (vim, less) and redraw them when the normal one is back.
-    xterm.buffer.onBufferChange(refresh),
+    xterm.buffer.onBufferChange((buf) => {
+      dropAll();
+      if (buf.type === "normal") settle();
+    }),
   ];
   refresh();
 
@@ -285,9 +355,9 @@ export function attachHighlighter(
     },
     dispose() {
       for (const s of subs) s.dispose();
-      clearTimeout(resizeTimer);
-      for (const e of [...entries]) drop(e);
-      scanFrom?.dispose();
+      clearTimeout(settleTimer);
+      dropAll();
+      seen?.dispose();
       disposed = true;
     },
   };

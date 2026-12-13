@@ -3,12 +3,13 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({
   invoke: vi.fn(),
   entries: [] as [string, unknown][],
+  set: vi.fn(async (_key: string, _value: unknown) => {}),
 }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke }));
 vi.mock("@tauri-apps/plugin-store", () => ({
   load: async () => ({
     entries: async () => mocks.entries,
-    set: async () => {},
+    set: (key: string, value: unknown) => mocks.set(key, value),
     save: async () => {},
   }),
 }));
@@ -19,6 +20,7 @@ import { useSettingsStore } from "./settingsStore";
 beforeEach(() => {
   mocks.invoke.mockReset().mockResolvedValue(undefined);
   mocks.entries = [];
+  mocks.set.mockClear();
 });
 
 describe("terminal recording setting", () => {
@@ -304,6 +306,26 @@ describe("terminal color schemes", () => {
   );
 });
 
+describe("saving", () => {
+  it("writes edits in order, so an older value can't land last", async () => {
+    let release = () => {};
+    mocks.set.mockImplementationOnce(
+      () =>
+        new Promise<void>((r) => {
+          release = r;
+        }),
+    );
+    const { updateSetting } = useSettingsStore.getState();
+    const first = updateSetting("scrollback", 2000);
+    const second = updateSetting("scrollback", 3000);
+    await new Promise((r) => setTimeout(r, 0));
+    expect(mocks.set).toHaveBeenCalledTimes(1);
+    release();
+    await Promise.all([first, second]);
+    expect(mocks.set.mock.calls.map((c) => c[1])).toEqual([2000, 3000]);
+  });
+});
+
 describe("keyword highlighting settings", () => {
   const rule = {
     id: "k1",
@@ -340,8 +362,10 @@ describe("keyword highlighting settings", () => {
     const { highlightEnabled, highlightRules } =
       useSettingsStore.getState().settings;
     expect(highlightEnabled).toBe(true);
-    expect(highlightRules).toHaveLength(50);
-    expect(highlightRules[0]).toEqual(rule);
+    expect(highlightRules).toEqual([
+      rule,
+      ...Array.from({ length: 49 }, (_, i) => ({ ...rule, id: `r${i}` })),
+    ]);
   });
 
   it("keeps an empty saved list and falls back to defaults for junk", async () => {

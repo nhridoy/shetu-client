@@ -43,6 +43,30 @@ describe("matching", () => {
     ).toEqual(["404", "500"]);
   });
 
+  it.each([
+    "(a+)+$",
+    "(\\w+)*$",
+    "(a|aa)+",
+    "((ab)*)+",
+    "(?:x+){2,}",
+    "(a*){3}",
+  ])("refuses %s, which can take forever on some output", (pattern) => {
+    const risky = rule({ pattern, regex: true });
+    expect(ruleError(risky)).toMatch(/take forever/);
+    expect(compileRules([risky])).toEqual([]);
+  });
+
+  it.each([
+    "\\d+\\.\\d+",
+    "fail(ed|ure)?",
+    "[(a+)]+",
+    "\\(a+\\)+",
+    "(ab){2}",
+    "x{2,3}",
+  ])("accepts %s", (pattern) => {
+    expect(ruleError(rule({ pattern, regex: true }))).toBeNull();
+  });
+
   it("skips an invalid expression and names its problem", () => {
     const bad = rule({ pattern: "(unclosed", regex: true });
     expect(compileRules([bad])).toEqual([]);
@@ -96,17 +120,28 @@ function term(cols = 40, rows = 5) {
 const write = (t: Terminal, data: string) =>
   new Promise<void>((r) => t.write(data, r));
 
+const settle = () => new Promise((r) => setTimeout(r, 200));
+
 describe("lineText", () => {
   it("maps characters to cell columns across wide characters", async () => {
     const t = term();
     await write(t, "世界 error");
     const line = t.buffer.active.getLine(0);
     if (!line) throw new Error("no line");
-    const { text, cells } = lineText(line, t.cols);
-    expect(text.trimEnd()).toBe("世界 error");
+    const { text, cells, ends } = lineText(line, t.cols);
+    expect(text).toBe("世界 error");
     const at = text.indexOf("error");
     expect(cells[at]).toBe(5);
-    expect(cells[at + 5]).toBe(10);
+    expect(ends[at + 4]).toBe(10);
+    expect(ends[0]).toBe(2);
+  });
+
+  it("keeps printed trailing spaces and leaves out blank cells", async () => {
+    const t = term();
+    await write(t, "error  ");
+    const line = t.buffer.active.getLine(0);
+    if (!line) throw new Error("no line");
+    expect(lineText(line, t.cols).text).toBe("error  ");
   });
 });
 
@@ -232,9 +267,9 @@ describe("attachHighlighter", () => {
     const live = spyDecorations(t);
     attachHighlighter(t, { rules: [rule()], onNotify: () => {} });
     await write(t, "error\r\n".repeat(1500));
-    const lines = live().map((d) => d.line);
-    expect(lines).toHaveLength(1000);
-    expect(Math.max(...lines)).toBe(1499);
+    expect(live().map((d) => d.line)).toEqual(
+      Array.from({ length: 1000 }, (_, i) => 500 + i),
+    );
   });
 
   it("hides colors on the alternate screen and redraws them on return without notices", async () => {
@@ -251,6 +286,7 @@ describe("attachHighlighter", () => {
     expect(live()).toEqual([]);
     h.refresh([rule({ notify: true, color: "#00ff00" })]);
     await write(t, "in vim\x1b[?1049l");
+    await settle();
     await write(t, "x");
     expect(live()).toEqual([{ line: 0, x: 4, width: 5, color: "#00ff00" }]);
     expect(onNotify).toHaveBeenCalledTimes(1);
@@ -296,5 +332,110 @@ describe("attachHighlighter", () => {
     });
     await write(t, "build error\r\n");
     expect(live()).toHaveLength(1);
+  });
+
+  it("matches a printed trailing space", async () => {
+    const t = term();
+    const live = spyDecorations(t);
+    attachHighlighter(t, {
+      rules: [rule({ pattern: "error " })],
+      onNotify: () => {},
+    });
+    await write(t, "error \r\n");
+    expect(live()).toEqual([{ line: 0, x: 0, width: 6, color: "#ff0000" }]);
+  });
+
+  it("covers a whole cell when the match ends inside a combining sequence", async () => {
+    const t = term();
+    const live = spyDecorations(t);
+    attachHighlighter(t, {
+      rules: [rule({ pattern: "e" })],
+      onNotify: () => {},
+    });
+    await write(t, "e\u0301x\r\n");
+    expect(live()).toEqual([{ line: 0, x: 0, width: 1, color: "#ff0000" }]);
+  });
+
+  it("notifies for a match early in a burst longer than 5000 lines", async () => {
+    const t = new Terminal({
+      cols: 20,
+      rows: 5,
+      allowProposedApi: true,
+      scrollback: 10000,
+    });
+    const onNotify = vi.fn();
+    attachHighlighter(t, { rules: [rule({ notify: true })], onNotify });
+    await write(t, `error\r\n${"ok\r\n".repeat(6000)}`);
+    expect(onNotify).toHaveBeenCalledWith("error");
+  });
+
+  it("still notifies for the line being written when a refresh lands mid-line", async () => {
+    const t = term();
+    const onNotify = vi.fn();
+    const h = attachHighlighter(t, {
+      rules: [rule({ notify: true })],
+      onNotify,
+    });
+    await write(t, "build error");
+    h.refresh([rule({ notify: true })]);
+    await write(t, "\r\n");
+    expect(onNotify).toHaveBeenCalledWith("build error");
+  });
+
+  it("still notifies for the line being written across a resize", async () => {
+    const t = term();
+    const onNotify = vi.fn();
+    attachHighlighter(t, { rules: [rule({ notify: true })], onNotify });
+    await write(t, "error");
+    t.resize(39, 5);
+    await settle();
+    await write(t, "\r\n");
+    expect(onNotify).toHaveBeenCalledTimes(1);
+  });
+
+  it("notices lines completed while a resize settles", async () => {
+    const t = term();
+    const onNotify = vi.fn();
+    attachHighlighter(t, { rules: [rule({ notify: true })], onNotify });
+    t.resize(39, 5);
+    await write(t, "late error\r\n");
+    await settle();
+    expect(onNotify).toHaveBeenCalledWith("late error");
+  });
+
+  it("rescans once after a flood of screen switches", async () => {
+    const t = term();
+    attachHighlighter(t, { rules: [rule()], onNotify: () => {} });
+    await write(t, "error\r\n");
+    const spy = vi.spyOn(t, "registerDecoration");
+    await write(t, "\x1b[?1049h\x1b[?1049l".repeat(50));
+    expect(spy).not.toHaveBeenCalled();
+    await settle();
+    expect(spy).toHaveBeenCalledTimes(1);
+  });
+
+  it("checks notify rules even when other rules fill the per-line cap", async () => {
+    const t = new Terminal({ cols: 200, rows: 5, allowProposedApi: true });
+    const onNotify = vi.fn();
+    attachHighlighter(t, {
+      rules: [
+        rule({ pattern: "a" }),
+        rule({ id: "n", pattern: "boom", notify: true }),
+      ],
+      onNotify,
+    });
+    await write(t, `${"a ".repeat(60)}boom\r\n`);
+    expect(onNotify).toHaveBeenCalledTimes(1);
+  });
+
+  it("switched on inside vim, raises no notices for older output on return", async () => {
+    const t = term();
+    await write(t, "old error\r\n\x1b[?1049hvim");
+    const onNotify = vi.fn();
+    attachHighlighter(t, { rules: [rule({ notify: true })], onNotify });
+    await write(t, "\x1b[?1049l");
+    await settle();
+    await write(t, "x\r\n");
+    expect(onNotify).not.toHaveBeenCalled();
   });
 });
