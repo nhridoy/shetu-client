@@ -50,6 +50,9 @@ shell history does); taking keys away from the shell when there is no suggestion
   under way. Sign-out and device reset drop the in-memory copy.
   `suggestCommand(key, prefix)` is the newest command that starts with the prefix and is longer.
   Host key: the saved host id; `local` for local shells; `user@address:port` for direct connects.
+- `snippetSuggestions.ts` — when the host's history has no match, `suggestSnippet(prefix)` offers
+  the newest saved snippet that starts with the prefix. Only one-line snippets without `{{variables}}`
+  and up to 1000 characters; commands are decrypted once per snippet list change and kept in memory.
 - `autosuggest.ts` — after each write and cursor move, shows the rest of the suggestion after the
   cursor as a dimmed decoration. → at the end of the input types it (through `sendInput`, so
   broadcast panes get it too). No suggestion: → goes to the shell as usual.
@@ -67,4 +70,4 @@ shell history does); taking keys away from the shell when there is no suggestion
   next command, may not be saved.
 - A right-side prompt (zsh `RPROMPT`) means the cursor is never at the end, so no suggestion.
 - Suggestions assume one cell per character; wide characters in a suggestion may be cut early.
-- History is per device.
+- History is per device. Snippets follow the vault and sync as usual.

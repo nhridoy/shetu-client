@@ -19,7 +19,13 @@ const m = vi.hoisted(() => ({
     dispose: ReturnType<typeof vi.fn>;
   }[],
   record: vi.fn(),
-  suggestCommand: vi.fn(() => "git status"),
+  suggestCommand: vi.fn(
+    (_key: string, _prefix: string): string | null => "git status",
+  ),
+  suggestSnippet: vi.fn(
+    (_prefix: string): string | null => "docker compose up -d",
+  ),
+  snippetListeners: [] as (() => void)[],
   toast: vi.fn(),
 }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
@@ -71,6 +77,13 @@ vi.mock("./commandHistory", async (real) => ({
   ...(await real<typeof import("./commandHistory")>()),
   recordCommand: m.record,
   suggestCommand: m.suggestCommand,
+}));
+vi.mock("./snippetSuggestions", () => ({
+  suggestSnippet: m.suggestSnippet,
+  onSnippetsChange: (cb: () => void) => {
+    m.snippetListeners.push(cb);
+    return () => {};
+  },
 }));
 vi.mock("@xterm/xterm", () => ({
   Terminal: class {
@@ -154,6 +167,27 @@ describe("shell integration in sessions", () => {
     session.send = vi.fn();
     s?.send("atus");
     expect(session.send).toHaveBeenCalledWith("atus");
+  });
+
+  it("falls back to snippets when the host's history has no match", () => {
+    const { suggest } = open();
+    const s = suggest();
+    m.suggestCommand.mockReturnValueOnce(null);
+    expect(s?.suggest("dock")).toBe("docker compose up -d");
+    expect(m.suggestSnippet).toHaveBeenCalledWith("dock");
+    expect(s?.suggest("git st")).toBe("git status");
+  });
+
+  it("redraws when snippets become ready", () => {
+    const { suggest } = open();
+    const s = suggest() as unknown as {
+      onHistoryChange: (cb: () => void) => () => void;
+    };
+    const redraw = vi.fn();
+    m.snippetListeners.length = 0;
+    s.onHistoryChange(redraw);
+    for (const cb of m.snippetListeners) cb();
+    expect(redraw).toHaveBeenCalled();
   });
 
   it("gives the suggestion the first look at a key", () => {

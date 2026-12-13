@@ -69,6 +69,12 @@ it("copies each shell's setup lines", async () => {
   expect(document.body.textContent).toContain(SETUP.bash);
 });
 
+it("says suggestions also come from snippets", () => {
+  expect(document.body.textContent).toContain(
+    "or of a one-line snippet without variables",
+  );
+});
+
 it("names the fish version that marks prompts itself", () => {
   expect(document.body.textContent).toContain("fish 4.3 and later");
 });

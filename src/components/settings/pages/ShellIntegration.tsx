@@ -69,7 +69,7 @@ export default function ShellIntegration() {
         id="autosuggestEnabled"
         title="Suggest commands from history"
         htmlFor="autosuggest-enabled"
-        description="Shows the rest of a command you ran before on the same host, dimmed after the cursor. Press → to take it. Works once the shell marks its prompts (below)."
+        description="Shows the rest of a command you ran before on the same host, or of a one-line snippet without variables, dimmed after the cursor. Press → to take it. Works once the shell marks its prompts (below)."
       >
         <Switch
           id="autosuggest-enabled"

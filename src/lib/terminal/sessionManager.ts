@@ -49,6 +49,7 @@ import {
   attachShellIntegration,
   type ShellIntegration,
 } from "./shellIntegration";
+import { onSnippetsChange, suggestSnippet } from "./snippetSuggestions";
 import { handleTerminalKey } from "./terminalKeys";
 
 export interface SessionParams {
@@ -832,9 +833,19 @@ function startHighlighting(session: Session) {
 function startAutosuggest(session: Session) {
   session.autosuggest = attachAutosuggest(session.xterm, {
     input: session.shell.input,
-    suggest: (prefix) => suggestCommand(historyKey(session.params), prefix),
+    // What was run on this host comes first; snippets fill in when it has nothing.
+    suggest: (prefix) =>
+      suggestCommand(historyKey(session.params), prefix) ??
+      suggestSnippet(prefix),
     send: (text) => sendInput(session, text),
-    onHistoryChange,
+    onHistoryChange: (cb) => {
+      const stopHistory = onHistoryChange(cb);
+      const stopSnippets = onSnippetsChange(cb);
+      return () => {
+        stopHistory();
+        stopSnippets();
+      };
+    },
   });
 }
 
