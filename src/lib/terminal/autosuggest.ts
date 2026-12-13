@@ -18,10 +18,18 @@ export function attachAutosuggest(
     input: () => string | null;
     suggest: (prefix: string) => string | null;
     send: (text: string) => void;
+    /** Subscribes to history changes (it loads late); returns the unsubscribe. */
+    onHistoryChange?: (cb: () => void) => () => void;
   },
 ): Autosuggest {
   let shown:
-    | { rest: string; marker: IMarker; decoration?: IDecoration }
+    | {
+        rest: string;
+        x: number;
+        width: number;
+        marker: IMarker;
+        decoration?: IDecoration;
+      }
     | undefined;
   let disposed = false;
 
@@ -45,12 +53,19 @@ export function attachAutosuggest(
     const rest = current();
     const buf = xterm.buffer.active;
     const row = buf.baseY + buf.cursorY;
-    if (shown && shown.rest === rest && shown.marker.line === row) return;
-    hide();
-    if (!rest) return;
     const x = buf.cursorX;
     // shortcut: assumes one cell per character, so wide characters may be cut early.
-    const width = Math.min(rest.length, xterm.cols - x);
+    const width = rest ? Math.min(rest.length, xterm.cols - x) : 0;
+    if (
+      shown &&
+      shown.rest === rest &&
+      shown.marker.line === row &&
+      shown.x === x &&
+      shown.width === width
+    )
+      return;
+    hide();
+    if (!rest) return;
     if (width <= 0) return;
     const marker = xterm.registerMarker(0);
     if (!marker) return;
@@ -70,7 +85,7 @@ export function attachAutosuggest(
       el.style.fontSize = `${xterm.options.fontSize ?? 14}px`;
       el.style.lineHeight = el.style.height;
     });
-    shown = { rest, marker, decoration };
+    shown = { rest, x, width, marker, decoration };
   };
 
   const subs: IDisposable[] = [
@@ -78,6 +93,7 @@ export function attachAutosuggest(
     xterm.onCursorMove(update),
     xterm.onResize(update),
   ];
+  const stopHistory = opts.onHistoryChange?.(update);
 
   return {
     suggestion: () => shown?.rest ?? null,
@@ -97,6 +113,7 @@ export function attachAutosuggest(
     dispose() {
       disposed = true;
       for (const s of subs) s.dispose();
+      stopHistory?.();
       hide();
     },
   };

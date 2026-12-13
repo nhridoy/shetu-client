@@ -97,6 +97,7 @@ vi.mock("@xterm/addon-search", () => ({ SearchAddon: class {} }));
 import { useSettingsStore } from "@/stores/settings/settingsStore";
 import {
   destroySession,
+  focusedPaneId,
   getOrCreateSession,
   jumpToCommand,
   type SessionParams,
@@ -185,6 +186,18 @@ describe("shell integration in sessions", () => {
       "No commands marked yet",
       expect.objectContaining({ id: "shell-marks" }),
     );
+  });
+
+  it("knows which pane's terminal has keyboard focus", () => {
+    const { session } = open();
+    expect(focusedPaneId()).toBeNull();
+    const textarea = session.container.appendChild(
+      document.createElement("textarea"),
+    );
+    document.body.appendChild(session.container);
+    textarea.focus();
+    expect(focusedPaneId()).toBe(session.params.paneId);
+    session.container.remove();
   });
 
   it("stops both when the pane closes", async () => {

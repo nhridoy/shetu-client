@@ -18,7 +18,13 @@ export const SETUP = {
   bash: [
     `__shetu_mark() { local s=$?; printf '\\e]133;D;%s\\a\\e]133;A\\a' "$s"; return $s; }`,
     `__shetu_input() { [[ $PS1 == *'133;B'* ]] || PS1+='\\[\\e]133;B\\a\\]'; }`,
-    `[[ $PROMPT_COMMAND == *__shetu_mark* ]] || PROMPT_COMMAND="__shetu_mark\${PROMPT_COMMAND:+;$PROMPT_COMMAND};__shetu_input"`,
+    // Hooks may be a list (bash 5.1+) or one string; newlines keep a trailing ";" valid.
+    `if [[ \${PROMPT_COMMAND[*]} != *__shetu_mark* ]]; then`,
+    `  if [[ $(declare -p PROMPT_COMMAND 2>/dev/null) == "declare -a"* ]]; then PROMPT_COMMAND=(__shetu_mark "\${PROMPT_COMMAND[@]}" __shetu_input)`,
+    `  else PROMPT_COMMAND="__shetu_mark`,
+    `\${PROMPT_COMMAND:+$PROMPT_COMMAND`,
+    `}__shetu_input"; fi`,
+    `fi`,
     `[[ $PS0 == *'133;C'* ]] || PS0+='\\e]133;C\\a'`,
   ].join("\n"),
   zsh: [

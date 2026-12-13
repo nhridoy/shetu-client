@@ -191,6 +191,31 @@ describe("storage", () => {
     expect(saved()).toEqual({ h1: ["new"] });
   });
 
+  it("doesn't bring back commands when a clear lands before the first load finishes", async () => {
+    m.file.set(
+      "acct-1",
+      `enc(command_history):${JSON.stringify({ h1: ["old"] })}`,
+    );
+    h.recordCommand("h1", "typed");
+    await h.clearCommandHistory();
+    await flush();
+    vi.advanceTimersByTime(1000);
+    await flush();
+    expect(m.file.has("acct-1")).toBe(false);
+    expect(h.suggestCommand("h1", "typ")).toBeNull();
+  });
+
+  it("tells listeners when saved history arrives", async () => {
+    const changed = vi.fn();
+    const stop = h.onHistoryChange(changed);
+    h.suggestCommand("h1", "x");
+    await flush();
+    expect(changed).toHaveBeenCalledTimes(1);
+    stop();
+    await h.clearCommandHistory();
+    expect(changed).toHaveBeenCalledTimes(1);
+  });
+
   it("doesn't write old commands back after a clear that lands mid-save", async () => {
     let finish: (v: string) => void = () => {};
     h.recordCommand("h1", "rm -rf build");

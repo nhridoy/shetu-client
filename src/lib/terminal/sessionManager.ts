@@ -21,7 +21,12 @@ import { ConnectCancelled, connectSavedTerminal } from "./agentForwarding";
 import { loadFonts, ringBell, xtermOptions } from "./appearance";
 import { type Autosuggest, attachAutosuggest } from "./autosuggest";
 import { resolveTerminalTheme } from "./colorSchemes";
-import { historyKey, recordCommand, suggestCommand } from "./commandHistory";
+import {
+  historyKey,
+  onHistoryChange,
+  recordCommand,
+  suggestCommand,
+} from "./commandHistory";
 import { attachHighlighter, type Highlighter } from "./highlight";
 import {
   dropPendingCredentials,
@@ -829,7 +834,16 @@ function startAutosuggest(session: Session) {
     input: session.shell.input,
     suggest: (prefix) => suggestCommand(historyKey(session.params), prefix),
     send: (text) => sendInput(session, text),
+    onHistoryChange,
   });
+}
+
+/** The pane whose terminal has keyboard focus (focus can move without making it active). */
+export function focusedPaneId(): string | null {
+  const focused = document.activeElement;
+  if (!focused) return null;
+  for (const [id, s] of sessions) if (s.container.contains(focused)) return id;
+  return null;
 }
 
 /** Scrolls a pane to its previous (-1) or next (1) command, when the shell marks them. */

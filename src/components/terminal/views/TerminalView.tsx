@@ -13,7 +13,11 @@ import {
   runInAllTabs,
   setTerminalSnippetPicker,
 } from "@/lib/terminal/paletteCommand";
-import { insertIntoPane, jumpToCommand } from "@/lib/terminal/sessionManager";
+import {
+  focusedPaneId,
+  insertIntoPane,
+  jumpToCommand,
+} from "@/lib/terminal/sessionManager";
 import { dispatchAppAction } from "@/lib/window/menuActions";
 import { useSnippetStore } from "@/stores/snippets/snippetStore";
 import { askSnippetVariables } from "@/stores/snippets/snippetVariablesStore";
@@ -38,7 +42,8 @@ interface TerminalViewProps {
 
 function jumpInActivePane(direction: -1 | 1) {
   const { tabs, activeTabId } = useTerminalStore.getState();
-  const paneId = tabs.find((t) => t.id === activeTabId)?.activePaneId;
+  const paneId =
+    focusedPaneId() ?? tabs.find((t) => t.id === activeTabId)?.activePaneId;
   if (paneId) jumpToCommand(paneId, direction);
 }
 

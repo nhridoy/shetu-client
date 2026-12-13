@@ -43,8 +43,9 @@ shell history does); taking keys away from the shell when there is no suggestion
     `jump(-1 | 1)` scrolls to the previous / next prompt. Only the newest 500 prompts are kept.
 - `commandHistory.ts` — per account, per host key, newest last, no duplicates, 500 per host.
   Saved 1 s after a change to `command-history.json` as one blob encrypted with the account's key
-  (`encrypt_secret`, record type `command_history`). While the vault is locked nothing is read or
-  written; commands recorded meanwhile stay in memory and are saved on the next change.
+  (`encrypt_secret`, record type `command_history`). While the vault is locked nothing can be
+  encrypted or decrypted, so nothing new is written (a save encrypted just before a lock may still
+  land, as ciphertext); commands recorded meanwhile stay in memory and are saved on the next change.
   A save only runs while its own account is unlocked, and a clear or forget stops a save already
   under way. Sign-out and device reset drop the in-memory copy.
   `suggestCommand(key, prefix)` is the newest command that starts with the prefix and is longer.

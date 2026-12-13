@@ -116,6 +116,35 @@ describe("autosuggest", () => {
     );
   });
 
+  it("redraws the suggestion wider when the pane grows", async () => {
+    const { t, state, decorate } = setup({ cols: 10 });
+    state.input = "git st";
+    await write(t, "$ git st");
+    t.resize(40, 5);
+    expect(decorate).toHaveBeenLastCalledWith(
+      expect.objectContaining({ x: 8, width: 4 }),
+    );
+  });
+
+  it("redraws when told the history changed", async () => {
+    const { t, state, s } = setup({ history: [] });
+    let changed = () => {};
+    const s2 = attachAutosuggest(t, {
+      input: () => state.input,
+      suggest: () => "git status",
+      send: () => {},
+      onHistoryChange: (cb) => {
+        changed = cb;
+        return () => {};
+      },
+    });
+    state.input = "git st";
+    expect(s2.suggestion()).toBeNull();
+    changed();
+    expect(s2.suggestion()).toBe("atus");
+    s.dispose();
+  });
+
   it("removes the suggestion on dispose", async () => {
     const { t, state, s } = setup();
     state.input = "git st";

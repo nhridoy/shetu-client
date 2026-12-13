@@ -11,7 +11,15 @@ vi.mock("@/lib/terminal/commandHistory", () => ({
 
 import { SETUP } from "./ShellIntegration";
 
-const hasBash = spawnSync("bash", ["--version"]).status === 0;
+/** The local bash's major.minor, or 0 without bash. */
+const bashVersion = Number(
+  // biome-ignore lint/suspicious/noTemplateCurlyInString: bash expands these, not JS
+  spawnSync("bash", ["-c", 'echo "${BASH_VERSINFO[0]}.${BASH_VERSINFO[1]}"'], {
+    encoding: "utf8",
+  }).stdout?.trim() || 0,
+);
+// biome-ignore lint/suspicious/noControlCharactersInRegex: OSC 133 marks start with ESC and end with BEL
+const MARKS = /\x1b\]133;([A-D](?:;\d+)?)\x07/g;
 
 /** Runs an interactive bash on `script` and returns the OSC 133 marks it printed. */
 function bashMarks(script: string): string[] {
@@ -27,14 +35,48 @@ function bashMarks(script: string): string[] {
       encoding: "utf8",
     },
   );
-  const marks = [...out.stdout.matchAll(/\x1b\]133;([A-D](?:;\d+)?)\x07/g)].map(
-    (m) => m[1],
-  );
+  const marks = [...out.stdout.matchAll(MARKS)].map((m) => m[1]);
   // Readline redraws a prompt (and its B mark) in place; that's harmless, so count it once.
   return marks.filter((mark, i) => mark !== "B" || marks[i - 1] !== "B");
 }
 
-describe.skipIf(!hasBash)("bash setup lines", () => {
+/** Every prompt's marks for three commands: one failing, one not found, one fine. */
+const THREE = [
+  "C",
+  "D;2",
+  "A",
+  "B",
+  "C",
+  "D;127",
+  "A",
+  "B",
+  "C",
+  "D;0",
+  "A",
+  "B",
+];
+const run3 = (setup: string[]) => {
+  const marks = bashMarks(
+    [...setup, "ls /nonexistent-x", "nosuchcmd", "echo hi", ""].join("\n"),
+  );
+  return marks.slice(marks.lastIndexOf("C") - 8);
+};
+
+// PS0, which marks a command starting, needs bash 4.4.
+describe.skipIf(bashVersion < 4.4)("bash setup lines", () => {
+  it("keep working after a prompt hook that ends in a semicolon", () => {
+    expect(run3([`PROMPT_COMMAND='true;'`, "source SETUP"])).toEqual(THREE);
+  });
+
+  it.skipIf(bashVersion < 5.1)(
+    "mark the input last when PROMPT_COMMAND is a list of hooks",
+    () => {
+      expect(
+        run3([`PROMPT_COMMAND=(true "PS1='fw$ '")`, "source SETUP"]),
+      ).toEqual(THREE);
+    },
+  );
+
   it("mark every prompt even when a prompt framework rebuilds PS1, and survive re-sourcing", () => {
     // A framework that redraws the prompt each time and clobbers $?, set up before our lines.
     const marks = bashMarks(

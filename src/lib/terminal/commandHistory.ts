@@ -26,6 +26,16 @@ interface AccountState {
 const accounts = new Map<string, AccountState>();
 /** Bumped by a clear or forget, so a save already under way doesn't write old commands back. */
 let epoch = 0;
+const listeners = new Set<() => void>();
+const changed = () => {
+  for (const cb of listeners) cb();
+};
+
+/** Calls `cb` when saved history arrives or is cleared; returns the unsubscribe. */
+export function onHistoryChange(cb: () => void): () => void {
+  listeners.add(cb);
+  return () => listeners.delete(cb);
+}
 
 const currentAccount = (): string | null => {
   const s = useAuthStore.getState();
@@ -92,12 +102,15 @@ async function loadInto(account: string, s: AccountState) {
     const raw = await (await openStore()).get(account);
     const saved =
       typeof raw === "string" ? parse(await decryptSecret(raw)) : new Map();
+    // Cleared or forgotten meanwhile: this state is gone and must not come back.
+    if (accounts.get(account) !== s) return;
     // Commands run before the load finished are newer than anything saved.
     for (const [key, list] of s.history)
       for (const c of list) add(saved, key, c);
     s.history = saved;
     s.loaded = true;
     if (s.dirty) scheduleSave(account, s);
+    changed();
   } catch {
     s.failedAt = Date.now();
   } finally {
@@ -123,7 +136,7 @@ async function save(account: string, s: AccountState) {
     );
     if (currentAccount() !== account) return;
     const store = await openStore();
-    if (epoch !== started) return;
+    if (epoch !== started || accounts.get(account) !== s) return;
     await store.set(account, payload);
     await store.save();
     s.dirty = false;
@@ -184,6 +197,7 @@ export async function clearCommandHistory(): Promise<void> {
     failedAt: -Infinity,
     dirty: false,
   });
+  changed();
   const store = await openStore();
   await store.delete(account);
   await store.save();

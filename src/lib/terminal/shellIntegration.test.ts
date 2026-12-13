@@ -81,6 +81,18 @@ describe("recording commands", () => {
     expect(onCommand).not.toHaveBeenCalled();
   });
 
+  it("leaves out the gap a wide character leaves when it wraps", async () => {
+    const { t, onCommand } = setup(20);
+    await write(t, run(`echo ${"a".repeat(12)}界`));
+    expect(onCommand).toHaveBeenCalledWith(`echo ${"a".repeat(12)}界`);
+  });
+
+  it("leaves out a command ending in an escaped space it can't tell from padding", async () => {
+    const { t, onCommand } = setup();
+    await write(t, run("touch name\\ "));
+    expect(onCommand).not.toHaveBeenCalled();
+  });
+
   it("records each command once", async () => {
     const { t, onCommand } = setup();
     await write(t, run("pwd") + run("whoami"));

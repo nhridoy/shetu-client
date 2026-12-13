@@ -51,15 +51,18 @@ export function attachShellIntegration(
         if (line.translateToString(true).trim() || y < cursor) return;
         break;
       }
-      text += line.translateToString(
-        y === cursor,
-        y === first ? inputStart.x : 0,
-      );
+      // Cell by cell: a wide character that wrapped leaves an empty cell that isn't a space.
+      for (let x = y === first ? inputStart.x : 0; x < xterm.cols; x++) {
+        const cell = line.getCell(x);
+        if (cell?.getWidth()) text += cell.getChars();
+      }
     }
     const command = text.trimEnd();
     if (
       !command.trim() ||
       command.startsWith(" ") ||
+      // An escaped space at the end can't be told from padding, so it'd be lost.
+      command.endsWith("\\") ||
       command.length > MAX_COMMAND
     )
       return;
