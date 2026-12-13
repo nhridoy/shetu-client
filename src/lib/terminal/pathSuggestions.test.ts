@@ -154,6 +154,39 @@ describe("path suggestions", () => {
     expect(list).toHaveBeenCalledTimes(1);
   });
 
+  it("lists a folder named ~ when the ~ is escaped, not the home folder", async () => {
+    const { ask, list } = setup();
+    await ask("cat \\~/");
+    expect(list).toHaveBeenCalledWith("~", "./~/");
+  });
+
+  it("keeps the newer listing's loading mark when an older one finishes", async () => {
+    const replies: ((e: DirEntry[]) => void)[] = [];
+    const list = vi.fn(
+      () => new Promise<DirEntry[]>((r) => void replies.push(r)),
+    );
+    const paths = createPathSuggestions({
+      list,
+      cwd: () => "~",
+      needsCwd: true,
+    });
+    paths.matches("cd ");
+    paths.matches("cd");
+    paths.matches("cd ");
+    replies[0]([]);
+    await new Promise((r) => setTimeout(r));
+    paths.matches("cd a");
+    expect(list).toHaveBeenCalledTimes(2);
+  });
+
+  it("lists again after a reset (a command was run)", async () => {
+    const { ask, paths, list } = setup();
+    await ask("ls ");
+    paths.reset();
+    await ask("ls ");
+    expect(list).toHaveBeenCalledTimes(2);
+  });
+
   it("lists again for the next command", async () => {
     const { ask, paths, list } = setup();
     await ask("cd ");

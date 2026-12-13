@@ -18,6 +18,7 @@ const m = vi.hoisted(() => ({
     suggest: (p: string) => unknown[];
     send: (t: string) => void;
     onSourcesChange: (cb: () => void) => () => void;
+    onSubmit?: () => void;
     handleKey: ReturnType<typeof vi.fn>;
     dispose: ReturnType<typeof vi.fn>;
   }[],
@@ -232,6 +233,24 @@ describe("shell integration in sessions", () => {
         cwd: null,
         dir: "",
       }),
+    );
+  });
+
+  it("lists paths again once a command is sent", async () => {
+    vi.mocked(invoke).mockResolvedValue([]);
+    vi.mocked(invoke).mockClear();
+    const { suggest } = open({ hostId: "local_5", connectionType: "local" });
+    const s = suggest();
+    const redraw = vi.fn();
+    s?.onSourcesChange(redraw);
+    s?.suggest("ls ");
+    await vi.waitFor(() => expect(redraw).toHaveBeenCalled());
+    s?.onSubmit?.();
+    s?.suggest("ls ");
+    await vi.waitFor(() =>
+      expect(
+        vi.mocked(invoke).mock.calls.filter((c) => c[0] === "shell_list_dir"),
+      ).toHaveLength(2),
     );
   });
 

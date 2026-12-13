@@ -40,7 +40,9 @@ function setup(items: Suggestion[] = ITEMS) {
   t.focus();
   const state = { input: null as string | null, items };
   const send = vi.fn();
+  const onSubmit = vi.fn();
   const menu: SuggestMenu = attachSuggestMenu(t, {
+    onSubmit,
     container,
     input: () => state.input,
     suggest: (p) =>
@@ -65,7 +67,18 @@ function setup(items: Suggestion[] = ITEMS) {
     options().findIndex((o) => o.getAttribute("aria-selected") === "true");
   const listbox = () =>
     container.querySelector('[role="listbox"]') as HTMLElement | null;
-  return { t, container, state, send, menu, type, options, selected, listbox };
+  return {
+    t,
+    container,
+    state,
+    send,
+    onSubmit,
+    menu,
+    type,
+    options,
+    selected,
+    listbox,
+  };
 }
 
 const key = (k: string, mods: Partial<KeyboardEventInit> = {}) =>
@@ -155,6 +168,14 @@ describe("suggestion list", () => {
     const host = listbox()?.parentElement as HTMLElement;
     expect(listbox()?.style.maxHeight).toBe("50px");
     expect(host.style.top).toBe("50px");
+  });
+
+  it("says when a line is sent", async () => {
+    const { t, onSubmit } = setup();
+    t.input("ls", true);
+    expect(onSubmit).not.toHaveBeenCalled();
+    t.input("\r", true);
+    expect(onSubmit).toHaveBeenCalledTimes(1);
   });
 
   it("stays closed with nothing to offer", async () => {

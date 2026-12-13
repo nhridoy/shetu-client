@@ -855,6 +855,7 @@ function startSuggestMenu(session: Session) {
       return suggest(historyKey(session.params), prefix, rows);
     },
     send: (text) => sendInput(session, text),
+    onSubmit: paths.reset,
     onSourcesChange: (cb) => {
       const stopHistory = onHistoryChange(cb);
       const stopSnippets = onSnippetsChange(cb);

@@ -210,6 +210,20 @@ async fn terminal_sftp(
     Ok(sftp)
 }
 
+/// Runs `work` for at most `LIST_TIMEOUT`; on running out, calls `on_timeout` and fails.
+async fn within_deadline<T>(
+    work: impl std::future::Future<Output = Result<T, String>>,
+    on_timeout: impl FnOnce(),
+) -> Result<T, String> {
+    match tokio::time::timeout(LIST_TIMEOUT, work).await {
+        Ok(done) => done,
+        Err(_) => {
+            on_timeout();
+            Err("Listing timed out".into())
+        }
+    }
+}
+
 /// Whether each of `names` (symlinks) points at a folder, looked up at once for the first
 /// `MAX_LINKS`; the rest count as files.
 async fn link_dirs<F, Fut>(names: &[String], is_dir: F) -> Vec<bool>
@@ -287,22 +301,30 @@ pub async fn shell_list_dir(
         .await
         .map_err(|e| e.to_string())?;
     }
-    let sftp = terminal_sftp(&app, &session_id).await?;
-    let needs_home = dir.starts_with('~') || cwd.as_deref().is_some_and(|c| c.starts_with('~'));
-    let home = if needs_home {
-        sftp.canonicalize(".").await.ok()
-    } else {
-        None
-    };
-    let path = resolve(cwd.as_deref(), home.as_deref(), &dir).ok_or("Folder unknown")?;
-    let listed = tokio::time::timeout(LIST_TIMEOUT, list_remote(&sftp, &path))
-        .await
-        .unwrap_or_else(|_| Err("Listing timed out".into()));
-    if listed.is_err() && sftp.canonicalize(".").await.is_err() {
-        // The channel itself is gone, not just this folder: open a new one next time.
-        app.state::<ShellSftp>().forget(&session_id);
-    }
-    listed
+    let forget = || app.state::<ShellSftp>().forget(&session_id);
+    // One deadline over opening the channel, finding home, listing and checking the channel.
+    // Running out drops the channel, and with it any folder handle a cut-off listing left open.
+    within_deadline(
+        async {
+            let sftp = terminal_sftp(&app, &session_id).await?;
+            let needs_home =
+                dir.starts_with('~') || cwd.as_deref().is_some_and(|c| c.starts_with('~'));
+            let home = if needs_home {
+                sftp.canonicalize(".").await.ok()
+            } else {
+                None
+            };
+            let path = resolve(cwd.as_deref(), home.as_deref(), &dir).ok_or("Folder unknown")?;
+            let listed = list_remote(&sftp, &path).await;
+            if listed.is_err() && sftp.canonicalize(".").await.is_err() {
+                // The channel itself is gone, not just this folder: open a new one next time.
+                forget();
+            }
+            listed
+        },
+        forget,
+    )
+    .await
 }
 
 #[cfg(test)]
@@ -375,6 +397,19 @@ mod tests {
         assert_eq!(got.len(), names.len());
         assert!(got[..MAX_LINKS].iter().all(|d| *d));
         assert!(got[MAX_LINKS..].iter().all(|d| !*d));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn within_deadline_gives_up_and_says_so() {
+        let mut timed_out = false;
+        let got: Result<(), String> =
+            within_deadline(std::future::pending(), || timed_out = true).await;
+        assert_eq!(got, Err("Listing timed out".into()));
+        assert!(timed_out);
+        let mut called = false;
+        let got = within_deadline(async { Ok(5) }, || called = true).await;
+        assert_eq!(got, Ok(5));
+        assert!(!called);
     }
 
     #[test]

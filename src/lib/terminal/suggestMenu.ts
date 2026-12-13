@@ -31,6 +31,8 @@ export function attachSuggestMenu(
     send: (text: string) => void;
     /** Subscribes to sources arriving late (history, snippets); returns the unsubscribe. */
     onSourcesChange?: (cb: () => void) => () => void;
+    /** A line was sent (Enter): the command may change what's suggested, such as the folder. */
+    onSubmit?: () => void;
   },
 ): SuggestMenu {
   const { container } = opts;
@@ -191,6 +193,7 @@ export function attachSuggestMenu(
     xterm.onResize(close),
     xterm.onData((data) => {
       unechoed = true;
+      if (data.includes("\r")) opts.onSubmit?.();
       if (dismissed && data.length === 1 && data >= " " && data !== "\x7f")
         dismissed = false;
     }),

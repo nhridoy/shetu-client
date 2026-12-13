@@ -10,6 +10,8 @@ export interface PathSuggestions {
   matches(input: string): Suggestion[];
   /** Calls `cb` when a listing arrives; returns the unsubscribe. */
   onChange(cb: () => void): () => void;
+  /** Forgets every listing: a command ran, so the shell may be in another folder. */
+  reset(): void;
 }
 
 /** A listing is reused this long, so typing a name doesn't list its folder on every key. */
@@ -32,9 +34,12 @@ function argument(input: string): { command: string; word: string } | null {
   const spaces = [...input.matchAll(/(?<!\\) /g)];
   const last = spaces.at(-1)?.index;
   if (last === undefined) return null;
-  const word = input.slice(last + 1).replace(/\\(.)/g, "$1");
+  const raw = input.slice(last + 1);
+  const word = raw.replace(/\\(.)/g, "$1");
   if (word.startsWith("-") || /[$*`]/.test(word)) return null;
-  return { command: input.slice(0, spaces[0].index), word };
+  // `\~` is a folder named `~` here, not the home folder.
+  const literal = raw.startsWith("\\~") ? `./${word}` : word;
+  return { command: input.slice(0, spaces[0].index), word: literal };
 }
 
 export function createPathSuggestions(opts: {
@@ -46,16 +51,26 @@ export function createPathSuggestions(opts: {
   needsCwd: boolean;
 }): PathSuggestions {
   const listings = new Map<string, { entries: DirEntry[]; at: number }>();
-  const loading = new Set<string>();
+  /** Folders being listed, each with its request. */
+  const loading = new Map<string, number>();
   const listeners = new Set<() => void>();
   /** Bumped at each new command, so a listing for the last one is dropped. */
   let generation = 0;
+  let requests = 0;
+
+  const forget = () => {
+    generation++;
+    listings.clear();
+    loading.clear();
+  };
 
   const load = (cwd: string | null, dir: string, key: string) => {
-    loading.add(key);
+    const request = ++requests;
+    loading.set(key, request);
     const started = generation;
     const done = (entries: DirEntry[]) => {
-      loading.delete(key);
+      // A newer request for the same folder keeps its mark.
+      if (loading.get(key) === request) loading.delete(key);
       if (started !== generation) return;
       listings.set(key, { entries, at: Date.now() });
       for (const cb of listeners) cb();
@@ -68,11 +83,7 @@ export function createPathSuggestions(opts: {
       const arg = argument(input);
       if (!arg) {
         // Typing a command: whatever comes next may run in another folder.
-        if (!input.includes(" ")) {
-          generation++;
-          listings.clear();
-          loading.clear();
-        }
+        if (!input.includes(" ")) forget();
         return [];
       }
       const slash = arg.word.lastIndexOf("/");
@@ -113,6 +124,7 @@ export function createPathSuggestions(opts: {
           detail: e.dir ? "directory" : "file",
         }));
     },
+    reset: forget,
     onChange(cb) {
       listeners.add(cb);
       return () => listeners.delete(cb);
