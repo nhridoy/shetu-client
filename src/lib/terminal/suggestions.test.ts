@@ -45,6 +45,20 @@ describe("suggest", () => {
     ]);
   });
 
+  it("puts paths above history", () => {
+    m.here = ["cd /srv"];
+    const folder = {
+      text: "cd Music/",
+      source: "folder" as const,
+      label: "Music/",
+      bold: 0,
+    };
+    expect(suggest("h1", "cd ", [folder])).toEqual([
+      folder,
+      { text: "cd /srv", source: "history" },
+    ]);
+  });
+
   it("keeps the first of two equal texts", () => {
     m.here = ["git"];
     m.snippets = [{ name: "dup", command: "git status" }];

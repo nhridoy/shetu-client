@@ -1,6 +1,8 @@
 import {
   ClockCounterClockwiseIcon,
+  FileIcon,
   FileTextIcon,
+  FolderIcon,
   TerminalWindowIcon,
 } from "@phosphor-icons/react";
 import { useEffect, useRef } from "react";
@@ -11,12 +13,16 @@ const ICONS = {
   history: ClockCounterClockwiseIcon,
   snippet: FileTextIcon,
   command: TerminalWindowIcon,
+  folder: FolderIcon,
+  file: FileIcon,
 };
 
 const LABELS = {
   history: "History",
   snippet: "Snippet",
   command: "Command",
+  folder: "Folder",
+  file: "File",
 };
 
 export interface SuggestMenuProps {
@@ -76,8 +82,19 @@ export default function SuggestMenu({
               className="h-3.5 w-3.5 shrink-0 opacity-70"
             />
             <span className="truncate whitespace-pre" style={{ fontFamily }}>
-              <span className="font-semibold">{typed}</span>
-              {item.text.slice(typed.length)}
+              {item.label === undefined ? (
+                <>
+                  <span className="font-semibold">{typed}</span>
+                  {item.text.slice(typed.length)}
+                </>
+              ) : (
+                <>
+                  <span className="font-semibold">
+                    {item.label.slice(0, item.bold)}
+                  </span>
+                  {item.label.slice(item.bold)}
+                </>
+              )}
             </span>
             {item.detail && (
               <span className="ml-auto shrink-0 truncate pl-6 text-xs opacity-60">

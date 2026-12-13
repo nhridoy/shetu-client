@@ -86,6 +86,25 @@ describe("suggestion list", () => {
     expect(selected()).toBe(0);
   });
 
+  it("shows a path by its name and types the rest of it", async () => {
+    const { t, type, options, send, menu } = setup([
+      {
+        text: "cd Music/",
+        source: "folder",
+        label: "Music/",
+        bold: 1,
+        detail: "directory",
+      },
+    ]);
+    await write(t, "$ ");
+    await type("cd M");
+    expect(options()[0].textContent).toBe("Music/directory");
+    expect(options()[0].querySelector(".font-semibold")?.textContent).toBe("M");
+    expect(options()[0].querySelector('[aria-label="Folder"]')).not.toBeNull();
+    menu.handleKey(key("Tab"));
+    expect(send).toHaveBeenCalledWith("usic/");
+  });
+
   it("stays closed with nothing to offer", async () => {
     const { t, type, listbox } = setup();
     await write(t, "$ ");
