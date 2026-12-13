@@ -171,6 +171,23 @@ describe("keyword highlighting backup", () => {
   });
 });
 
+describe("command suggestions in backups", () => {
+  it("round-trips the switch and skips a value that isn't a switch", async () => {
+    useSettingsStore.setState({
+      settings: { ...defaults, autosuggestEnabled: false },
+    });
+    expect(buildBackup().settings.autosuggestEnabled).toBe(false);
+    const result = await applyBackup({
+      app: "shetu",
+      version: 1,
+      settings: { autosuggestEnabled: "no" as never },
+      shortcuts: {},
+    });
+    expect(result.skipped).toBe(1);
+    expect(useSettingsStore.getState().settings.autosuggestEnabled).toBe(false);
+  });
+});
+
 describe("applyBackup", () => {
   it("applies valid values and skips invalid ones", async () => {
     const result = await applyBackup({

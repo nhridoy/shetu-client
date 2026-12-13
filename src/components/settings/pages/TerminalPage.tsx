@@ -15,6 +15,7 @@ import {
   useSettingsStore,
 } from "@/stores/settings/settingsStore";
 import KeywordHighlighting from "./KeywordHighlighting";
+import ShellIntegration from "./ShellIntegration";
 
 const CURSORS: { value: CursorStyle; label: string; glyph: string }[] = [
   { value: "block", label: "Block", glyph: "█" },
@@ -118,6 +119,8 @@ export default function TerminalPage() {
       </SettingsGroup>
 
       <KeywordHighlighting />
+
+      <ShellIntegration />
 
       <SettingsGroup title="Session recording">
         <SettingsRow

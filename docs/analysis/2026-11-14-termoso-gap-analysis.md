@@ -63,7 +63,7 @@ Termius-style client notice it.
 | In-terminal search (xterm search addon) — **done** | S | high |
 | Broadcast input to several panes — **done** | S–M | high |
 | Session restore on relaunch (tabs/panes reopen) — **done** | M | high |
-| Shell integration (OSC 133) + history-based autocomplete | L | med |
+| Shell integration (OSC 133) + history-based autocomplete — **done** (2026-12-13, `feat/terminal-shell-integration`: prompt marks, previous/next command, encrypted per-host history, suggestions on →) | L | med |
 | Keyword highlighting / triggers — **done** (2026-12-12, `feat/terminal-highlighting`: colored keywords and notices; no auto-reply triggers) | M | low–med |
 | Theme editor + importers, more themes, Nerd-font symbol fallback — **done** (2026-12-12, `feat/terminal-themes`: terminal color schemes, iTerm2/Windows Terminal import, bundled fonts + Nerd symbols) | M | med |
 | ZMODEM, sixel images | M each | low |
