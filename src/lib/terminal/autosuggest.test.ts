@@ -89,6 +89,15 @@ describe("autosuggest", () => {
     expect(send).not.toHaveBeenCalled();
   });
 
+  it("leaves → to an input method that is composing", async () => {
+    const { t, state, send, s } = setup();
+    state.input = "git st";
+    await write(t, "$ git st");
+    expect(s.handleKey(key("ArrowRight", { isComposing: true }))).toBe(false);
+    expect(send).not.toHaveBeenCalled();
+    expect(s.suggestion()).toBe("atus");
+  });
+
   it("checks the input again before typing, in case the shell moved on", async () => {
     const { t, state, send, s } = setup();
     state.input = "git st";

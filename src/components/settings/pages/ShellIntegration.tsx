@@ -9,20 +9,26 @@ import Switch from "@/components/ui/Switch";
 import { clearCommandHistory } from "@/lib/terminal/commandHistory";
 import { useSettingsStore } from "@/stores/settings/settingsStore";
 
-/** Lines for the remote shell's rc file that mark prompts with OSC 133. */
+/**
+ * Lines for the end of the remote shell's rc file that mark prompts with OSC 133. The input
+ * mark is re-added by a hook that runs last, since prompt frameworks rebuild the prompt each
+ * time; the guards keep a second `source` from doubling the marks.
+ */
 export const SETUP = {
   bash: [
     `__shetu_mark() { local s=$?; printf '\\e]133;D;%s\\a\\e]133;A\\a' "$s"; return $s; }`,
-    `PROMPT_COMMAND="__shetu_mark\${PROMPT_COMMAND:+;$PROMPT_COMMAND}"`,
-    `PS1="$PS1"'\\[\\e]133;B\\a\\]'`,
-    `PS0='\\e]133;C\\a'`,
+    `__shetu_input() { [[ $PS1 == *'133;B'* ]] || PS1+='\\[\\e]133;B\\a\\]'; }`,
+    `[[ $PROMPT_COMMAND == *__shetu_mark* ]] || PROMPT_COMMAND="__shetu_mark\${PROMPT_COMMAND:+;$PROMPT_COMMAND};__shetu_input"`,
+    `[[ $PS0 == *'133;C'* ]] || PS0+='\\e]133;C\\a'`,
   ].join("\n"),
   zsh: [
     `__shetu_precmd() { print -n "\\e]133;D;$?\\a\\e]133;A\\a"; }`,
     `__shetu_preexec() { print -n "\\e]133;C\\a"; }`,
-    `precmd_functions=(__shetu_precmd $precmd_functions)`,
-    `preexec_functions+=(__shetu_preexec)`,
-    `PS1="$PS1"$'%{\\e]133;B\\a%}'`,
+    `__shetu_input() { [[ $PS1 == *'133;B'* ]] || PS1+=$'%{\\e]133;B\\a%}'; }`,
+    `(( $precmd_functions[(I)__shetu_precmd] )) || precmd_functions=(__shetu_precmd $precmd_functions __shetu_input)`,
+    `(( $preexec_functions[(I)__shetu_preexec] )) || preexec_functions+=(__shetu_preexec)`,
+    // A right-side prompt left on the row would be read as part of the command.
+    `setopt transient_rprompt`,
   ].join("\n"),
 } as const;
 
@@ -77,7 +83,7 @@ export default function ShellIntegration() {
       <SettingsRow
         id="shellSetup"
         title="Marking prompts"
-        description="Lets the terminal know where each command starts, for suggestions and for jumping between commands (Previous / Next command shortcuts). fish 4 and later already do this. For bash or zsh, add these lines to the host's shell setup file."
+        description="Lets the terminal know where each command starts, for suggestions and for jumping between commands (Previous / Next command shortcuts). fish 4.3 and later already do this. For bash or zsh, add these lines at the end of the host's shell setup file."
         stacked
       >
         <div className="space-y-3">

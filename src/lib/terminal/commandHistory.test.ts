@@ -143,8 +143,65 @@ describe("storage", () => {
     await flush();
     vi.advanceTimersByTime(1000);
     await flush();
-    expect(saved("acct-1")).toEqual({ h1: ["secret-tool one"] });
+    // acct-1's pending save would use acct-2's key, so it waits for acct-1.
+    expect(saved("acct-1")).toBeUndefined();
     expect(saved("acct-2")).toEqual({ h1: ["two"] });
+    signIn("acct-1");
+    h.recordCommand("h1", "three");
+    vi.advanceTimersByTime(1000);
+    await flush();
+    expect(saved("acct-1")).toEqual({ h1: ["secret-tool one", "three"] });
+  });
+
+  it("never saves one account's commands with another account's key", async () => {
+    h.recordCommand("h1", "mine");
+    await flush();
+    signIn("acct-2");
+    vi.advanceTimersByTime(1000);
+    await flush();
+    expect(m.encrypt).not.toHaveBeenCalled();
+  });
+
+  it("forgets everything in memory on sign-out", async () => {
+    h.recordCommand("h1", "kept-in-memory");
+    await flush();
+    auth.setState({ user: null, localAccessAccountId: null });
+    vi.advanceTimersByTime(1000);
+    await flush();
+    signIn("acct-1");
+    await flush();
+    expect(h.suggestCommand("h1", "kept")).toBeNull();
+    expect(m.file.size).toBe(0);
+  });
+
+  it("forgets everything in memory when the device is reset", async () => {
+    h.recordCommand("h1", "old");
+    vi.advanceTimersByTime(1000);
+    await flush();
+    h.recordCommand("h1", "pending");
+    h.forgetCommandHistory();
+    m.file.clear();
+    vi.advanceTimersByTime(1000);
+    await flush();
+    expect(m.file.size).toBe(0);
+    h.recordCommand("h1", "new");
+    await flush();
+    vi.advanceTimersByTime(1000);
+    await flush();
+    expect(saved()).toEqual({ h1: ["new"] });
+  });
+
+  it("doesn't write old commands back after a clear that lands mid-save", async () => {
+    let finish: (v: string) => void = () => {};
+    h.recordCommand("h1", "rm -rf build");
+    await flush();
+    m.encrypt.mockImplementationOnce(() => new Promise((r) => (finish = r)));
+    vi.advanceTimersByTime(1000);
+    await flush();
+    await h.clearCommandHistory();
+    finish('enc(command_history):{"h1":["rm -rf build"]}');
+    await flush();
+    expect(m.file.has("acct-1")).toBe(false);
   });
 
   it("writes nothing while locked and saves once unlocked", async () => {

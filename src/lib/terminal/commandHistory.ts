@@ -24,6 +24,8 @@ interface AccountState {
 }
 
 const accounts = new Map<string, AccountState>();
+/** Bumped by a clear or forget, so a save already under way doesn't write old commands back. */
+let epoch = 0;
 
 const currentAccount = (): string | null => {
   const s = useAuthStore.getState();
@@ -67,6 +69,7 @@ function parse(json: string): History {
 const openStore = () => load(STORE_FILE, { autoSave: false });
 
 function state(account: string): AccountState {
+  forgetOnSignOut();
   let s = accounts.get(account);
   if (!s) {
     s = {
@@ -110,12 +113,17 @@ function scheduleSave(account: string, s: AccountState) {
 }
 
 async function save(account: string, s: AccountState) {
+  const started = epoch;
+  // The key used is whoever is unlocked now; another account's would expose these commands.
+  if (currentAccount() !== account) return;
   try {
     const payload = await encryptSecret(
       JSON.stringify(Object.fromEntries(s.history)),
       RECORD_TYPE,
     );
+    if (currentAccount() !== account) return;
     const store = await openStore();
+    if (epoch !== started) return;
     await store.set(account, payload);
     await store.save();
     s.dirty = false;
@@ -143,10 +151,30 @@ export function suggestCommand(key: string, prefix: string): string | null {
   return null;
 }
 
+/** Drops every account's commands from memory (sign-out, device reset); the file is untouched. */
+export function forgetCommandHistory(): void {
+  epoch++;
+  for (const s of accounts.values()) clearTimeout(s.saveTimer);
+  accounts.clear();
+}
+
+let watching = false;
+// Subscribed on first use: the auth store imports this module (via device reset) on its way in.
+function forgetOnSignOut() {
+  if (watching) return;
+  watching = true;
+  useAuthStore.subscribe((now, before) => {
+    const was = before.user?.id ?? before.localAccessAccountId;
+    if (was && !(now.user?.id ?? now.localAccessAccountId))
+      forgetCommandHistory();
+  });
+}
+
 /** Forgets the current account's commands, in memory and on disk. */
 export async function clearCommandHistory(): Promise<void> {
   const account = currentAccount();
   if (!account) return;
+  epoch++;
   const s = accounts.get(account);
   clearTimeout(s?.saveTimer);
   accounts.set(account, {

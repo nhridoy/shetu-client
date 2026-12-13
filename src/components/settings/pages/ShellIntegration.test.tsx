@@ -69,6 +69,10 @@ it("copies each shell's setup lines", async () => {
   expect(document.body.textContent).toContain(SETUP.bash);
 });
 
+it("names the fish version that marks prompts itself", () => {
+  expect(document.body.textContent).toContain("fish 4.3 and later");
+});
+
 it("marks the prompt with every OSC 133 step", () => {
   for (const script of Object.values(SETUP))
     for (const mark of ["133;A", "133;B", "133;C", "133;D"])

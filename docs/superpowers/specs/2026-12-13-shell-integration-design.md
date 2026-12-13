@@ -22,8 +22,8 @@ shell history does); taking keys away from the shell when there is no suggestion
 
 1. **OSC 133 marks + recorded history (chosen).** Accurate: the shell says where input starts and
    when a command runs; the command text is read from the screen, so tab completion and history
-   recall are captured as shown. Needs the shell to emit the marks: fish 4 does by default, and
-   Settings gives a two-line setup for bash and zsh.
+   recall are captured as shown. Needs the shell to emit the marks: fish 4.3+ does by default, and
+   Settings gives a few setup lines for bash and zsh.
 2. Keystroke tracking (what some clients do). Works with no setup, but records `git ch<Tab>` as
    typed, misses edits, and leaks into passwords typed at prompts that don't echo.
 3. Injecting a setup script on connect. No user step, but it types into the remote shell on every
@@ -37,7 +37,7 @@ shell history does); taking keys away from the shell when there is no suggestion
   - `B` (input start): remembers where input starts (marker + column).
   - `C` (command runs): reads the command from the input start to the cursor (wrapped rows
     joined); keeps it pending. Multi-line commands, commands starting with a space
-    (the `ignorespace` habit) and ones over 1000 characters are skipped.
+    (the `ignorespace` habit), ones over 1000 characters and ones wrapping past 20 rows are skipped.
   - `D;code`: commits the pending command unless the code is 127 (command not found).
   - `input()` gives the text typed so far while the cursor is on the input row and at its end;
     `jump(-1 | 1)` scrolls to the previous / next prompt. Only the newest 500 prompts are kept.
@@ -45,6 +45,8 @@ shell history does); taking keys away from the shell when there is no suggestion
   Saved 1 s after a change to `command-history.json` as one blob encrypted with the account's key
   (`encrypt_secret`, record type `command_history`). While the vault is locked nothing is read or
   written; commands recorded meanwhile stay in memory and are saved on the next change.
+  A save only runs while its own account is unlocked, and a clear or forget stops a save already
+  under way. Sign-out and device reset drop the in-memory copy.
   `suggestCommand(key, prefix)` is the newest command that starts with the prefix and is longer.
   Host key: the saved host id; `local` for local shells; `user@address:port` for direct connects.
 - `autosuggest.ts` — after each write and cursor move, shows the rest of the suggestion after the
@@ -58,7 +60,10 @@ shell history does); taking keys away from the shell when there is no suggestion
 
 ## Known limits
 
-- Nothing happens until the shell emits OSC 133 (fish 4+, or the setup lines).
+- Nothing happens until the shell emits OSC 133 (fish 4.3+, or the setup lines at the end of the
+  rc file, after any prompt framework).
+- Commands run in the last second before sign-out, or while the vault is locked and before the
+  next command, may not be saved.
 - A right-side prompt (zsh `RPROMPT`) means the cursor is never at the end, so no suggestion.
 - Suggestions assume one cell per character; wide characters in a suggestion may be cut early.
 - History is per device.

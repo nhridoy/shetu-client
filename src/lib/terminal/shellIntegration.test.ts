@@ -75,6 +75,12 @@ describe("recording commands", () => {
     expect(onCommand).toHaveBeenCalledWith(cmd);
   });
 
+  it("leaves out a command too long to read whole", async () => {
+    const { t, onCommand } = setup(20, 5);
+    await write(t, run(`echo ${"x".repeat(500)}`));
+    expect(onCommand).not.toHaveBeenCalled();
+  });
+
   it("records each command once", async () => {
     const { t, onCommand } = setup();
     await write(t, run("pwd") + run("whoami"));

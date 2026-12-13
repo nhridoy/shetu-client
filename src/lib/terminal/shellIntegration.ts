@@ -41,7 +41,9 @@ export function attachShellIntegration(
     const first = inputStart.marker.line;
     const cursor = buf.baseY + buf.cursorY;
     let text = "";
-    for (let y = first; y <= cursor && y < first + MAX_COMMAND_ROWS; y++) {
+    for (let y = first; y <= cursor; y++) {
+      // Too long to read whole: a cut-down command would be suggested later.
+      if (y >= first + MAX_COMMAND_ROWS) return;
       const line = buf.getLine(y);
       if (!line) break;
       if (y > first && !line.isWrapped) {

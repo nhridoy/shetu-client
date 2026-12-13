@@ -83,6 +83,8 @@ export function attachAutosuggest(
     suggestion: () => shown?.rest ?? null,
     handleKey(e) {
       if (e.type !== "keydown" || e.key !== "ArrowRight") return false;
+      // An input method uses → inside its own candidate text.
+      if (e.isComposing || e.keyCode === 229) return false;
       if (e.shiftKey || e.ctrlKey || e.altKey || e.metaKey || !shown)
         return false;
       // The prompt may have changed since it was drawn.
