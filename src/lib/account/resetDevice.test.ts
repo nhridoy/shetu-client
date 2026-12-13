@@ -43,8 +43,11 @@ describe("resetDevice", () => {
     expect(calls[0]).toBe("teardown");
     expect(i("save:settings.json")).toBeGreaterThan(0);
     expect(i("save:team-cache.json")).toBeGreaterThan(i("save:settings.json"));
-    expect(i("invoke:reset_device_files")).toBeGreaterThan(
+    expect(i("save:command-history.json")).toBeGreaterThan(
       i("save:team-cache.json"),
+    );
+    expect(i("invoke:reset_device_files")).toBeGreaterThan(
+      i("save:command-history.json"),
     );
     expect(localStorage.getItem("x")).toBeNull();
     expect(failures).toEqual(["known_hosts"]);

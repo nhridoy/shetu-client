@@ -20,7 +20,11 @@ export async function resetDevice(
   await step("sign out", async () => {
     failures.push(...((await teardown()) ?? []));
   });
-  for (const file of ["settings.json", "team-cache.json"]) {
+  for (const file of [
+    "settings.json",
+    "team-cache.json",
+    "command-history.json",
+  ]) {
     await step(file, async () => {
       const s = await load(file, { autoSave: false });
       await s.clear();
