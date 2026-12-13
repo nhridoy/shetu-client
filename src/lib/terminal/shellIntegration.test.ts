@@ -223,12 +223,60 @@ describe("without shell marks", () => {
     expect(onCommand).toHaveBeenCalledWith("ls");
   });
 
+  it("waits for the next prompt before saving", async () => {
+    const { t, onCommand, key } = typed();
+    await write(t, "$ ");
+    for (const c of "ls") await key(c);
+    await key("\r", "\r\n");
+    expect(onCommand).not.toHaveBeenCalled();
+    await write(t, "file\r\n$ ");
+    expect(onCommand).toHaveBeenCalledWith("ls");
+  });
+
+  it("saves the whole command when Enter beats its echo", async () => {
+    const { t, onCommand, key } = typed();
+    await write(t, "$ ");
+    for (const c of "git st") await key(c);
+    t.input("atus", true);
+    t.input("\r", true);
+    await write(t, "atus\r\nOn branch main\r\n$ ");
+    expect(onCommand.mock.calls).toEqual([["git status"]]);
+  });
+
+  it("saves nothing from a command that continues on more lines", async () => {
+    const { t, onCommand, key } = typed();
+    await write(t, "$ ");
+    for (const c of "for i in a b; do") await key(c);
+    await key("\r", "\r\n> ");
+    for (const c of "echo $i; done") await key(c);
+    await key("\r", "\r\na\r\nb\r\n$ ");
+    expect(onCommand).not.toHaveBeenCalled();
+  });
+
+  it("reads a prompt that wraps onto a second row", async () => {
+    const { t, onCommand, key } = typed(20);
+    await write(t, `${"x".repeat(25)}$ `);
+    for (const c of "ls") await key(c);
+    await key("\r", "\r\n$ ");
+    expect(onCommand).toHaveBeenCalledWith("ls");
+  });
+
+  it("keeps the input when Ctrl+D edits a line with text on it", async () => {
+    const { t, onCommand, key } = typed();
+    await write(t, "$ ");
+    for (const c of "echo hel") await key(c);
+    await key("\x04", "");
+    for (const c of "lo") await key(c);
+    await key("\r", "\r\nhello\r\n$ ");
+    expect(onCommand).toHaveBeenCalledWith("echo hello");
+  });
+
   it("records what the shell filled in", async () => {
     const { t, onCommand, key } = typed();
     await write(t, "$ ");
     await key("g");
     await key("\t", "it status");
-    await key("\r", "\r\n");
+    await key("\r", "\r\n$ ");
     expect(onCommand).toHaveBeenCalledWith("git status");
   });
 
@@ -236,7 +284,7 @@ describe("without shell marks", () => {
     const { t, onCommand, key } = typed();
     await write(t, "[sudo] password: ");
     for (const c of "secret") await key(c, "");
-    await key("\r", "\r\n");
+    await key("\r", "\r\n$ ");
     expect(onCommand).not.toHaveBeenCalled();
   });
 
@@ -244,7 +292,7 @@ describe("without shell marks", () => {
     const { t, onCommand, key } = typed();
     await write(t, "Continue? [y/N] ");
     await key("y");
-    await key("\r", "\r\n");
+    await key("\r", "\r\n$ ");
     expect(onCommand).not.toHaveBeenCalled();
   });
 
@@ -255,7 +303,7 @@ describe("without shell marks", () => {
     await key("b");
     await key("\x03", "^C\r\n$ ");
     for (const c of "pwd") await key(c);
-    await key("\r", "\r\n");
+    await key("\r", "\r\n$ ");
     expect(onCommand.mock.calls).toEqual([["pwd"]]);
   });
 
@@ -263,7 +311,7 @@ describe("without shell marks", () => {
     const { t, onCommand, key } = typed();
     await write(t, "$ ");
     await key("echo a\recho b\r", "echo a\r\n");
-    await key("\r", "\r\n");
+    await key("\r", "\r\n$ ");
     expect(onCommand).not.toHaveBeenCalled();
   });
 
@@ -274,7 +322,7 @@ describe("without shell marks", () => {
     await write(t, "\r\n$ ");
     await key("l");
     await key("s");
-    await key("\r", "\r\n");
+    await key("\r", "\r\n$ ");
     expect(onCommand).toHaveBeenCalledWith("ls");
   });
 
@@ -284,7 +332,7 @@ describe("without shell marks", () => {
     await key("w");
     await key("q");
     expect(shell.input()).toBeNull();
-    await key("\r", "\r\n");
+    await key("\r", "\r\n$ ");
     expect(onCommand).not.toHaveBeenCalled();
   });
 
@@ -332,7 +380,7 @@ describe("without shell marks", () => {
     await write(t, "AWS Secret Access Key [None]: ");
     for (const c of "wJalrXUtnFEMIK7MDENG") await key(c);
     expect(shell.input()).toBeNull();
-    await key("\r", "\r\n");
+    await key("\r", "\r\n$ ");
     expect(onCommand).not.toHaveBeenCalled();
   });
 
@@ -341,7 +389,7 @@ describe("without shell marks", () => {
     await write(t, "commit 1234\r\n:");
     for (const c of "/bugfix") await key(c);
     expect(shell.input()).toBeNull();
-    await key("\r", "\r\n");
+    await key("\r", "\r\n$ ");
     expect(onCommand).not.toHaveBeenCalled();
   });
 
@@ -351,7 +399,7 @@ describe("without shell marks", () => {
     await key("\x12", "\r(reverse-i-search)`': ");
     for (const c of "doc") await key(c, "");
     await write(t, "\r(reverse-i-search)`doc': docker ps");
-    await key("\r", "\r\n");
+    await key("\r", "\r\n$ ");
     expect(onCommand).not.toHaveBeenCalled();
   });
 
@@ -361,7 +409,7 @@ describe("without shell marks", () => {
     await key("l");
     await key("s");
     await write(t, "$ ");
-    await key("\r", "\r\n");
+    await key("\r", "\r\n$ ");
     expect(onCommand).not.toHaveBeenCalledWith("ls$");
     expect(onCommand).not.toHaveBeenCalledWith("ls$ ls");
   });
@@ -373,7 +421,7 @@ describe("without shell marks", () => {
     // zsh draws RPROMPT at the far right and puts the cursor back.
     await write(t, "\x1b7\x1b[1;34H10:32\x1b8");
     expect(shell.input()).toBe("ls -la");
-    await key("\r", "\r\n");
+    await key("\r", "\r\n$ ");
     expect(onCommand).toHaveBeenCalledWith("ls -la");
   });
 
@@ -384,7 +432,7 @@ describe("without shell marks", () => {
     // A grey inline suggestion (zsh-autosuggestions), cursor left before it.
     await write(t, "tatus --short\x1b[13D");
     expect(shell.input()).toBeNull();
-    await key("\r", "\r\n");
+    await key("\r", "\r\n$ ");
     expect(onCommand).not.toHaveBeenCalled();
   });
 
@@ -395,7 +443,7 @@ describe("without shell marks", () => {
     await key("\t", "\r\ncheckout  cherry  cherry-pick\r\n$ git ch");
     expect(shell.input()).toBe("git ch");
     await key("e");
-    await key("\r", "\r\n");
+    await key("\r", "\r\n$ ");
     expect(onCommand).toHaveBeenCalledWith("git che");
   });
 
@@ -404,7 +452,7 @@ describe("without shell marks", () => {
     await write(t, "$ ");
     for (const c of "ls") await key(c);
     await key("\x0c", "\x1b[H\x1b[2J$ ls");
-    await key("\r", "\r\n");
+    await key("\r", "\r\n$ ");
     expect(onCommand).toHaveBeenCalledWith("ls");
   });
 });
@@ -417,6 +465,9 @@ describe("current folder", () => {
     expect(promptDir("h:/etc# ")).toBe("/etc");
     expect(promptDir("u@h:/var/log/nginx$")).toBe("/var/log/nginx");
     expect(promptDir("(venv) u@h:~/app$ ")).toBe("~/app");
+    expect(promptDir("u@h:/srv/My Project$ ")).toBe("/srv/My Project");
+    expect(promptDir("u@h:/srv/My /Docs$ ")).toBe("/srv/My /Docs");
+    expect(promptDir("u@h:/srv/app[1]$ ")).toBe("/srv/app[1]");
   });
 
   it("finds no folder in prompts that show only its name", () => {

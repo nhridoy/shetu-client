@@ -3,7 +3,8 @@ import { TERMINAL_REPLY } from "./terminalReply";
 
 // A shell may mark its prompt with OSC 133 (FinalTerm's marks): A prompt start, B input start,
 // C command runs, D;<code> command done. Without marks, input starts where the cursor is at
-// the first key after Enter, and the command is read off the screen when Enter is pressed.
+// the first key after Enter, and the command is read off the screen once the next prompt shows
+// (by then its echo has arrived, and a `> ` prompt says it continues on more lines).
 const MAX_PROMPTS = 500;
 const MAX_COMMAND = 1000;
 /** Rows a single command may wrap over before it's taken for something else. */
@@ -15,12 +16,25 @@ const NOT_FOUND = "127";
  */
 const PROMPT_SIGN = /[$#%>❯➜λ»]/;
 
-/** A full path just before the prompt sign (`u@h:~/src$`, `[u@h ~]$`, `h:/etc#`), or null. */
-const PROMPT_DIR = /(?:^|[:\s[])(~(?:\/[^\s\]]*)?|\/[^\s\]]*)\]?\s*[$#%>]\s*$/;
+/** A shell's prompt for the next line of a command that isn't finished (bash/zsh PS2). */
+const CONTINUATION = /^\s*>\s*$/;
+
+/**
+ * Prompts that show the whole folder: `user@host:/srv/My Project$`, `host:/etc#`, and
+ * `[user@host ~]$` (that one shows a name only, unless it's `~` or `/…`).
+ */
+const PROMPT_DIRS = [
+  /(?:^|\s)(?:[\w.-]+@)?[\w.-]+:((?:~|\/).*?)\s*[$#%>]\s*$/,
+  /\[[\w.-]+@[\w.-]+\s+((?:~|\/)[^\]]*)\]\s*[$#%>]\s*$/,
+];
 
 /** The folder a prompt shows, when it shows the whole path rather than only its name. */
 export function promptDir(prompt: string): string | null {
-  return PROMPT_DIR.exec(prompt)?.[1] ?? null;
+  for (const re of PROMPT_DIRS) {
+    const dir = re.exec(prompt)?.[1];
+    if (dir) return dir;
+  }
+  return null;
 }
 
 export interface ShellIntegration {
@@ -38,6 +52,17 @@ interface InputStart {
   x: number;
   /** Without marks: the row's text left of the input when typing began. */
   prompt?: string;
+  /** Without marks: text right of the input when typing began (a right-side prompt). */
+  right?: string;
+}
+
+/** A typed command after Enter, read again once the next prompt shows. */
+interface Submitted {
+  marker: IMarker;
+  x: number;
+  right: string;
+  /** As read when Enter was pressed. */
+  text: string;
 }
 
 export function attachShellIntegration(
@@ -51,6 +76,7 @@ export function attachShellIntegration(
   const prompts: IMarker[] = [];
   let inputStart: InputStart | undefined;
   let pending: string | undefined;
+  let submitted: Submitted | undefined;
   /** The shell marks its prompts, so typed keys aren't needed to find them. */
   let marked = false;
   /** The next key starts a new input. */
@@ -87,8 +113,13 @@ export function attachShellIntegration(
       return inputStart.marker.line >= 0 ? inputStart.marker.line : undefined;
     const buf = xterm.buffer.active;
     const cursor = buf.baseY + buf.cursorY;
-    let row = cursor;
-    while (row > 0 && buf.getLine(row)?.isWrapped) row--;
+    let top = cursor;
+    while (top > 0 && buf.getLine(top)?.isWrapped) top--;
+    // A long prompt wraps too, so input can start on any row of the line: the first whose
+    // text left of the input is the prompt.
+    let row = top;
+    while (row < cursor && rowText(row, inputStart.x) !== inputStart.prompt)
+      row++;
     const prompt = rowText(row, inputStart.x);
     if (prompt !== inputStart.prompt || !PROMPT_SIGN.test(prompt)) return;
     if (row !== inputStart.marker.line) {
@@ -136,6 +167,56 @@ export function attachShellIntegration(
         if (cell?.getWidth()) text += cell.getChars();
       }
     }
+    return clean(text);
+  };
+
+  /** Reads `marker`'s logical line from `x` to the end of its last wrapped row. */
+  const readLine = (marker: IMarker, x: number): string | undefined => {
+    const buf = xterm.buffer.active;
+    const first = marker.line;
+    if (first < 0) return;
+    let text = "";
+    for (let y = first; ; y++) {
+      if (y >= first + MAX_COMMAND_ROWS) return;
+      const line = buf.getLine(y);
+      if (!line) break;
+      for (let col = y === first ? x : 0; col < xterm.cols; col++) {
+        const cell = line.getCell(col);
+        // An empty cell is a gap (a space); a wide character's second cell has no width.
+        if (cell?.getWidth()) text += cell.getChars() || " ";
+      }
+      if (!buf.getLine(y + 1)?.isWrapped) break;
+    }
+    return text.replace(/ +$/, "");
+  };
+
+  /**
+   * Saves a typed command once the next prompt shows (or, `force`, at the next key): by then
+   * the echo of keys typed ahead of Enter has arrived. A `> ` prompt means the command goes
+   * on over more lines, which isn't saved.
+   */
+  const settle = (force = false) => {
+    if (!submitted) return;
+    const buf = xterm.buffer.active;
+    if (buf.type !== "normal") return;
+    const cursor = buf.baseY + buf.cursorY;
+    const prompt = rowText(cursor, buf.cursorX);
+    const moved = cursor > submitted.marker.line;
+    if (!force && !(moved && PROMPT_SIGN.test(prompt))) return;
+    const s = submitted;
+    submitted = undefined;
+    if (moved && CONTINUATION.test(prompt)) return;
+    let line = readLine(s.marker, s.x);
+    if (line !== undefined && s.right && line.endsWith(s.right))
+      line = line.slice(0, -s.right.length).replace(/ +$/, "");
+    // The echo of keys typed ahead of Enter continues the text; a gap of spaces before more
+    // text is a right-side prompt drawn later.
+    const rest = line?.startsWith(s.text) ? line.slice(s.text.length) : "";
+    const command = rest && !rest.startsWith("  ") ? clean(line ?? "") : s.text;
+    if (command && command.length > 1) opts.onCommand(command);
+  };
+
+  const clean = (text: string): string | undefined => {
     // Only plain spaces are padding; other trailing whitespace (a no-break space) is typed.
     const command = text.replace(/ +$/, "");
     if (
@@ -147,6 +228,14 @@ export function attachShellIntegration(
     )
       return;
     return command;
+  };
+
+  /** The typed line has text (Ctrl+D then edits it rather than ending input). */
+  const lineHasText = () => {
+    const row = startRow();
+    if (!inputStart || row === undefined) return false;
+    const line = xterm.buffer.active.getLine(row);
+    return !!line?.translateToString(true, inputStart.x).trim();
   };
 
   const onMark = (data: string): boolean => {
@@ -174,24 +263,44 @@ export function attachShellIntegration(
     if (marked || !opts.readTyped?.()) return;
     if (xterm.buffer.active.type !== "normal" || TERMINAL_REPLY.test(data))
       return;
+    settle(true);
     if (awaiting) {
       // The echo of this key hasn't arrived yet, so the cursor is still where input starts.
       clearInput();
       const marker = xterm.registerMarker(0);
       const x = xterm.buffer.active.cursorX;
-      if (marker) inputStart = { marker, x, prompt: rowText(marker.line, x) };
+      const line = marker && xterm.buffer.active.getLine(marker.line);
+      if (marker)
+        inputStart = {
+          marker,
+          x,
+          prompt: rowText(marker.line, x),
+          right: line?.translateToString(true, x).trim() ?? "",
+        };
       awaiting = false;
     }
     // biome-ignore lint/suspicious/noControlCharactersInRegex: Ctrl+C and Ctrl+D
     const end = data.search(/[\r\x03\x04]/);
     if (end < 0) return;
+    // Ctrl+D on a line with text deletes a character; only on an empty line does it end input.
+    if (data[end] === "\x04" && lineHasText()) return;
     awaiting = true;
     // Only a lone Enter ends one command; a paste with line breaks inside is several.
     const command =
       data[end] === "\r" && end === data.length - 1 ? readCommand() : undefined;
     // One character is an answer to a question (y/n), not a command.
-    if (command && command.length > 1 && inputStart) {
-      opts.onCommand(command);
+    if (
+      command &&
+      command.length > 1 &&
+      inputStart &&
+      !CONTINUATION.test(inputStart.prompt ?? "")
+    ) {
+      submitted = {
+        marker: inputStart.marker,
+        x: inputStart.x,
+        right: inputStart.right ?? "",
+        text: command,
+      };
       addPrompt(inputStart.marker);
       inputStart = undefined;
     } else clearInput();
@@ -209,11 +318,23 @@ export function attachShellIntegration(
     }),
     // A width change reflows rows, so the saved input column no longer points at the input.
     xterm.onResize((size) => {
-      if (size.cols !== cols) clearInput();
+      if (size.cols !== cols) {
+        clearInput();
+        // Rows reflowed: keep the command as it was read at Enter.
+        if (submitted) {
+          const { text } = submitted;
+          submitted = undefined;
+          opts.onCommand(text);
+        }
+      }
       cols = size.cols;
     }),
   ];
-  if (opts.readTyped) subs.push(xterm.onData(onTyped));
+  if (opts.readTyped)
+    subs.push(
+      xterm.onData(onTyped),
+      xterm.onWriteParsed(() => settle()),
+    );
 
   return {
     input() {
@@ -250,6 +371,7 @@ export function attachShellIntegration(
       prompts.length = 0;
       clearInput();
       pending = undefined;
+      submitted = undefined;
     },
   };
 }
