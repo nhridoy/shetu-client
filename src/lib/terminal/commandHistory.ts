@@ -164,6 +164,29 @@ export function suggestCommand(key: string, prefix: string): string | null {
   return null;
 }
 
+const adds = (prefix: string) => (c: string) =>
+  c.length > prefix.length && c.startsWith(prefix);
+
+/**
+ * Commands that start with `prefix` and add to it: this host's newest first, then every
+ * other host's, host by host, each newest first.
+ */
+export function historyMatches(
+  key: string,
+  prefix: string,
+): { here: string[]; elsewhere: string[] } {
+  const account = currentAccount();
+  if (!account || !prefix) return { here: [], elsewhere: [] };
+  const elsewhere: string[] = [];
+  let here: string[] = [];
+  for (const [host, list] of state(account).history) {
+    const found = list.filter(adds(prefix)).reverse();
+    if (host === key) here = found;
+    else elsewhere.push(...found);
+  }
+  return { here, elsewhere };
+}
+
 /** Drops every account's commands from memory (sign-out, device reset); the file is untouched. */
 export function forgetCommandHistory(): void {
   epoch++;

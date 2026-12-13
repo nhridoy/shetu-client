@@ -77,6 +77,25 @@ describe("suggestions", () => {
     expect(h.suggestCommand("h2", "git")).toBeNull();
   });
 
+  it("list matches on this host first, then other hosts one by one", async () => {
+    h.recordCommand("h1", "git status");
+    h.recordCommand("h1", "git stash");
+    h.recordCommand("h2", "git pull");
+    h.recordCommand("h2", "git push");
+    h.recordCommand("h3", "git log");
+    h.recordCommand("h3", "ls");
+    await flush();
+    expect(h.historyMatches("h1", "git")).toEqual({
+      here: ["git stash", "git status"],
+      elsewhere: ["git push", "git pull", "git log"],
+    });
+    expect(h.historyMatches("h1", "git stash")).toEqual({
+      here: [],
+      elsewhere: [],
+    });
+    expect(h.historyMatches("h1", "")).toEqual({ here: [], elsewhere: [] });
+  });
+
   it("moves a repeated command to the newest place", async () => {
     h.recordCommand("h1", "ls -a");
     h.recordCommand("h1", "ls -l");

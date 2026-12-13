@@ -7,7 +7,7 @@ const MAX_COMMAND = 1000;
 
 /** The snippet list the commands were decrypted from. */
 let source: Snippets | null = null;
-let commands: string[] = [];
+let commands: { name: string; command: string }[] = [];
 let generation = 0;
 let watching = false;
 const listeners = new Set<() => void>();
@@ -42,7 +42,9 @@ function rebuild(snippets: Snippets) {
     ),
   ).then((list) => {
     if (current !== generation) return;
-    commands = list.filter(suggestable);
+    commands = list.flatMap((command, i) =>
+      suggestable(command) ? [{ name: snippets[i].name, command }] : [],
+    );
     ready();
   });
 }
@@ -56,16 +58,22 @@ function watch() {
   });
 }
 
-/** The first snippet (newest first) whose command starts with `prefix` and adds to it. */
-export function suggestSnippet(prefix: string): string | null {
+/** Snippets (newest first) whose command starts with `prefix` and adds to it. */
+export function snippetMatches(
+  prefix: string,
+): { name: string; command: string }[] {
   watch();
   const { snippets } = useSnippetStore.getState();
   if (snippets !== source) rebuild(snippets);
-  if (!prefix) return null;
-  return (
-    commands.find((c) => c.length > prefix.length && c.startsWith(prefix)) ??
-    null
+  if (!prefix) return [];
+  return commands.filter(
+    (c) => c.command.length > prefix.length && c.command.startsWith(prefix),
   );
+}
+
+/** The first snippet (newest first) whose command starts with `prefix` and adds to it. */
+export function suggestSnippet(prefix: string): string | null {
+  return snippetMatches(prefix)[0]?.command ?? null;
 }
 
 /** Calls `cb` when decrypted snippet commands are ready; returns the unsubscribe. */

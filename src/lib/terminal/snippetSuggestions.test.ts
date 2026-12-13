@@ -106,6 +106,21 @@ describe("snippet suggestions", () => {
     expect(s.suggestSnippet("git p")).toBe("git pull --rebase");
   });
 
+  it("list every matching snippet with its name, newest first", async () => {
+    setSnippets([
+      snippet("deploy", "git push origin main"),
+      snippet("pull", "git pull --rebase"),
+      snippet("logs", "journalctl -f"),
+    ]);
+    s.snippetMatches("g");
+    await flush();
+    expect(s.snippetMatches("git")).toEqual([
+      { name: "deploy", command: "git push origin main" },
+      { name: "pull", command: "git pull --rebase" },
+    ]);
+    expect(s.snippetMatches("")).toEqual([]);
+  });
+
   it("skip a snippet that can't be decrypted", async () => {
     m.decrypt.mockRejectedValueOnce(new Error("locked"));
     setSnippets([snippet("a", "uptime"), snippet("b", "uname -a")]);
