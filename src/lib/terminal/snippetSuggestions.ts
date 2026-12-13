@@ -1,4 +1,5 @@
 import { snippetVariables } from "@/lib/snippets/variables";
+import { useAuthStore } from "@/stores/auth/authStore";
 import { useSnippetStore } from "@/stores/snippets/snippetStore";
 
 type Snippets = ReturnType<typeof useSnippetStore.getState>["snippets"];
@@ -9,6 +10,13 @@ const MAX_COMMAND = 1000;
 let source: Snippets | null = null;
 let commands: { name: string; command: string }[] = [];
 let generation = 0;
+/** The account the commands were decrypted for. */
+let owner: string | null = null;
+
+const signedIn = () => {
+  const { user, localAccessAccountId } = useAuthStore.getState();
+  return user?.id ?? localAccessAccountId ?? null;
+};
 let watching = false;
 const listeners = new Set<() => void>();
 
@@ -22,6 +30,7 @@ const suggestable = (c: unknown): c is string =>
 
 function rebuild(snippets: Snippets) {
   source = snippets;
+  owner = signedIn();
   commands = [];
   const current = ++generation;
   const ready = () => {
@@ -64,7 +73,14 @@ export function snippetMatches(
 ): { name: string; command: string }[] {
   watch();
   const { snippets } = useSnippetStore.getState();
-  if (snippets !== source) rebuild(snippets);
+  if (source !== null && signedIn() !== owner) {
+    // Another account (or none): the list still holds the last one's snippets until this
+    // account's arrive, so nothing is offered from it.
+    owner = signedIn();
+    source = snippets;
+    commands = [];
+    generation++;
+  } else if (snippets !== source) rebuild(snippets);
   if (!prefix) return [];
   return commands.filter(
     (c) => c.command.length > prefix.length && c.command.startsWith(prefix),

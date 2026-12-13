@@ -6,6 +6,9 @@ const m = vi.hoisted(() => ({
 }));
 vi.mock("@/lib/crypto/crypto", () => ({ decryptRowData: m.decrypt }));
 vi.mock("@/lib/db/db", () => ({ getRow: m.getRow }));
+vi.mock("@tauri-apps/api/event", () => ({
+  listen: vi.fn(() => Promise.resolve(() => {})),
+}));
 vi.mock("@/stores/vault/vaultStore", () => ({
   useVaultStore: { getState: () => ({ currentVaultId: null }) },
 }));
@@ -13,6 +16,12 @@ vi.mock("@/stores/vault/vaultStore", () => ({
 type Mod = typeof import("./snippetSuggestions");
 let s: Mod;
 let store: typeof import("@/stores/snippets/snippetStore")["useSnippetStore"];
+let auth: typeof import("@/stores/auth/authStore")["useAuthStore"];
+const signIn = (id: string | null) =>
+  auth.setState({
+    user: id ? ({ id } as never) : null,
+    localAccessAccountId: null,
+  });
 
 const snippet = (id: string, command: string) => ({
   id,
@@ -33,10 +42,30 @@ beforeEach(async () => {
   m.decrypt.mockClear();
   m.getRow.mockReset();
   store = (await import("@/stores/snippets/snippetStore")).useSnippetStore;
+  auth = (await import("@/stores/auth/authStore")).useAuthStore;
+  signIn("acct-1");
   s = await import("./snippetSuggestions");
 });
 
 describe("snippet suggestions", () => {
+  it("drop one account's snippets once another signs in or no one is", async () => {
+    setSnippets([snippet("a", "docker compose up -d")]);
+    s.snippetMatches("x");
+    await flush();
+    expect(s.suggestSnippet("docker c")).toBe("docker compose up -d");
+    signIn(null);
+    expect(s.suggestSnippet("docker c")).toBeNull();
+    signIn("acct-2");
+    await flush();
+    // The list still holds the last account's snippets until this account's arrive.
+    expect(s.suggestSnippet("docker c")).toBeNull();
+    setSnippets([snippet("b", "docker ps -a")]);
+    s.snippetMatches("x");
+    await flush();
+    expect(s.suggestSnippet("docker p")).toBe("docker ps -a");
+    expect(s.suggestSnippet("docker c")).toBeNull();
+  });
+
   it("suggest a snippet that starts with what was typed, once decrypted", async () => {
     setSnippets([snippet("a", "docker compose up -d")]);
     expect(s.suggestSnippet("docker c")).toBeNull();
