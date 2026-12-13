@@ -15,7 +15,11 @@ export interface PathSuggestions {
 /** A listing is reused this long, so typing a name doesn't list its folder on every key. */
 const TTL = 5000;
 const FOLDERS_ONLY = new Set(["cd", "pushd"]);
-const SHELL_CHARS = /[\s'"\\$`!&|;()<>*?[\]{}]/g;
+/** Escaped wherever they are: harmless mid-word, and `#`, `~`, `=` mean something at its start. */
+const SHELL_CHARS = /[\s'"\\$`!&|;()<>*?[\]{}#~=]/g;
+/** A backslash can't carry these (a line break would continue the line), so they're left out. */
+// biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are what it finds
+const CONTROL = /[\x00-\x1f\x7f]/;
 
 const shellEscape = (s: string) => s.replace(SHELL_CHARS, "\\$&");
 
@@ -89,6 +93,7 @@ export function createPathSuggestions(opts: {
         .filter(
           (e) =>
             e.name.startsWith(base) &&
+            !CONTROL.test(e.name) &&
             (e.dir || (!foldersOnly && e.name !== base)) &&
             (base.startsWith(".") || !e.name.startsWith(".")),
         )

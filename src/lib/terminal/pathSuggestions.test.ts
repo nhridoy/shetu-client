@@ -103,6 +103,27 @@ describe("path suggestions", () => {
     ]);
   });
 
+  it("escapes characters the shell would read as a comment or expand", async () => {
+    const { ask } = setup([
+      { name: "#notes#", dir: false },
+      { name: "~x", dir: false },
+      { name: "=y", dir: false },
+    ]);
+    expect((await ask("rm ")).map((s) => s.text)).toEqual([
+      "rm \\#notes\\# ",
+      "rm \\=y ",
+      "rm \\~x ",
+    ]);
+  });
+
+  it("leaves out names with control characters", async () => {
+    const { ask } = setup([
+      { name: "a\nb", dir: false },
+      { name: "ok", dir: false },
+    ]);
+    expect((await ask("rm ")).map((s) => s.text)).toEqual(["rm ok "]);
+  });
+
   it("offers nothing for the command itself, options or quotes", async () => {
     const { ask, list } = setup();
     expect(await ask("cd")).toEqual([]);
