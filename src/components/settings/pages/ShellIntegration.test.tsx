@@ -4,16 +4,12 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 const m = vi.hoisted(() => ({
-  writeText: vi.fn(async () => {}),
   clear: vi.fn(async () => {}),
   toast: vi.fn(),
 }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn(async () => {}) }));
 vi.mock("@tauri-apps/plugin-store", () => ({
   load: async () => ({ set: async () => {}, save: async () => {} }),
-}));
-vi.mock("@tauri-apps/plugin-clipboard-manager", () => ({
-  writeText: m.writeText,
 }));
 vi.mock("@/lib/terminal/commandHistory", () => ({
   clearCommandHistory: m.clear,
@@ -23,7 +19,7 @@ vi.mock("sonner", () => ({
 }));
 
 import { useSettingsStore } from "@/stores/settings/settingsStore";
-import ShellIntegration, { SETUP } from "./ShellIntegration";
+import ShellIntegration from "./ShellIntegration";
 
 (
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
@@ -61,26 +57,12 @@ it("clears the command history after asking", async () => {
   expect(m.clear).toHaveBeenCalled();
 });
 
-it("copies each shell's setup lines", async () => {
-  await click(button("Copy bash setup"));
-  expect(m.writeText).toHaveBeenCalledWith(SETUP.bash);
-  await click(button("Copy zsh setup"));
-  expect(m.writeText).toHaveBeenCalledWith(SETUP.zsh);
-  expect(document.body.textContent).toContain(SETUP.bash);
-});
-
-it("says suggestions also come from snippets", () => {
-  expect(document.body.textContent).toContain(
-    "or of a one-line snippet without variables",
+it("explains the list and asks for no shell setup", () => {
+  const text = document.body.textContent ?? "";
+  expect(text).toContain("Suggest commands as you type");
+  expect(text).toContain(
+    "Works in any shell. Nothing typed at a hidden prompt, like a password, is saved.",
   );
-});
-
-it("names the fish version that marks prompts itself", () => {
-  expect(document.body.textContent).toContain("fish 4.3 and later");
-});
-
-it("marks the prompt with every OSC 133 step", () => {
-  for (const script of Object.values(SETUP))
-    for (const mark of ["133;A", "133;B", "133;C", "133;D"])
-      expect(script).toContain(mark);
+  expect(text).not.toContain("133;");
+  expect(button("Copy bash setup")).toBeUndefined();
 });

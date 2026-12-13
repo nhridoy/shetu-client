@@ -112,16 +112,10 @@ export const SETTINGS_INDEX: IndexEntry[] = [
   e(
     "terminal",
     "autosuggestEnabled",
-    "Suggest commands from history",
-    "autocomplete autosuggest completion shell integration",
+    "Suggest commands as you type",
+    "autocomplete autosuggest completion suggestions history snippets",
   ),
   e("terminal", "commandHistory", "Command history", "clear forget commands"),
-  e(
-    "terminal",
-    "shellSetup",
-    "Marking prompts",
-    "shell integration osc 133 bash zsh fish prompt marks",
-  ),
   e(
     "terminal",
     "recordTerminalOutput",

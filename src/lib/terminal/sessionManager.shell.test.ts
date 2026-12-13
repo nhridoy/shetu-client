@@ -6,26 +6,27 @@ const m = vi.hoisted(() => ({
   shells: [] as {
     xterm: { keyHandler?: KeyHandler };
     onCommand: (c: string) => void;
+    readTyped?: boolean;
     jump: ReturnType<typeof vi.fn>;
     dispose: ReturnType<typeof vi.fn>;
     input: () => string | null;
   }[],
   suggests: [] as {
     xterm: unknown;
+    container: HTMLElement;
     input: () => string | null;
-    suggest: (p: string) => string | null;
+    suggest: (p: string) => unknown[];
     send: (t: string) => void;
+    onSourcesChange: (cb: () => void) => () => void;
     handleKey: ReturnType<typeof vi.fn>;
     dispose: ReturnType<typeof vi.fn>;
   }[],
   record: vi.fn(),
-  suggestCommand: vi.fn(
-    (_key: string, _prefix: string): string | null => "git status",
-  ),
-  suggestSnippet: vi.fn(
-    (_prefix: string): string | null => "docker compose up -d",
-  ),
+  suggest: vi.fn((_key: string, _prefix: string): unknown[] => [
+    { text: "git status", source: "history" },
+  ]),
   snippetListeners: [] as (() => void)[],
+  historyListeners: [] as (() => void)[],
   toast: vi.fn(),
 }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
@@ -54,13 +55,15 @@ vi.mock("./shellIntegration", () => ({
     return s;
   },
 }));
-vi.mock("./autosuggest", () => ({
-  attachAutosuggest: (
+vi.mock("./suggestMenu", () => ({
+  attachSuggestMenu: (
     xterm: unknown,
     opts: {
+      container: HTMLElement;
       input: () => string | null;
-      suggest: (p: string) => string | null;
+      suggest: (p: string) => unknown[];
       send: (t: string) => void;
+      onSourcesChange: (cb: () => void) => () => void;
     },
   ) => {
     const s = {
@@ -76,10 +79,13 @@ vi.mock("./autosuggest", () => ({
 vi.mock("./commandHistory", async (real) => ({
   ...(await real<typeof import("./commandHistory")>()),
   recordCommand: m.record,
-  suggestCommand: m.suggestCommand,
+  onHistoryChange: (cb: () => void) => {
+    m.historyListeners.push(cb);
+    return () => {};
+  },
 }));
+vi.mock("./suggestions", () => ({ suggest: m.suggest }));
 vi.mock("./snippetSuggestions", () => ({
-  suggestSnippet: m.suggestSnippet,
   onSnippetsChange: (cb: () => void) => {
     m.snippetListeners.push(cb);
     return () => {};
@@ -158,43 +164,50 @@ describe("shell integration in sessions", () => {
     expect(m.record).toHaveBeenCalledWith("local", "make");
   });
 
-  it("suggests from the host's history and types into the session", () => {
+  it("saves nothing while suggestions are off", () => {
+    const { shell } = open();
+    setSettings({ autosuggestEnabled: false });
+    shell.onCommand("ls -la");
+    expect(m.record).not.toHaveBeenCalled();
+  });
+
+  it("reads typed commands in SSH and local shells, not on serial or Telnet", () => {
+    expect(open().shell.readTyped).toBe(true);
+    expect(open({ connectionType: "local" }).shell.readTyped).toBe(true);
+    expect(open({ connectionType: "serial" }).shell.readTyped).toBe(false);
+    expect(open({ connectionType: "telnet" }).shell.readTyped).toBe(false);
+  });
+
+  it("lists suggestions for the host in the pane and types into the session", () => {
     const { session, shell, suggest } = open();
     const s = suggest();
+    expect(s?.container).toBe(session.container);
     expect(s?.input).toBe(shell.input);
-    expect(s?.suggest("git st")).toBe("git status");
-    expect(m.suggestCommand).toHaveBeenCalledWith("h1", "git st");
+    expect(s?.suggest("git st")).toEqual([
+      { text: "git status", source: "history" },
+    ]);
+    expect(m.suggest).toHaveBeenCalledWith("h1", "git st");
     session.send = vi.fn();
     s?.send("atus");
     expect(session.send).toHaveBeenCalledWith("atus");
   });
 
-  it("falls back to snippets when the host's history has no match", () => {
+  it("redraws when history or snippets arrive", () => {
     const { suggest } = open();
-    const s = suggest();
-    m.suggestCommand.mockReturnValueOnce(null);
-    expect(s?.suggest("dock")).toBe("docker compose up -d");
-    expect(m.suggestSnippet).toHaveBeenCalledWith("dock");
-    expect(s?.suggest("git st")).toBe("git status");
-  });
-
-  it("redraws when snippets become ready", () => {
-    const { suggest } = open();
-    const s = suggest() as unknown as {
-      onHistoryChange: (cb: () => void) => () => void;
-    };
     const redraw = vi.fn();
     m.snippetListeners.length = 0;
-    s.onHistoryChange(redraw);
+    m.historyListeners.length = 0;
+    suggest()?.onSourcesChange(redraw);
     for (const cb of m.snippetListeners) cb();
-    expect(redraw).toHaveBeenCalled();
+    for (const cb of m.historyListeners) cb();
+    expect(redraw).toHaveBeenCalledTimes(2);
   });
 
-  it("gives the suggestion the first look at a key", () => {
+  it("gives the list the first look at a key", () => {
     const { session, suggest } = open();
     const handler = (session.xterm as unknown as { keyHandler: KeyHandler })
       .keyHandler;
-    const e = new KeyboardEvent("keydown", { key: "ArrowRight" });
+    const e = new KeyboardEvent("keydown", { key: "Tab" });
     suggest()?.handleKey.mockReturnValueOnce(true);
     expect(handler(e)).toBe(false);
     expect(handler(e)).toBe(true);
@@ -209,17 +222,16 @@ describe("shell integration in sessions", () => {
     expect(suggest()).not.toBe(first);
   });
 
-  it("jumps to a prompt, or explains how to get marks", () => {
+  it("jumps to a prompt, or says there are none yet", () => {
     const { session, shell } = open();
     shell.jump.mockReturnValueOnce(true);
     jumpToCommand(session.params.paneId, -1);
     expect(shell.jump).toHaveBeenCalledWith(-1);
     expect(m.toast).not.toHaveBeenCalled();
     jumpToCommand(session.params.paneId, 1);
-    expect(m.toast).toHaveBeenCalledWith(
-      "No commands marked yet",
-      expect.objectContaining({ id: "shell-marks" }),
-    );
+    expect(m.toast).toHaveBeenCalledWith("No commands in this pane yet", {
+      id: "shell-marks",
+    });
   });
 
   it("knows which pane's terminal has keyboard focus", () => {

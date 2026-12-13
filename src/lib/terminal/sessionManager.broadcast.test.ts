@@ -36,7 +36,7 @@ vi.mock("@xterm/addon-fit", () => ({
 vi.mock("@xterm/addon-web-links", () => ({ WebLinksAddon: class {} }));
 vi.mock("@xterm/addon-search", () => ({ SearchAddon: class {} }));
 vi.mock("./shellIntegration");
-vi.mock("./autosuggest");
+vi.mock("./suggestMenu");
 vi.mock("sonner", () => ({ toast: { warning: m.warning } }));
 vi.mock("./agentForwarding", () => ({ connectSavedTerminal: m.connectSaved }));
 vi.mock("./sessionHistory", () => ({

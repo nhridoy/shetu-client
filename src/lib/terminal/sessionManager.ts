@@ -19,14 +19,8 @@ import {
 import { useThemeStore } from "@/stores/themeStore";
 import { ConnectCancelled, connectSavedTerminal } from "./agentForwarding";
 import { loadFonts, ringBell, xtermOptions } from "./appearance";
-import { type Autosuggest, attachAutosuggest } from "./autosuggest";
 import { resolveTerminalTheme } from "./colorSchemes";
-import {
-  historyKey,
-  onHistoryChange,
-  recordCommand,
-  suggestCommand,
-} from "./commandHistory";
+import { historyKey, onHistoryChange, recordCommand } from "./commandHistory";
 import { attachHighlighter, type Highlighter } from "./highlight";
 import {
   dropPendingCredentials,
@@ -49,7 +43,9 @@ import {
   attachShellIntegration,
   type ShellIntegration,
 } from "./shellIntegration";
-import { onSnippetsChange, suggestSnippet } from "./snippetSuggestions";
+import { onSnippetsChange } from "./snippetSuggestions";
+import { suggest } from "./suggestions";
+import { attachSuggestMenu, type SuggestMenu } from "./suggestMenu";
 import { handleTerminalKey } from "./terminalKeys";
 import { TERMINAL_REPLY } from "./terminalReply";
 
@@ -92,7 +88,7 @@ export interface Session {
   /** Keyword colors; null while highlighting is switched off. */
   highlighter: Highlighter | null;
   shell: ShellIntegration;
-  autosuggest: Autosuggest | null;
+  suggestMenu: SuggestMenu | null;
 }
 
 const sessions = new Map<string, Session>();
@@ -124,7 +120,7 @@ function createSession(params: SessionParams): Session {
   xterm.loadAddon(searchAddon);
   // A shown suggestion takes → first; every other key goes the usual way.
   xterm.attachCustomKeyEventHandler((e) =>
-    session.autosuggest?.handleKey(e)
+    session.suggestMenu?.handleKey(e)
       ? false
       : handleTerminalKey(e, xterm, navigator.platform.includes("Mac")),
   );
@@ -146,14 +142,22 @@ function createSession(params: SessionParams): Session {
     closed: false,
     highlighter: null,
     shell: attachShellIntegration(xterm, {
-      onCommand: (command) => recordCommand(historyKey(params), command),
+      // Suggestions off means nothing is kept either.
+      onCommand: (command) => {
+        if (useSettingsStore.getState().settings.autosuggestEnabled)
+          recordCommand(historyKey(params), command);
+      },
+      // Serial and Telnet are mostly device consoles, whose pagers wait for keys mid-output.
+      readTyped:
+        params.connectionType !== "serial" &&
+        params.connectionType !== "telnet",
     }),
-    autosuggest: null,
+    suggestMenu: null,
   };
   if (useSettingsStore.getState().settings.highlightEnabled)
     startHighlighting(session);
   if (useSettingsStore.getState().settings.autosuggestEnabled)
-    startAutosuggest(session);
+    startSuggestMenu(session);
 
   return session;
 }
@@ -825,15 +829,13 @@ function startHighlighting(session: Session) {
   });
 }
 
-function startAutosuggest(session: Session) {
-  session.autosuggest = attachAutosuggest(session.xterm, {
+function startSuggestMenu(session: Session) {
+  session.suggestMenu = attachSuggestMenu(session.xterm, {
+    container: session.container,
     input: session.shell.input,
-    // What was run on this host comes first; snippets fill in when it has nothing.
-    suggest: (prefix) =>
-      suggestCommand(historyKey(session.params), prefix) ??
-      suggestSnippet(prefix),
+    suggest: (prefix) => suggest(historyKey(session.params), prefix),
     send: (text) => sendInput(session, text),
-    onHistoryChange: (cb) => {
+    onSourcesChange: (cb) => {
       const stopHistory = onHistoryChange(cb);
       const stopSnippets = onSnippetsChange(cb);
       return () => {
@@ -852,23 +854,19 @@ export function focusedPaneId(): string | null {
   return null;
 }
 
-/** Scrolls a pane to its previous (-1) or next (1) command, when the shell marks them. */
+/** Scrolls a pane to its previous (-1) or next (1) command. */
 export function jumpToCommand(paneId: string, direction: -1 | 1): void {
   const session = sessions.get(paneId);
   if (!session || session.shell.jump(direction)) return;
-  toast("No commands marked yet", {
-    id: "shell-marks",
-    description:
-      "The shell has to mark its prompts. See Settings → Terminal → Shell integration.",
-  });
+  toast("No commands in this pane yet", { id: "shell-marks" });
 }
 
 useSettingsStore.subscribe(({ settings: s }, { settings: p }) => {
   if (s.autosuggestEnabled === p.autosuggestEnabled) return;
   for (const session of sessions.values()) {
-    session.autosuggest?.dispose();
-    session.autosuggest = null;
-    if (s.autosuggestEnabled && !session.closed) startAutosuggest(session);
+    session.suggestMenu?.dispose();
+    session.suggestMenu = null;
+    if (s.autosuggestEnabled && !session.closed) startSuggestMenu(session);
   }
 });
 
@@ -900,8 +898,8 @@ export async function destroySession(paneId: string) {
     // No colors, timers or notices for a pane that's going away.
     closing.highlighter?.dispose();
     closing.highlighter = null;
-    closing.autosuggest?.dispose();
-    closing.autosuggest = null;
+    closing.suggestMenu?.dispose();
+    closing.suggestMenu = null;
     closing.shell.dispose();
   }
   forgetSession(paneId);

@@ -1,5 +1,7 @@
 # Shell integration and history suggestions — design
 
+> **Superseded** by `2026-12-13-terminal-autocomplete-design.md`: no shell setup, a dropdown instead of ghost text. The OSC 133 reader described here stays as an optional, exact source.
+
 Gap doc row B3: "Shell integration (OSC 133) + history-based autocomplete".
 
 ## Intent
