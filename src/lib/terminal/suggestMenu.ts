@@ -13,6 +13,8 @@ let lists = 0;
 export interface SuggestMenu {
   /** Handles a key while the list is open; true when the key was used. */
   handleKey(e: KeyboardEvent): boolean;
+  /** Input that reached the pane without being typed in it (broadcast from another pane). */
+  sent(data: string): void;
   dispose(): void;
 }
 
@@ -180,6 +182,13 @@ export function attachSuggestMenu(
   container.addEventListener("focusout", onFocusOut);
   container.addEventListener("focusin", onFocusIn);
 
+  const sent = (data: string) => {
+    unechoed = true;
+    // The line is sent or dropped: a row picked for it mustn't land on the next prompt.
+    if (data.includes("\r") || data.includes("\x03")) deferred = undefined;
+    if (data.includes("\r")) opts.onSubmit?.();
+  };
+
   const subs: IDisposable[] = [
     xterm.onWriteParsed(() => {
       unechoed = false;
@@ -192,8 +201,7 @@ export function attachSuggestMenu(
     xterm.onScroll(update),
     xterm.onResize(close),
     xterm.onData((data) => {
-      unechoed = true;
-      if (data.includes("\r")) opts.onSubmit?.();
+      sent(data);
       if (dismissed && data.length === 1 && data >= " " && data !== "\x7f")
         dismissed = false;
     }),
@@ -201,6 +209,7 @@ export function attachSuggestMenu(
   const stopSources = opts.onSourcesChange?.(update);
 
   return {
+    sent,
     handleKey(e) {
       if (e.type !== "keydown" || host.hidden || !items.length) return false;
       // An input method uses these keys inside its own candidate list.

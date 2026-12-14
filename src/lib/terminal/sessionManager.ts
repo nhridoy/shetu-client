@@ -677,7 +677,9 @@ export function sendInput(session: Session, data: string): void {
       skipped++;
       continue;
     }
-    target.send(multiLinePaste ? safePaste : data);
+    const sent = multiLinePaste ? safePaste : data;
+    target.send(sent);
+    target.suggestMenu?.sent(sent);
   }
   // A typed key that ends the line is the safe point for waiting panes to join.
   if (!bracketed && !rawPaste && /[\r\n]$/.test(data))

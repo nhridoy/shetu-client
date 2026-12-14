@@ -170,6 +170,26 @@ describe("suggestion list", () => {
     expect(host.style.top).toBe("50px");
   });
 
+  it("drops a row picked before its echo once the line is sent", async () => {
+    const { t, state, type, send, menu } = setup();
+    await write(t, "$ ");
+    await type("gi");
+    t.input("t", true);
+    expect(menu.handleKey(key("Tab"))).toBe(true);
+    t.input("\r", true);
+    state.input = "";
+    await write(t, "t\r\n$ ");
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it("says when another pane sends it a line", () => {
+    const { menu, onSubmit } = setup();
+    menu.sent("cd src");
+    expect(onSubmit).not.toHaveBeenCalled();
+    menu.sent("\r");
+    expect(onSubmit).toHaveBeenCalledTimes(1);
+  });
+
   it("says when a line is sent", async () => {
     const { t, onSubmit } = setup();
     t.input("ls", true);

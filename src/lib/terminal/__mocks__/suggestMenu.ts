@@ -4,4 +4,5 @@ import type { SuggestMenu } from "../suggestMenu";
 export const attachSuggestMenu = (): SuggestMenu => ({
   handleKey: () => false,
   dispose() {},
+  sent() {},
 });
