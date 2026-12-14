@@ -180,12 +180,18 @@ export function attachShellIntegration(
       if (y >= first + MAX_COMMAND_ROWS) return;
       const line = buf.getLine(y);
       if (!line) break;
+      const next = buf.getLine(y + 1);
+      // A wide character that didn't fit leaves the row's last cell unused, not a space.
+      const end =
+        next?.isWrapped && next.getCell(0)?.getWidth() === 2
+          ? xterm.cols - 1
+          : xterm.cols;
       for (let col = y === first ? x : 0; col < xterm.cols; col++) {
         const cell = line.getCell(col);
         // An empty cell is a gap (a space); a wide character's second cell has no width.
-        if (cell?.getWidth()) text += cell.getChars() || " ";
+        if (cell?.getWidth()) text += cell.getChars() || (col < end ? " " : "");
       }
-      if (!buf.getLine(y + 1)?.isWrapped) break;
+      if (!next?.isWrapped) break;
     }
     return text.replace(/ +$/, "");
   };

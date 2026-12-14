@@ -414,6 +414,16 @@ describe("without shell marks", () => {
     expect(onCommand).not.toHaveBeenCalledWith("ls$ ls");
   });
 
+  it("adds no space where a wide character typed ahead of Enter wrapped", async () => {
+    const { t, onCommand, key } = typed(20);
+    await write(t, "$ ");
+    for (const c of `echo ${"a".repeat(12)}`) await key(c);
+    await key("界", "");
+    await key("\r", "");
+    await write(t, "界\r\n$ ");
+    expect(onCommand).toHaveBeenCalledWith(`echo ${"a".repeat(12)}界`);
+  });
+
   it("leaves a right-side prompt out", async () => {
     const { t, onCommand, shell, key } = typed();
     await write(t, "% ");
