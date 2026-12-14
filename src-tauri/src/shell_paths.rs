@@ -375,17 +375,35 @@ async fn terminal_sftp(
     ) {
         return Ok(sftp);
     }
-    let sftp = Arc::new(crate::sftp::open_sftp_from_handle(&handle).await?);
-    drop(handle);
-    // Checked and stored under the sessions lock: the session's cleanup removes its slot
-    // before forgetting its SFTP session, so one can't slip in after that.
-    let slots = ssh.sessions.lock().map_err(|e| e.to_string())?;
-    let now = live(&slots).map(|h| Arc::as_ptr(&h) as usize);
-    let mut map = cache.sessions.lock().map_err(|e| e.to_string())?;
-    if !keep(&mut map, session_id, now, on, Arc::clone(&sftp)) {
-        return Err("Not connected".into());
-    }
-    Ok(sftp)
+    let app = app.clone();
+    let session_id = session_id.to_string();
+    // Its own task: a caller's deadline mustn't drop a channel the server is about to confirm,
+    // which would then stay open, unused, on the terminal's connection. A late one is kept.
+    detached(async move {
+        let sftp = Arc::new(crate::sftp::open_sftp_from_handle(&handle).await?);
+        drop(handle);
+        let cache = app.state::<ShellSftp>();
+        let ssh = app.state::<crate::ssh::SshSessions>();
+        // Checked and stored under the sessions lock: the session's cleanup removes its slot
+        // before forgetting its SFTP session, so one can't slip in after that.
+        let slots = ssh.sessions.lock().map_err(|e| e.to_string())?;
+        let now = slots
+            .get(&session_id)
+            .map(|slot| Arc::as_ptr(&slot.handle) as usize);
+        let mut map = cache.sessions.lock().map_err(|e| e.to_string())?;
+        if !keep(&mut map, &session_id, now, on, Arc::clone(&sftp)) {
+            return Err("Not connected".into());
+        }
+        Ok(sftp)
+    })
+    .await
+}
+
+/// Runs `work` in its own task, so it finishes even when the caller stops waiting.
+async fn detached<T: Send + 'static>(
+    work: impl std::future::Future<Output = Result<T, String>> + Send + 'static,
+) -> Result<T, String> {
+    tokio::spawn(work).await.map_err(|e| e.to_string())?
 }
 
 /// Runs `work` for at most `LIST_TIMEOUT`; on running out, calls `on_timeout` and fails.
@@ -633,6 +651,24 @@ mod tests {
         got.sort();
         std::fs::remove_dir_all(&root).unwrap();
         assert_eq!(got, vec!["alias".to_string(), "tool".to_string()]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn detached_work_finishes_after_its_caller_gives_up() {
+        let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let flag = Arc::clone(&done);
+        let got = within_deadline(
+            detached(async move {
+                tokio::time::sleep(LIST_TIMEOUT * 2).await;
+                flag.store(true, std::sync::atomic::Ordering::SeqCst);
+                Ok(())
+            }),
+            || {},
+        )
+        .await;
+        assert!(got.is_err());
+        tokio::time::sleep(LIST_TIMEOUT * 2).await;
+        assert!(done.load(std::sync::atomic::Ordering::SeqCst));
     }
 
     #[test]
