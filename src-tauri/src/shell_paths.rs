@@ -8,6 +8,8 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 const MAX_ENTRIES: usize = 5000;
+/// Entries read per program folder when listing installed programs.
+const MAX_PROGRAM_ENTRIES: usize = 20_000;
 /// Symlinks looked up (one round trip each) per remote listing; later ones count as files.
 const MAX_LINKS: usize = 200;
 const LIST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
@@ -93,13 +95,17 @@ pub fn commands_in(dir: &Path) -> Vec<String> {
         return Vec::new();
     };
     read.filter_map(Result::ok)
-        .take(MAX_ENTRIES)
+        // Raw entries, so a big folder (System32: ~5k) isn't cut off before the programs in it.
+        .take(MAX_PROGRAM_ENTRIES)
         .filter_map(|e| {
+            let name = e.file_name().to_string_lossy().into_owned();
+            // By name first: no file lookup for the many non-programs in a Windows folder.
+            #[cfg(not(unix))]
+            let name = program_name(&name)?;
             let meta = std::fs::metadata(e.path()).ok()?;
             if !meta.is_file() {
                 return None;
             }
-            let name = e.file_name().to_string_lossy().into_owned();
             #[cfg(unix)]
             {
                 use std::os::unix::fs::PermissionsExt;
@@ -107,14 +113,20 @@ pub fn commands_in(dir: &Path) -> Vec<String> {
             }
             #[cfg(not(unix))]
             {
-                let (stem, ext) = name.rsplit_once('.')?;
-                ["exe", "bat", "cmd", "com"]
-                    .contains(&ext.to_ascii_lowercase().as_str())
-                    .then(|| stem.to_string())
+                Some(name)
             }
         })
         .filter(|n| usable(n))
         .collect()
+}
+
+/// A Windows program's name without its extension; None for other files.
+#[cfg_attr(unix, allow(dead_code))]
+fn program_name(file: &str) -> Option<String> {
+    let (stem, ext) = file.rsplit_once('.')?;
+    ["exe", "bat", "cmd", "com"]
+        .contains(&ext.to_ascii_lowercase().as_str())
+        .then(|| stem.to_string())
 }
 
 /// The folders that exist, each once, in order.
@@ -136,11 +148,14 @@ fn command_names(lists: Vec<Vec<String>>) -> Vec<String> {
 }
 
 /// The app's `PATH`, then the usual places programs are installed that it may lack.
-fn local_command_dirs() -> Vec<std::path::PathBuf> {
-    let mut dirs: Vec<std::path::PathBuf> = std::env::var_os("PATH")
+fn local_command_dirs(
+    path: Option<std::ffi::OsString>,
+    home: Option<std::ffi::OsString>,
+) -> Vec<std::path::PathBuf> {
+    let mut dirs: Vec<std::path::PathBuf> = path
         .map(|p| std::env::split_paths(&p).collect())
         .unwrap_or_default();
-    if let Some(home) = std::env::var_os("HOME") {
+    if let Some(home) = home {
         let home = Path::new(&home);
         dirs.extend(HOME_BINS.iter().map(|d| home.join(d)));
     }
@@ -201,8 +216,10 @@ pub async fn shell_list_commands(
     use tauri::Manager;
     if is_local(&app, &session_id)? {
         return tauri::async_runtime::spawn_blocking(|| {
+            // Windows rarely sets `HOME`.
+            let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"));
             command_names(
-                local_command_dirs()
+                local_command_dirs(std::env::var_os("PATH"), home)
                     .iter()
                     .map(|d| commands_in(d))
                     .collect(),
@@ -616,6 +633,30 @@ mod tests {
         got.sort();
         std::fs::remove_dir_all(&root).unwrap();
         assert_eq!(got, vec!["alias".to_string(), "tool".to_string()]);
+    }
+
+    #[test]
+    fn program_name_needs_a_windows_program_extension() {
+        assert_eq!(program_name("git.exe"), Some("git".into()));
+        assert_eq!(program_name("Setup.CMD"), Some("Setup".into()));
+        assert_eq!(program_name("readme.txt"), None);
+        assert_eq!(program_name("noext"), None);
+    }
+
+    #[test]
+    fn local_command_dirs_adds_home_bins_once() {
+        let home = Path::new("/home/u");
+        let path = std::env::join_paths(["/a", "/home/u/.local/bin"]).unwrap();
+        let got = local_command_dirs(Some(path), Some(home.into()));
+        assert_eq!(got[0], Path::new("/a"));
+        assert_eq!(got[1], home.join(".local/bin"));
+        assert_eq!(got[2], home.join("bin"));
+        assert_eq!(
+            got.iter()
+                .filter(|d| **d == home.join(".local/bin"))
+                .count(),
+            1
+        );
     }
 
     #[test]
