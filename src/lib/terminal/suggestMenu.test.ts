@@ -190,6 +190,12 @@ describe("suggestion list", () => {
     expect(onSubmit).toHaveBeenCalledTimes(1);
   });
 
+  it("counts Ctrl+J as sending the line", () => {
+    const { menu, onSubmit } = setup();
+    menu.sent("cd src\n");
+    expect(onSubmit).toHaveBeenCalledTimes(1);
+  });
+
   it("says when a line is sent", async () => {
     const { t, onSubmit } = setup();
     t.input("ls", true);

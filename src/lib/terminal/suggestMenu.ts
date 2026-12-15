@@ -185,8 +185,10 @@ export function attachSuggestMenu(
   const sent = (data: string) => {
     unechoed = true;
     // The line is sent or dropped: a row picked for it mustn't land on the next prompt.
-    if (data.includes("\r") || data.includes("\x03")) deferred = undefined;
-    if (data.includes("\r")) opts.onSubmit?.();
+    // Enter sends \r; Ctrl+J sends \n, which shells also take as Enter.
+    const submit = data.includes("\r") || data.includes("\n");
+    if (submit || data.includes("\x03")) deferred = undefined;
+    if (submit) opts.onSubmit?.();
   };
 
   const subs: IDisposable[] = [
