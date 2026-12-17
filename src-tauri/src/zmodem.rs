@@ -255,12 +255,19 @@ async fn wait(link: &mut Link, asking: &mut Asking, retry_at: tokio::time::Insta
 }
 
 /// Queues bytes for the other side. A line that stops taking them can still be cancelled,
-/// and is given up after [`STALL`].
+/// ends when the connection closes, and is given up after [`STALL`].
 async fn put(link: &Link, bytes: Vec<u8>) -> Result<(), String> {
+    // The feed can't be awaited without taking its bytes: checked now and then instead.
+    let closed = async {
+        while !link.wire_in.is_closed() {
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+    };
     tokio::select! {
         biased;
         sent = link.wire_out.send(bytes) => sent.map_err(|_| CLOSED.into()),
         _ = link.cancel.notified() => Err(STUCK.into()),
+        _ = closed => Err(CLOSED.into()),
         _ = tokio::time::sleep(STALL) => Err(SILENT.into()),
     }
 }
@@ -357,7 +364,13 @@ pub async fn receive(
         Ok(files) if staged => {
             // The protocol is over: the terminal needn't wait for the folder.
             link.release();
-            settle(files, asking, chosen, &link.cancel).await
+            match settle(files, asking, chosen, &link.cancel).await {
+                // Received, but not saved where chosen: kept where they are, and said where.
+                Err(e) if e != DECLINED && e != CANCELLED => {
+                    return Err(format!("{e}. The received files are in {}", dir.display()));
+                }
+                settled => settled,
+            }
         }
         Ok(files) => Ok(files.iter().map(|p| file_name(p)).collect()),
         Err(e) => Err(e),
@@ -1580,6 +1593,44 @@ mod tests {
             .expect("Cancel waited for the stalled line")
             .unwrap();
         assert_eq!(failed["error"], STUCK);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_stalled_write_ends_when_the_connection_closes() {
+        let (link, to_us, _from_us) = link();
+        for _ in 0..8 {
+            link.wire_out.send(vec![0]).await.unwrap();
+        }
+        let closing = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            drop(to_us);
+        });
+        let got = tokio::time::timeout(Duration::from_secs(5), put(&link, vec![1])).await;
+        assert_eq!(got, Ok(Err(CLOSED.into())));
+        closing.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn files_that_cant_go_to_the_chosen_folder_are_kept_and_found() {
+        let (root, dir) = (temp_dir(), temp_dir());
+        let not_a_folder = dir.join("a-file");
+        std::fs::write(&not_a_folder, b"").unwrap();
+        let (mut link, to_us, from_us) = link();
+        tokio::spawn(remote_sz(vec![("a.txt", b"keep".to_vec())], to_us, from_us));
+        let (answer, asked) = oneshot::channel();
+        answer.send(Some(vec![not_a_folder])).unwrap();
+        let got = receive(Folder::Asked(asked, root.clone()), &mut link, &mut |_| {}).await;
+        let error = got.unwrap_err();
+        let staging = std::fs::read_dir(&root)
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        assert!(error.contains(&staging.display().to_string()), "{error}");
+        assert_eq!(std::fs::read(staging.join("a.txt")).unwrap(), b"keep");
+        std::fs::remove_dir_all(&root).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

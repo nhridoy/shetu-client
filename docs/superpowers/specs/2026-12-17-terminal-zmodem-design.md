@@ -56,7 +56,9 @@ In a local or SSH pane:
     a free name, which never replaces anything. Where links fail (another file system, FAT),
     it is copied into the file created exclusively for it, off the async workers, in chunks
     Cancel can stop, and synced. Declining aborts the session, or drops the staged files if
-    it already ended. A staging folder that can't be created sends the cancel sequence.
+    it already ended. A staging folder that can't be created sends the cancel sequence. If
+    the files can't go to the chosen folder, the staging folder is kept and the error names
+    it.
   - **Send:** it waits up to 2 minutes for the files. What `rz` sends meanwhile is dropped,
     so it can't pile up, and the sender starts with a ZRQINIT so `rz` repeats its ZRINIT. A
     connection closing during the wait ends the transfer.
@@ -70,8 +72,9 @@ In a local or SSH pane:
   - A received file whose length differs from the announced size fails the transfer, and
     is synced before it counts as saved.
   - A file the other side skips (ZSKIP) is reported as skipped, not sent.
-  - A full output queue doesn't block Cancel, and a line that takes nothing for 60 s is
-    given up. The cancel sequence gets 5 s to go out.
+  - A full output queue doesn't block Cancel or a closing connection (the feed is checked
+    every 250 ms), and a line that takes nothing for 60 s is given up. The cancel sequence
+    gets 5 s to go out.
   - Sending streams without pausing for acknowledgements (`set_streaming_window(usize::MAX)`).
     The bounded output channel pushes back instead.
 - **Bytes out:**
