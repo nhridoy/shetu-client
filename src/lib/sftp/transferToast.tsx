@@ -84,10 +84,11 @@ export function TransferToast({
         className="text-xs mt-0.5"
         style={{ color: "var(--color-primary-300)" }}
       >
-        {label} {formatBytes(loaded)} / {formatBytes(total)} ({percent}%)
+        {label} {formatBytes(loaded)}
+        {total > 0 && ` / ${formatBytes(total)} (${percent}%)`}
         {speed > 0 && ` · ${formatSpeed(speed)}`}
       </div>
-      <ProgressBar percent={percent} />
+      {total > 0 && <ProgressBar percent={percent} />}
     </div>
   );
 }

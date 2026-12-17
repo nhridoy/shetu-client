@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const m = vi.hoisted(() => ({
+  locked: false,
   handler: undefined as
     | undefined
     | ((e: { payload: unknown }) => Promise<void>),
@@ -15,6 +16,9 @@ vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn(() => Promise.resolve()),
 }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn() }));
+vi.mock("@/stores/auth/authStore", () => ({
+  useAuthStore: { getState: () => ({ appLocked: m.locked }) },
+}));
 vi.mock("sonner", () => ({
   toast: {
     loading: vi.fn(),
@@ -31,10 +35,11 @@ import { toast } from "sonner";
 import { listenForZmodem } from "./zmodem";
 
 const fire = (payload: Record<string, unknown>) =>
-  m.handler?.({ payload: { sessionId: "p1", ...payload } });
+  m.handler?.({ payload: { sessionId: "p1", transfer: 7, ...payload } });
 
 beforeEach(async () => {
   vi.clearAllMocks();
+  m.locked = false;
   await listenForZmodem();
 });
 
@@ -51,6 +56,7 @@ describe("ZMODEM transfers", () => {
     );
     expect(invoke).toHaveBeenCalledWith("zmodem_answer", {
       sessionId: "p1",
+      transfer: 7,
       paths: ["/home/me/Downloads"],
     });
     expect(toast.loading).toHaveBeenCalled();
@@ -64,6 +70,7 @@ describe("ZMODEM transfers", () => {
     );
     expect(invoke).toHaveBeenCalledWith("zmodem_answer", {
       sessionId: "p1",
+      transfer: 7,
       paths: ["/a.txt", "/b.txt"],
     });
   });
@@ -73,6 +80,7 @@ describe("ZMODEM transfers", () => {
     await fire({ kind: "offer", direction: "receive" });
     expect(invoke).toHaveBeenCalledWith("zmodem_answer", {
       sessionId: "p1",
+      transfer: 7,
       paths: null,
     });
     await fire({ kind: "failed", error: "The transfer was cancelled" });
@@ -85,11 +93,11 @@ describe("ZMODEM transfers", () => {
     await fire({ kind: "offer", direction: "receive" });
     await fire({ kind: "progress", file: "a.bin", done: 10, total: 100 });
     expect(toast.loading).toHaveBeenLastCalledWith(expect.anything(), {
-      id: "zmodem-p1",
+      id: "zmodem-7",
     });
     await fire({ kind: "done", files: ["a.bin"] });
     expect(toast.success).toHaveBeenCalledWith("Received a.bin", {
-      id: "zmodem-p1",
+      id: "zmodem-7",
     });
   });
 
@@ -99,7 +107,7 @@ describe("ZMODEM transfers", () => {
     await fire({ kind: "failed", error: "The connection closed" });
     expect(toast.error).toHaveBeenCalledWith(
       "Sending failed: The connection closed",
-      { id: "zmodem-p1" },
+      { id: "zmodem-7" },
     );
   });
 
@@ -116,7 +124,7 @@ describe("ZMODEM transfers", () => {
     await offer;
     expect(toast.error).toHaveBeenCalledWith(
       "Sending failed: /huge.iso is over 4 GB",
-      { id: "zmodem-p1" },
+      { id: "zmodem-7" },
     );
     const lastLoading = vi
       .mocked(toast.loading)
@@ -131,7 +139,7 @@ describe("ZMODEM transfers", () => {
     await fire({ kind: "offer", direction: "receive" });
     expect(toast.error).toHaveBeenCalledWith(
       "Receiving failed: No transfer is waiting",
-      { id: "zmodem-p1" },
+      { id: "zmodem-7" },
     );
   });
 
@@ -140,13 +148,84 @@ describe("ZMODEM transfers", () => {
     await fire({ kind: "offer", direction: "receive" });
     expect(invoke).toHaveBeenCalledWith("zmodem_answer", {
       sessionId: "p1",
+      transfer: 7,
       paths: null,
     });
   });
 
   it("cancels the session's transfer", async () => {
     const { cancelZmodem } = await import("./zmodem");
-    cancelZmodem("p1");
-    expect(invoke).toHaveBeenCalledWith("zmodem_cancel", { sessionId: "p1" });
+    cancelZmodem("p1", 7);
+    expect(invoke).toHaveBeenCalledWith("zmodem_cancel", {
+      sessionId: "p1",
+      transfer: 7,
+    });
+  });
+
+  it("says so when Cancel fails", async () => {
+    vi.mocked(invoke).mockRejectedValueOnce("the app is shutting down");
+    const { cancelZmodem } = await import("./zmodem");
+    cancelZmodem("p1", 7);
+    await vi.waitFor(() =>
+      expect(toast.error).toHaveBeenCalledWith(
+        "Couldn't cancel the transfer: the app is shutting down",
+      ),
+    );
+  });
+
+  it("opens no picker while the app is locked", async () => {
+    m.locked = true;
+    await fire({ kind: "offer", direction: "send" });
+    expect(open).not.toHaveBeenCalled();
+    expect(invoke).toHaveBeenCalledWith("zmodem_answer", {
+      sessionId: "p1",
+      transfer: 7,
+      paths: null,
+    });
+  });
+
+  it("drops what was picked if the app locked meanwhile", async () => {
+    vi.mocked(open).mockImplementationOnce(async () => {
+      m.locked = true;
+      return ["/home/me/.ssh/id_ed25519"];
+    });
+    await fire({ kind: "offer", direction: "send" });
+    expect(invoke).toHaveBeenCalledWith("zmodem_answer", {
+      sessionId: "p1",
+      transfer: 7,
+      paths: null,
+    });
+    expect(toast.loading).not.toHaveBeenCalled();
+  });
+
+  it("says which files the other side skipped", async () => {
+    vi.mocked(open).mockResolvedValue(["/a.txt", "/b.txt"]);
+    await fire({ kind: "offer", direction: "send" });
+    await fire({ kind: "done", files: ["b.txt"], skipped: ["a.txt"] });
+    expect(toast.warning).toHaveBeenCalledWith(
+      "Sent b.txt; the other side skipped a.txt",
+      { id: "zmodem-7" },
+    );
+    expect(toast.success).not.toHaveBeenCalled();
+  });
+
+  it("keeps a late answer for an old transfer off a newer one", async () => {
+    let pick: (v: string[]) => void = () => {};
+    vi.mocked(open)
+      .mockImplementationOnce(() => new Promise((r) => (pick = r)))
+      .mockResolvedValueOnce(["/new.txt"]);
+    const old = fire({ kind: "offer", direction: "send", transfer: 1 });
+    await fire({ kind: "offer", direction: "send", transfer: 2 });
+    vi.mocked(invoke).mockRejectedValueOnce("This transfer has ended");
+    pick(["/old.txt"]);
+    await old;
+    expect(toast.error).toHaveBeenCalledWith(
+      "Sending failed: This transfer has ended",
+      { id: "zmodem-1" },
+    );
+    await fire({ kind: "done", files: ["new.txt"], transfer: 2 });
+    expect(toast.success).toHaveBeenCalledWith("Sent new.txt", {
+      id: "zmodem-2",
+    });
   });
 });
