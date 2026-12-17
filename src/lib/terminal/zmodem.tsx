@@ -32,18 +32,26 @@ export function listenForZmodem(): Promise<() => void> {
         receiving
           ? { directory: true, title: "Save the files being sent to…" }
           : { multiple: true, title: "Choose files to send" },
-      );
+      ).catch(() => null);
       const paths =
         picked === null ? null : Array.isArray(picked) ? picked : [picked];
-      await invoke("zmodem_answer", { sessionId: e.sessionId, paths }).catch(
-        () => {},
-      );
-      if (!paths) return;
-      running.set(e.sessionId, { receiving, at: Date.now() });
-      toast.loading(receiving ? "Receiving files…" : "Sending files…", {
-        id,
-        action: { label: "Cancel", onClick: onCancel },
-      });
+      // Shown first: a failure can arrive while the answer is still on its way.
+      if (paths) {
+        running.set(e.sessionId, { receiving, at: Date.now() });
+        toast.loading(receiving ? "Receiving files…" : "Sending files…", {
+          id,
+          action: { label: "Cancel", onClick: onCancel },
+        });
+      }
+      try {
+        await invoke("zmodem_answer", { sessionId: e.sessionId, paths });
+      } catch (error) {
+        if (!running.delete(e.sessionId)) return;
+        toast.error(
+          `${receiving ? "Receiving" : "Sending"} failed: ${String(error)}`,
+          { id },
+        );
+      }
       return;
     }
     const transfer = running.get(e.sessionId);

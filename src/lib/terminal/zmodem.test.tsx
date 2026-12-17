@@ -103,6 +103,47 @@ describe("ZMODEM transfers", () => {
     );
   });
 
+  it("shows a failure that comes before the answer is taken", async () => {
+    vi.mocked(open).mockResolvedValue(["/huge.iso"]);
+    let taken = () => {};
+    vi.mocked(invoke).mockImplementationOnce(
+      () => new Promise<void>((r) => (taken = r)),
+    );
+    const offer = fire({ kind: "offer", direction: "send" });
+    await vi.waitFor(() => expect(invoke).toHaveBeenCalled());
+    await fire({ kind: "failed", error: "/huge.iso is over 4 GB" });
+    taken();
+    await offer;
+    expect(toast.error).toHaveBeenCalledWith(
+      "Sending failed: /huge.iso is over 4 GB",
+      { id: "zmodem-p1" },
+    );
+    const lastLoading = vi
+      .mocked(toast.loading)
+      .mock.invocationCallOrder.at(-1);
+    const error = vi.mocked(toast.error).mock.invocationCallOrder[0];
+    expect(lastLoading ?? 0).toBeLessThan(error);
+  });
+
+  it("says so when the answer comes too late", async () => {
+    vi.mocked(open).mockResolvedValue("/dl");
+    vi.mocked(invoke).mockRejectedValueOnce("No transfer is waiting");
+    await fire({ kind: "offer", direction: "receive" });
+    expect(toast.error).toHaveBeenCalledWith(
+      "Receiving failed: No transfer is waiting",
+      { id: "zmodem-p1" },
+    );
+  });
+
+  it("turns the transfer down when the picker can't open", async () => {
+    vi.mocked(open).mockRejectedValueOnce(new Error("a dialog is open"));
+    await fire({ kind: "offer", direction: "receive" });
+    expect(invoke).toHaveBeenCalledWith("zmodem_answer", {
+      sessionId: "p1",
+      paths: null,
+    });
+  });
+
   it("cancels the session's transfer", async () => {
     const { cancelZmodem } = await import("./zmodem");
     cancelZmodem("p1");
