@@ -116,6 +116,14 @@ describe("path suggestions", () => {
     ]);
   });
 
+  it("offers nothing after an unfinished backslash", async () => {
+    const { ask } = setup([{ name: "a\\;id", dir: false }]);
+    expect(await ask("cat a\\")).toEqual([]);
+    expect((await ask("cat a\\\\")).map((s) => s.text)).toEqual([
+      "cat a\\\\\\;id ",
+    ]);
+  });
+
   it("leaves out names with control characters", async () => {
     const { ask } = setup([
       { name: "a\nb", dir: false },

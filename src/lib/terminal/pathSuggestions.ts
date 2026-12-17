@@ -37,6 +37,8 @@ function argument(input: string): { command: string; word: string } | null {
   const last = spaces.at(-1)?.index;
   if (last === undefined) return null;
   const raw = line.slice(last + 1);
+  // A backslash still waiting for its character would take the escape the completion adds.
+  if (/(^|[^\\])(\\\\)*\\$/.test(raw)) return null;
   const word = raw.replace(/\\(.)/g, "$1");
   if (word.startsWith("-") || /[$*`]/.test(word)) return null;
   // `\~` is a folder named `~` here, not the home folder.
