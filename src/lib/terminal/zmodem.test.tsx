@@ -162,6 +162,22 @@ describe("ZMODEM transfers", () => {
     });
   });
 
+  it("keeps the first toast up when its Cancel is clicked", async () => {
+    vi.mocked(open).mockResolvedValue("/dl");
+    await fire({ kind: "offer", direction: "receive" });
+    const options = vi.mocked(toast.loading).mock.calls[0][1] as unknown as {
+      action: { onClick: (e: { preventDefault: () => void }) => void };
+    };
+    const preventDefault = vi.fn();
+    options.action.onClick({ preventDefault });
+    // Sonner closes a toast whose action doesn't prevent it; Cancel may need a retry.
+    expect(preventDefault).toHaveBeenCalled();
+    expect(invoke).toHaveBeenCalledWith("zmodem_cancel", {
+      sessionId: "p1",
+      transfer: 7,
+    });
+  });
+
   it("says so when Cancel fails", async () => {
     vi.mocked(invoke).mockRejectedValueOnce("the app is shutting down");
     const { cancelZmodem } = await import("./zmodem");

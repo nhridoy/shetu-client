@@ -53,7 +53,14 @@ export function listenForZmodem(): Promise<() => void> {
         running.set(e.transfer, { receiving, at: Date.now() });
         toast.loading(receiving ? "Receiving files…" : "Sending files…", {
           id,
-          action: { label: "Cancel", onClick: onCancel },
+          // Stays up: Sonner closes it otherwise, and a failed Cancel may need a retry.
+          action: {
+            label: "Cancel",
+            onClick: (click) => {
+              click.preventDefault();
+              onCancel();
+            },
+          },
         });
       }
       try {
