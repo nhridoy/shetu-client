@@ -44,12 +44,20 @@ In a local or SSH pane:
   - The local PTY thread (`lib.rs`) and the SSH loop (`ssh.rs`) pass each chunk through it.
   - It returns the bytes to show. Once a transfer starts, everything goes to that transfer's
     task until the task ends; then output shows again.
-- **`Transfers::start`** registers the transfer, then emits a `zmodem` event (`offer`, with
-  the direction) and waits up to 2 minutes for `zmodem_answer` with a folder or files.
-  - No answer or `null`: it writes lrzsz's cancel sequence (ten CANs).
-  - Otherwise it runs `receive` or `send`, which emit `progress` (at most every 200 ms),
-    then `done` or `failed`.
+- **`Transfers::start`** registers the transfer and emits a `zmodem` event (`offer`, with the
+  direction).
+  - **Receive:** the receiver answers `sz` at once, because `sz` gives up after about 20 s
+    without a reply. It uses the crate's manual accept, so the first file waits until
+    `zmodem_answer` brings a folder (up to 2 minutes). Declining aborts the session.
+  - **Send:** it waits up to 2 minutes for the files, which fits inside `rz`'s retries.
+  - Then it emits `progress` (at most every 200 ms), and finally `done` or `failed`.
+  - Any failure on our side (no files chosen, a file over 4 GB, a disk error) sends lrzsz's
+    cancel sequence (ten CANs), so the other side stops instead of retrying.
   - `zmodem_cancel` aborts a running transfer.
+  - Timeouts reset only on real progress (file data, a file starting or ending), not on any
+    byte. A shell echoing junk back can't keep a dead transfer alive.
+  - Sending streams without pausing for acknowledgements (`set_streaming_window(usize::MAX)`).
+    The bounded output channel pushes back instead.
 - **Bytes out:**
   - Local: a thread writes them to the PTY.
   - SSH: a task forwards them to the session's input queue (`SessionCmd::Input`).

@@ -190,18 +190,43 @@ enum Wake {
     Cancel,
     Timeout,
     Closed,
+    /// The user's folder, or `None`: declined, or not chosen in time.
+    Folder(Option<PathBuf>),
 }
 
-async fn wait(link: &mut Link) -> Wake {
+/// A folder being chosen, and until when.
+type Asking = Option<(oneshot::Receiver<Answer>, tokio::time::Instant)>;
+
+async fn wait(link: &mut Link, asking: &mut Asking) -> Wake {
+    let waiting = asking.is_some();
+    let folder = async {
+        let Some((answer, until)) = asking.as_mut() else {
+            return std::future::pending().await;
+        };
+        let answer = tokio::time::timeout_at(*until, answer).await;
+        answer
+            .ok()
+            .and_then(Result::ok)
+            .flatten()
+            .and_then(|paths| paths.into_iter().next())
+    };
     tokio::select! {
         bytes = link.wire_in.recv() => bytes.map_or(Wake::Closed, Wake::Input),
         _ = link.cancel.notified() => Wake::Cancel,
+        folder = folder, if waiting => Wake::Folder(folder),
         _ = tokio::time::sleep(IDLE) => Wake::Timeout,
     }
 }
 
+/// Where received files go: chosen already, or still being chosen.
+pub enum Folder {
+    Chosen(PathBuf),
+    Asked(oneshot::Receiver<Answer>),
+}
+
 const CLOSED: &str = "The connection closed";
 const CANCELLED: &str = "The transfer was cancelled";
+const DECLINED: &str = "No files were chosen";
 const SILENT: &str = "The other side stopped answering";
 
 fn protocol(e: zmodem2::Error) -> String {
@@ -225,14 +250,15 @@ impl Pace {
     }
 }
 
-/// Receives the other side's files into `dir`; the names saved. A file cut short is removed.
+/// Receives the other side's files into `folder`; the names saved. A file cut short is
+/// removed. The handshake goes ahead while the folder is chosen: the first file waits.
 pub async fn receive(
-    dir: &Path,
+    folder: Folder,
     link: &mut Link,
     report: &mut (impl FnMut(Report) + Send),
 ) -> Result<Vec<String>, String> {
     let mut current: Option<(PathBuf, std::fs::File, u64, Option<u64>)> = None;
-    let got = receive_into(dir, link, report, &mut current).await;
+    let got = receive_into(folder, link, report, &mut current).await;
     if got.is_err() {
         if let Some((path, file, ..)) = current.take() {
             drop(file);
@@ -243,7 +269,7 @@ pub async fn receive(
 }
 
 async fn receive_into(
-    dir: &Path,
+    folder: Folder,
     link: &mut Link,
     report: &mut (impl FnMut(Report) + Send),
     current: &mut Option<(PathBuf, std::fs::File, u64, Option<u64>)>,
@@ -255,6 +281,16 @@ async fn receive_into(
             .into_owned()
     };
     let mut rx = zmodem2::Receiver::with_flow_control(0, true).map_err(protocol)?;
+    rx.set_manual_file_accept(true);
+    let (mut dir, mut asking): (Option<PathBuf>, Asking) = match folder {
+        Folder::Chosen(dir) => (Some(dir), None),
+        Folder::Asked(answer) => (
+            None,
+            Some((answer, tokio::time::Instant::now() + ANSWER_WAIT)),
+        ),
+    };
+    // A file announced and waiting for its folder: its name and size.
+    let mut offered: Option<(Vec<u8>, Option<u64>)> = None;
     let mut input = Vec::new();
     let mut saved = Vec::new();
     let mut timeouts = 0;
@@ -272,6 +308,7 @@ async fn receive_into(
             }
             Action::WriteFile(bytes) => {
                 let n = bytes.len();
+                timeouts = 0;
                 let (path, file, done, total) =
                     current.as_mut().ok_or("Data came before a file")?;
                 file.write_all(bytes).map_err(|e| e.to_string())?;
@@ -286,16 +323,11 @@ async fn receive_into(
                 rx.file_written(n).map_err(protocol)?;
             }
             Action::Event(Event::FileStarted(info)) => {
-                let (path, file) = create_unique(dir, info.name).map_err(|e| e.to_string())?;
-                let total = info.size.map(|s| u64::from(s.get()));
-                report(Report::Progress {
-                    file: name(&path),
-                    done: 0,
-                    total,
-                });
-                *current = Some((path, file, 0, total));
+                timeouts = 0;
+                offered = Some((info.name.to_vec(), info.size.map(|s| u64::from(s.get()))));
             }
             Action::Event(Event::FileCompleted) => {
+                timeouts = 0;
                 if let Some((path, file, done, total)) = current.take() {
                     file.sync_all().map_err(|e| e.to_string())?;
                     if pace.due(true) {
@@ -313,17 +345,39 @@ async fn receive_into(
             Action::Event(Event::Aborted) => return Err(CANCELLED.into()),
             Action::Idle if finished => return Ok(saved),
             Action::Idle => {
+                if let (Some(dir), Some((raw, total))) = (&dir, &offered) {
+                    let (path, file) = create_unique(dir, raw).map_err(|e| e.to_string())?;
+                    report(Report::Progress {
+                        file: name(&path),
+                        done: 0,
+                        total: *total,
+                    });
+                    *current = Some((path, file, 0, *total));
+                    offered = None;
+                    rx.accept_file_at(0).map_err(protocol)?;
+                    continue;
+                }
                 if !input.is_empty() {
                     let n = rx.submit_wire(&input).map_err(protocol)?;
                     input.drain(..n);
+                    // Bytes alone aren't progress: a shell echoing junk would keep this going.
                     if n > 0 {
-                        timeouts = 0;
                         continue;
                     }
                 }
-                match wait(link).await {
+                match wait(link, &mut asking).await {
                     Wake::Input(bytes) => input.extend(bytes),
                     Wake::Cancel => rx.abort().map_err(protocol)?,
+                    Wake::Folder(Some(chosen)) => {
+                        asking = None;
+                        dir = Some(chosen);
+                    }
+                    Wake::Folder(None) => {
+                        asking = None;
+                        rx.abort().map_err(protocol)?;
+                    }
+                    // While the user chooses, `sz` repeats its offer; that's no reason to stop.
+                    Wake::Timeout if asking.is_some() => {}
                     Wake::Timeout => {
                         timeouts += 1;
                         if timeouts > MAX_TIMEOUTS {
@@ -368,6 +422,8 @@ pub async fn send(
         return Err("No files to send".into());
     };
     let mut tx = zmodem2::Sender::new().map_err(protocol)?;
+    // SSH and a PTY are reliable and push back on their own: no pause for acks.
+    tx.set_streaming_window(usize::MAX);
     let open =
         |path: &Path| std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()));
     tx.start_file(FileInfo::new(
@@ -393,6 +449,7 @@ pub async fn send(
                 tx.wire_written(n);
             }
             Action::ReadFile { offset, max_len } => {
+                timeouts = 0;
                 let (file, name, size) = &mut current;
                 buf.resize(max_len, 0);
                 file.seek(SeekFrom::Start(u64::from(offset.get())))
@@ -409,6 +466,7 @@ pub async fn send(
                 tx.submit_file(&buf[..n]).map_err(protocol)?;
             }
             Action::Event(Event::FileCompleted) => {
+                timeouts = 0;
                 let (_, name, size) = &current;
                 if pace.due(true) {
                     report(Report::Progress {
@@ -438,11 +496,10 @@ pub async fn send(
                     let n = tx.submit_wire(&input).map_err(protocol)?;
                     input.drain(..n);
                     if n > 0 {
-                        timeouts = 0;
                         continue;
                     }
                 }
-                match wait(link).await {
+                match wait(link, &mut None).await {
                     Wake::Input(bytes) => input.extend(bytes),
                     Wake::Cancel => tx.abort(),
                     Wake::Timeout => {
@@ -453,6 +510,7 @@ pub async fn send(
                         tx.timeout().map_err(protocol)?;
                     }
                     Wake::Closed => return Err(CLOSED.into()),
+                    Wake::Folder(_) => {}
                 }
             }
             _ => {}
@@ -541,17 +599,20 @@ impl Transfers {
                 cancel,
             };
             let mut tell = |r: Report| say(serde_json::to_value(r).unwrap_or_default());
-            let answer = tokio::time::timeout(ANSWER_WAIT, answer_rx).await;
-            let outcome = match answer {
-                Ok(Ok(Some(paths))) => match direction {
-                    Direction::Receive => receive(&paths[0], &mut link, &mut tell).await,
-                    Direction::Send => send(&paths, &mut link, &mut tell).await,
+            let outcome = match direction {
+                Direction::Receive => receive(Folder::Asked(answer_rx), &mut link, &mut tell).await,
+                Direction::Send => match tokio::time::timeout(ANSWER_WAIT, answer_rx).await {
+                    Ok(Ok(Some(paths))) => send(&paths, &mut link, &mut tell).await,
+                    _ => Err(DECLINED.into()),
                 },
-                _ => {
-                    let _ = link.wire_out.send(CANCEL.to_vec()).await;
-                    Err(CANCELLED.into())
-                }
             };
+            // Stopped on this side: tell the other side, or `rz` keeps asking and `sz` sending.
+            // A Cancel (CANCELLED) already told it, and a closed line can't be told.
+            if let Err(e) = &outcome {
+                if e != CANCELLED && e != CLOSED {
+                    let _ = link.wire_out.send(CANCEL.to_vec()).await;
+                }
+            }
             if let Ok(mut active) = transfers.active.lock() {
                 active.remove(&session_id);
             }
@@ -848,9 +909,11 @@ mod tests {
             from_us,
         ));
         let mut reports = Vec::new();
-        let saved = receive(&dir, &mut link, &mut |r| reports.push(r))
-            .await
-            .unwrap();
+        let saved = receive(Folder::Chosen(dir.clone()), &mut link, &mut |r| {
+            reports.push(r)
+        })
+        .await
+        .unwrap();
         drop(link);
         assert!(remote.await.unwrap());
         assert_eq!(saved, vec!["a.bin", "b.txt"]);
@@ -938,7 +1001,7 @@ mod tests {
                 }
             }
         });
-        let got = receive(&dir, &mut link, &mut |_| {}).await;
+        let got = receive(Folder::Chosen(dir.clone()), &mut link, &mut |_| {}).await;
         assert_eq!(got, Err(CANCELLED.into()));
         assert!(std::fs::read_dir(&dir).unwrap().next().is_none());
         drop(link);
@@ -951,16 +1014,101 @@ mod tests {
         let transfers = Arc::new(Transfers::default());
         let (wire_out, mut from_us) = mpsc::channel(8);
         let (said_tx, mut said) = mpsc::unbounded_channel();
-        let feed = transfers.start("s1", Direction::Receive, wire_out, move |v| {
+        let feed = transfers.start("s1", Direction::Send, wire_out, move |v| {
             let _ = said_tx.send(v);
         });
         assert!(transfers.busy("s1"));
-        feed.send(SZ_START.to_vec()).unwrap();
+        feed.send(RZ_START.to_vec()).unwrap();
         assert_eq!(said.recv().await.unwrap()["kind"], "offer");
         transfers.answer("s1", None).unwrap();
         assert_eq!(from_us.recv().await.unwrap(), CANCEL);
         assert_eq!(said.recv().await.unwrap()["kind"], "failed");
         assert!(!transfers.busy("s1"));
+    }
+
+    #[tokio::test]
+    async fn a_receive_answers_sz_before_the_folder_is_chosen() {
+        let transfers = Arc::new(Transfers::default());
+        let (wire_out, mut from_us) = mpsc::channel(8);
+        let (said_tx, mut said) = mpsc::unbounded_channel();
+        let feed = transfers.start("s1", Direction::Receive, wire_out, move |v| {
+            let _ = said_tx.send(v);
+        });
+        feed.send(SZ_START.to_vec()).unwrap();
+        assert_eq!(said.recv().await.unwrap()["kind"], "offer");
+        // ZRINIT goes out at once: `sz` gives up after about 20 s without it.
+        let first = tokio::time::timeout(Duration::from_secs(1), from_us.recv())
+            .await
+            .expect("no handshake while the folder was being chosen")
+            .unwrap();
+        assert!(first.starts_with(b"**\x18B01"));
+        transfers.answer("s1", None).unwrap();
+        let mut out = Vec::new();
+        while !out.windows(10).any(|w| w == &CANCEL[..10]) {
+            out.extend(from_us.recv().await.unwrap());
+        }
+        assert_eq!(said.recv().await.unwrap()["kind"], "failed");
+        assert!(!transfers.busy("s1"));
+    }
+
+    #[tokio::test]
+    async fn receives_into_the_folder_chosen_after_the_file_was_offered() {
+        let dir = temp_dir();
+        let (mut link, to_us, from_us) = link();
+        let remote = tokio::spawn(remote_sz(vec![("a.txt", b"late".to_vec())], to_us, from_us));
+        let (answer, asked) = oneshot::channel();
+        let folder = dir.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            let _ = answer.send(Some(vec![folder]));
+        });
+        let saved = receive(Folder::Asked(asked), &mut link, &mut |_| {})
+            .await
+            .unwrap();
+        drop(link);
+        assert!(remote.await.unwrap());
+        assert_eq!(saved, vec!["a.txt"]);
+        assert_eq!(std::fs::read(dir.join("a.txt")).unwrap(), b"late");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_failed_send_tells_the_other_side_to_stop() {
+        let transfers = Arc::new(Transfers::default());
+        let (wire_out, mut from_us) = mpsc::channel(8);
+        let (said_tx, mut said) = mpsc::unbounded_channel();
+        let feed = transfers.start("s1", Direction::Send, wire_out, move |v| {
+            let _ = said_tx.send(v);
+        });
+        feed.send(RZ_START.to_vec()).unwrap();
+        assert_eq!(said.recv().await.unwrap()["kind"], "offer");
+        transfers
+            .answer("s1", Some(vec!["/no/such/file".into()]))
+            .unwrap();
+        assert_eq!(from_us.recv().await.unwrap(), CANCEL);
+        let failed = said.recv().await.unwrap();
+        assert_eq!(failed["kind"], "failed");
+        assert!(failed["error"].as_str().unwrap().contains("/no/such/file"));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_shell_answering_with_junk_doesnt_keep_a_receive_alive() {
+        let dir = temp_dir();
+        let (mut link, to_us, mut from_us) = link();
+        // `sz` is gone: the shell echoes each retry back as junk.
+        tokio::spawn(async move {
+            while from_us.recv().await.is_some() {
+                let _ = to_us.send(b"bash: command not found\r\n$ ".to_vec());
+            }
+        });
+        let got = tokio::time::timeout(
+            Duration::from_secs(600),
+            receive(Folder::Chosen(dir.clone()), &mut link, &mut |_| {}),
+        )
+        .await
+        .expect("the receive never gave up");
+        assert_eq!(got, Err(SILENT.into()));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
