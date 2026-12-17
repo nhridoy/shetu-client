@@ -13,6 +13,8 @@ const MAX_PROGRAM_ENTRIES: usize = 20_000;
 /// Symlinks looked up (one round trip each) per remote listing; later ones count as files.
 const MAX_LINKS: usize = 200;
 const LIST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+/// How long a terminal's SFTP channel may take to open, past a listing's deadline.
+const OPEN_CAP: std::time::Duration = std::time::Duration::from_secs(60);
 const SHELLS: &[&str] = &[
     "bash", "zsh", "fish", "sh", "dash", "ksh", "mksh", "oksh", "yash", "ash", "tcsh", "csh", "nu",
     "pwsh", "xonsh", "elvish",
@@ -84,9 +86,13 @@ const HOME_BINS: &[&str] = &[
     ".deno/bin",
 ];
 
-/// A name the suggestion list can type as is.
+/// A name the suggestion list can type as is: a name a shell would read as more than a program
+/// name (`a;id`, `$(x)`) comes from a hostile folder, and is left out.
 fn usable(name: &str) -> bool {
-    !name.is_empty() && !name.chars().any(|c| c.is_whitespace() || c.is_control())
+    !name.is_empty()
+        && name
+            .chars()
+            .all(|c| c.is_alphanumeric() || "._+-@:,".contains(c))
 }
 
 /// The programs in `dir`: executable files, links to them included.
@@ -165,13 +171,14 @@ fn local_command_dirs(
     dirs
 }
 
-/// The programs in an SSH host's usual folders; a folder it lacks is skipped.
-async fn remote_commands(sftp: &russh_sftp::client::SftpSession) -> Vec<String> {
+/// The programs in an SSH host's usual folders; a folder it lacks is skipped. An error means
+/// the channel itself is gone.
+async fn remote_commands(sftp: &russh_sftp::client::SftpSession) -> Result<Vec<String>, String> {
     let mut dirs: Vec<String> = REMOTE_BINS.iter().map(|d| d.to_string()).collect();
-    if let Ok(home) = sftp.canonicalize(".").await {
-        let home = home.trim_end_matches('/');
-        dirs.extend(["/.local/bin", "/bin"].map(|d| format!("{home}{d}")));
-    }
+    // Every working server resolves its own home; failing that, nothing else will answer either.
+    let home = sftp.canonicalize(".").await.map_err(|e| e.to_string())?;
+    let home = home.trim_end_matches('/');
+    dirs.extend(["/.local/bin", "/bin"].map(|d| format!("{home}{d}")));
     // `/bin` is often a link to `/usr/bin`: read each real folder once.
     let resolved = futures::future::join_all(
         dirs.iter()
@@ -194,7 +201,7 @@ async fn remote_commands(sftp: &russh_sftp::client::SftpSession) -> Vec<String> 
             .collect()
     }))
     .await;
-    command_names(lists)
+    Ok(command_names(lists))
 }
 
 fn is_local(app: &tauri::AppHandle, session_id: &str) -> Result<bool, String> {
@@ -232,7 +239,12 @@ pub async fn shell_list_commands(
     within_deadline(
         async {
             let sftp = terminal_sftp(&app, &session_id).await?;
-            Ok(remote_commands(&sftp).await)
+            let listed = remote_commands(&sftp).await;
+            if listed.is_err() {
+                // Open a new channel next time instead of reusing the dead one.
+                forget();
+            }
+            listed
         },
         forget,
     )
@@ -403,7 +415,11 @@ async fn terminal_sftp(
 async fn detached<T: Send + 'static>(
     work: impl std::future::Future<Output = Result<T, String>> + Send + 'static,
 ) -> Result<T, String> {
-    tokio::spawn(work).await.map_err(|e| e.to_string())?
+    // Capped: a server that never confirms the channel mustn't keep the connection alive.
+    tokio::spawn(tokio::time::timeout(OPEN_CAP, work))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|_| "Opening SFTP timed out".to_string())?
 }
 
 /// Runs `work` for at most `LIST_TIMEOUT`; on running out, calls `on_timeout` and fails.
@@ -713,5 +729,46 @@ mod tests {
             vec!["cat".into(), "bad\u{7}".into(), "awk".into()],
         ]);
         assert_eq!(got, vec!["awk", "cat", "zip"]);
+    }
+
+    #[test]
+    fn command_names_drops_names_that_need_shell_quoting() {
+        let got = command_names(vec![vec![
+            "zztool;id".into(),
+            "a$(b)".into(),
+            "x|y".into(),
+            "q'".into(),
+            "[".into(),
+            "g++".into(),
+            "python3.12".into(),
+            "x86_64-linux-gnu-gcc".into(),
+        ]]);
+        assert_eq!(got, vec!["g++", "python3.12", "x86_64-linux-gnu-gcc"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn detached_work_gives_up_after_a_minute() {
+        let start = tokio::time::Instant::now();
+        let got: Result<(), String> = detached(std::future::pending()).await;
+        assert!(got.is_err());
+        assert_eq!(start.elapsed(), OPEN_CAP);
+    }
+
+    #[tokio::test]
+    async fn remote_commands_fails_once_the_channel_is_gone() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let (mut server, client) = tokio::io::duplex(1 << 16);
+        // Answers the client's init with version 3, then ends the subsystem.
+        tokio::spawn(async move {
+            let len = server.read_u32().await.unwrap();
+            let mut init = vec![0; len as usize];
+            server.read_exact(&mut init).await.unwrap();
+            server
+                .write_all(&[0, 0, 0, 5, 2, 0, 0, 0, 3])
+                .await
+                .unwrap();
+        });
+        let sftp = russh_sftp::client::SftpSession::new(client).await.unwrap();
+        assert!(remote_commands(&sftp).await.is_err());
     }
 }
