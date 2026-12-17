@@ -172,11 +172,13 @@ export function attachSuggestMenu(
     // The line may have changed since the list was drawn.
     const input = opts.input();
     if (input === null || !item.text.startsWith(input)) return;
+    const text =
+      item.text.slice(input.length) + (item.source === "command" ? " " : "");
+    // Nothing to type: no echo is coming to wait for.
+    if (!text) return;
     // Its echo is pending too: a list drawn meanwhile still shows the old input.
     unechoed = true;
-    opts.send(
-      item.text.slice(input.length) + (item.source === "command" ? " " : ""),
-    );
+    opts.send(text);
   }
 
   const onFocusOut = () => close();

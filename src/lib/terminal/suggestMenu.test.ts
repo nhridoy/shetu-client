@@ -158,6 +158,20 @@ describe("suggestion list", () => {
     expect(send).toHaveBeenCalledTimes(1);
   });
 
+  it("sends nothing for a row the line already holds, and doesn't wait on it", async () => {
+    const { t, state, container, type, send, menu } = setup();
+    await write(t, "$ ");
+    await type("gi");
+    // The rest arrived (say, from the shell's own completion) after the list was drawn.
+    state.input = "git status";
+    menu.handleKey(key("Tab"));
+    expect(send).not.toHaveBeenCalled();
+    state.input = "gi";
+    container.dispatchEvent(new FocusEvent("focusin"));
+    menu.handleKey(key("Tab"));
+    expect(send).toHaveBeenCalledWith("t status");
+  });
+
   it("shortens the list to the side of the cursor with more room", async () => {
     const { t, container, type, listbox } = setup();
     const screen = container.querySelector(".xterm-screen") as HTMLElement;
