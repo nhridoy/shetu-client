@@ -249,14 +249,25 @@ describe("broadcast fan-out", () => {
       "\x1b]11;rgb:0000/0000/0000\x07", // OSC colour reply
       "\x1bP1$r0m\x1b\\", // DECRQSS reply
       "\x1b[?2004;2$y", // DECRPM
+      "\x1b[4;480;640t", // window size in pixels
+      "\x1b[6;16;8t", // cell size in pixels
+      "\x1b[8;24;80t", // window size in cells
+      "\x1b[?1;0;256S", // graphics attributes (Sixel colours)
     ])
       sendInput(sa, reply);
-    expect(sa.send).toHaveBeenCalledTimes(10);
+    expect(sa.send).toHaveBeenCalledTimes(14);
     expect(sb.send).not.toHaveBeenCalled();
     // Real keys that start with ESC still go everywhere.
-    for (const key of ["\x1b[A", "\x1bOA", "\x1b[15~", "\x1b[Z", "\x1bb"])
+    for (const key of [
+      "\x1b[A",
+      "\x1bOA",
+      "\x1b[15~",
+      "\x1b[Z",
+      "\x1bb",
+      "\x1b[1;2S", // Shift+F4
+    ])
       sendInput(sa, key);
-    expect(sb.send).toHaveBeenCalledTimes(5);
+    expect(sb.send).toHaveBeenCalledTimes(6);
     await done();
   });
 

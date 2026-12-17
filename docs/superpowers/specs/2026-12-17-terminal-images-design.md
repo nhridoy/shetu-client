@@ -34,5 +34,15 @@ Every terminal pane (local, SSH, Telnet, serial) draws Sixel images and iTerm in
 - The app's CSP gains `'wasm-unsafe-eval'` in `script-src`. That lets the WebView compile the
   decoder's WebAssembly; JS `eval` stays blocked. WebView2 (Windows) and WebKit (macOS,
   WebKitGTK on Linux) support that keyword.
+- The add-on answers the device-attributes query (`CSI c`) as a VT220 with Sixel
+  (`ESC[?62;4;9;22c`) instead of xterm's `ESC[?1;2c`, and answers pixel-size and graphics
+  queries (`CSI 14/16/18 t`, `CSI ? … S`). Programs use these to decide whether to send images.
+  `TERMINAL_REPLY` matches the new size and graphics replies, so broadcast keeps them in their
+  own pane and shell integration doesn't take them for typing.
+- Memory a hostile server can force, per pane: at most 32 MB of stored images, plus up to 64 MB
+  briefly while one 4096×4096 Sixel decodes, plus up to 20 MB of iTerm image data. Sizes are
+  checked before decoding.
+- A WebView that refuses `'wasm-unsafe-eval'` (an old WebKitGTK; the exact minimum version is unchecked) can't compile the
+  decoder: Sixel images then don't show (an error is logged), while iTerm images still do.
 - Tests: a session test checks the add-on's options; a config test pins the CSP keyword and
   checks there's no `'unsafe-eval'`.
