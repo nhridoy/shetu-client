@@ -146,6 +146,18 @@ describe("suggestion list", () => {
     expect(send).toHaveBeenCalledWith(" status");
   });
 
+  it("waits for a taken row's echo before taking another", async () => {
+    const { t, container, type, send, menu } = setup();
+    await write(t, "$ ");
+    await type("gi");
+    menu.handleKey(key("Tab"));
+    expect(send).toHaveBeenCalledTimes(1);
+    // The list is drawn again before `t status` echoes: the screen still shows `gi`.
+    container.dispatchEvent(new FocusEvent("focusin"));
+    menu.handleKey(key("Tab"));
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+
   it("shortens the list to the side of the cursor with more room", async () => {
     const { t, container, type, listbox } = setup();
     const screen = container.querySelector(".xterm-screen") as HTMLElement;

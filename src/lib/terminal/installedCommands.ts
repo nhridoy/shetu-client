@@ -17,22 +17,29 @@ export function createInstalledCommands(
   /** When the last listing started. */
   let at: number | null = null;
   let wait = ttl;
+  /** A listing is running: a slow folder mustn't pile up more of them. */
+  let pending = false;
   const listeners = new Set<() => void>();
   return {
     names() {
-      if (at === null || Date.now() - at >= wait) {
+      if (!pending && (at === null || Date.now() - at >= wait)) {
         at = Date.now();
-        list().then(
-          (got) => {
-            names = got;
-            wait = ttl;
-            for (const cb of listeners) cb();
-          },
-          () => {
-            // A slow host timed out: don't spend its link on the same listing every minute.
-            wait = Math.min(wait * 2, ttl * 16);
-          },
-        );
+        pending = true;
+        list()
+          .finally(() => {
+            pending = false;
+          })
+          .then(
+            (got) => {
+              names = got;
+              wait = ttl;
+              for (const cb of listeners) cb();
+            },
+            () => {
+              // A slow host timed out: don't spend its link on the same listing every minute.
+              wait = Math.min(wait * 2, ttl * 16);
+            },
+          );
       }
       return names;
     },

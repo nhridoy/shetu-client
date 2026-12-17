@@ -24,6 +24,21 @@ describe("installed commands", () => {
     expect(changed).toHaveBeenCalledTimes(1);
   });
 
+  it("starts no second listing while one is still running", async () => {
+    let finish: (names: string[]) => void = () => {};
+    const list = vi.fn(() => new Promise<string[]>((r) => (finish = r)));
+    const installed = createInstalledCommands(list);
+    installed.names();
+    vi.advanceTimersByTime(120_000);
+    installed.names();
+    expect(list).toHaveBeenCalledTimes(1);
+    finish(["claude"]);
+    await settle();
+    vi.advanceTimersByTime(60_000);
+    installed.names();
+    expect(list).toHaveBeenCalledTimes(2);
+  });
+
   it("lists again after a minute, serving the old names meanwhile", async () => {
     const list = vi
       .fn()
