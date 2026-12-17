@@ -34,7 +34,7 @@ function ProgressBar({ percent }: { percent: number }) {
   );
 }
 
-function TransferToast({
+export function TransferToast({
   label,
   fileNames,
   loaded,
