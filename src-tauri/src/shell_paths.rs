@@ -789,6 +789,94 @@ mod tests {
         assert_eq!(got, vec!["g++", "python3.12", "x86_64-linux-gnu-gcc"]);
     }
 
+    /// Confirms a session channel only once `gate` opens; says when the client closes one.
+    struct SlowServer {
+        gate: Arc<tokio::sync::Notify>,
+        closed: Arc<tokio::sync::Notify>,
+    }
+    impl russh::server::Handler for SlowServer {
+        type Error = russh::Error;
+        async fn auth_none(&mut self, _: &str) -> Result<russh::server::Auth, Self::Error> {
+            Ok(russh::server::Auth::Accept)
+        }
+        async fn channel_open_session(
+            &mut self,
+            channel: russh::Channel<russh::server::Msg>,
+            reply: russh::server::ChannelOpenHandle,
+            _: &mut russh::server::Session,
+        ) -> Result<(), Self::Error> {
+            let gate = Arc::clone(&self.gate);
+            tokio::spawn(async move {
+                gate.notified().await;
+                reply.accept().await;
+                // Kept open from this side: only the client closes it.
+                std::future::pending::<()>().await;
+                drop(channel);
+            });
+            Ok(())
+        }
+        async fn channel_close(
+            &mut self,
+            _: russh::ChannelId,
+            _: &mut russh::server::Session,
+        ) -> Result<(), Self::Error> {
+            self.closed.notify_one();
+            Ok(())
+        }
+    }
+
+    struct AnyHost;
+    impl russh::client::Handler for AnyHost {
+        type Error = russh::Error;
+        async fn check_server_key(
+            &mut self,
+            _: &russh::keys::PublicKey,
+        ) -> Result<bool, Self::Error> {
+            Ok(true)
+        }
+    }
+
+    #[tokio::test]
+    async fn a_channel_confirmed_after_its_opener_gave_up_is_closed() {
+        let gate = Arc::new(tokio::sync::Notify::new());
+        let closed = Arc::new(tokio::sync::Notify::new());
+        let server = SlowServer {
+            gate: Arc::clone(&gate),
+            closed: Arc::clone(&closed),
+        };
+        let (server_io, client_io) = tokio::io::duplex(1 << 16);
+        let mut config = russh::server::Config::default();
+        config.keys.push(
+            russh::keys::PrivateKey::random(&mut rand10::rng(), russh::keys::Algorithm::Ed25519)
+                .unwrap(),
+        );
+        tokio::spawn(async move {
+            if let Ok(running) =
+                russh::server::run_stream(Arc::new(config), server_io, server).await
+            {
+                let _ = running.await;
+            }
+        });
+        let mut client = russh::client::connect_stream(
+            Arc::new(russh::client::Config::default()),
+            client_io,
+            AnyHost,
+        )
+        .await
+        .unwrap();
+        assert!(client.authenticate_none("u").await.unwrap().success());
+        let gave_up = tokio::time::timeout(
+            std::time::Duration::from_millis(50),
+            client.channel_open_session(),
+        )
+        .await;
+        assert!(gave_up.is_err());
+        gate.notify_one();
+        tokio::time::timeout(std::time::Duration::from_secs(5), closed.notified())
+            .await
+            .expect("the late channel was left open");
+    }
+
     #[tokio::test(start_paused = true)]
     async fn closing_a_pane_stops_its_pending_open() {
         let shell = Arc::new(ShellSftp::default());

@@ -382,14 +382,21 @@ impl Session {
                 };
 
                 if let Some(channel) = self.channels.get(&local_id) {
-                    channel
+                    let delivered = channel
                         .send(ChannelMsg::Open {
                             id: local_id,
                             max_packet_size: msg.maximum_packet_size,
                             window_size: msg.initial_window_size,
                         })
-                        .await
-                        .unwrap_or(());
+                        .await;
+                    if delivered.is_err() {
+                        // Its opener stopped waiting: close the channel, which would otherwise
+                        // stay open, unused, for the rest of the connection.
+                        self.channels.remove(&local_id);
+                        if let Some(ref mut enc) = self.common.encrypted {
+                            enc.close(local_id)?;
+                        }
+                    }
                 } else {
                     error!("no channel for id {local_id:?}");
                 }
