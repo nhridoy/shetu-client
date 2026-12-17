@@ -10,7 +10,12 @@ const m = vi.hoisted(() => {
     value: { load: () => fonts },
     configurable: true,
   });
-  return { fit: vi.fn(), bells: [] as (() => void)[], releaseFonts };
+  return {
+    fit: vi.fn(),
+    bells: [] as (() => void)[],
+    releaseFonts,
+    addons: [] as unknown[],
+  };
 });
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 vi.mock("@tauri-apps/api/event", () => ({
@@ -29,7 +34,9 @@ vi.mock("@xterm/xterm", () => ({
     constructor(options: Record<string, unknown>) {
       this.options = { ...options };
     }
-    loadAddon() {}
+    loadAddon(addon: unknown) {
+      m.addons.push(addon);
+    }
     attachCustomKeyEventHandler() {}
     open() {}
     onData() {}
@@ -49,6 +56,11 @@ vi.mock("@xterm/addon-fit", () => ({
 }));
 vi.mock("@xterm/addon-web-links", () => ({ WebLinksAddon: class {} }));
 vi.mock("@xterm/addon-search", () => ({ SearchAddon: class {} }));
+vi.mock("@xterm/addon-image", () => ({
+  ImageAddon: class {
+    constructor(readonly options: Record<string, unknown>) {}
+  },
+}));
 vi.mock("./shellIntegration");
 vi.mock("./suggestMenu");
 
@@ -145,6 +157,25 @@ describe("terminal appearance", () => {
     );
     setSettings({ terminalScheme: "" });
     expect(session.xterm.options.theme).toEqual(terminalThemeFor("nord"));
+  });
+
+  it("shows Sixel and iTerm images, keeping at most 32 MB of them per pane", async () => {
+    const { ImageAddon } = await import("@xterm/addon-image");
+    m.addons.length = 0;
+    getOrCreateSession({
+      paneId: "img",
+      tabId: "t",
+      hostId: "h",
+      hostName: "x",
+    });
+    const images = m.addons.find((a) => a instanceof ImageAddon) as
+      | { options: Record<string, unknown> }
+      | undefined;
+    expect(images?.options).toMatchObject({
+      sixelSupport: true,
+      iipSupport: true,
+      storageLimit: 32,
+    });
   });
 
   it("rings the bell the settings ask for", () => {

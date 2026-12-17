@@ -1,4 +1,5 @@
 import { FitAddon } from "@xterm/addon-fit";
+import { ImageAddon } from "@xterm/addon-image";
 import { SearchAddon } from "@xterm/addon-search";
 import { WebLinksAddon } from "@xterm/addon-web-links";
 import { Terminal as XTerminal } from "@xterm/xterm";
@@ -118,6 +119,10 @@ function createSession(params: SessionParams): Session {
     ringBell(useSettingsStore.getState().settings.bellStyle, container),
   );
   xterm.loadAddon(new WebLinksAddon());
+  // Sixel and iTerm inline images (`img2sixel`, `imgcat`), capped per pane: 128 MB by default.
+  xterm.loadAddon(
+    new ImageAddon({ sixelSupport: true, iipSupport: true, storageLimit: 32 }),
+  );
   const searchAddon = new SearchAddon();
   xterm.loadAddon(searchAddon);
   // A shown suggestion takes → first; every other key goes the usual way.
