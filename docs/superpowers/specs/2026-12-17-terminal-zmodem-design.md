@@ -44,18 +44,30 @@ In a local or SSH pane:
   - The local PTY thread (`lib.rs`) and the SSH loop (`ssh.rs`) pass each chunk through it.
   - It returns the bytes to show. Once a transfer starts, everything goes to that transfer's
     task until the task ends; then output shows again.
-- **`Transfers::start`** registers the transfer and emits a `zmodem` event (`offer`, with the
-  direction).
-  - **Receive:** the receiver answers `sz` at once, because `sz` gives up after about 20 s
-    without a reply. It uses the crate's manual accept, so the first file waits until
-    `zmodem_answer` brings a folder (up to 2 minutes). Declining aborts the session.
-  - **Send:** it waits up to 2 minutes for the files, which fits inside `rz`'s retries.
+- **`Transfers::start`** registers the transfer under a new id and emits a `zmodem` event
+  (`offer`, with the direction and the id). Every later event carries the id, and
+  `zmodem_answer` / `zmodem_cancel` must name it, so a picker left open from an earlier
+  offer can't answer a later one. A task ending only clears its own registry entry.
+  - **Receive:** the receiver answers `sz` at once and takes its files straight away, into a
+    staging folder under the user's cache folder. Real `sz` (lrzsz 0.12.21rc) gives up about
+    60 s after offering a file nobody takes. Once `zmodem_answer` brings a folder (up to
+    2 minutes), the files move there, by rename or by copy across file systems. Declining
+    aborts the session, or drops the staged files if it already ended.
+  - **Send:** it waits up to 2 minutes for the files. What `rz` sends meanwhile is dropped,
+    so it can't pile up, and the sender starts with a ZRQINIT so `rz` repeats its ZRINIT. A
+    connection closing during the wait ends the transfer.
   - Then it emits `progress` (at most every 200 ms), and finally `done` or `failed`.
   - Any failure on our side (no files chosen, a file over 4 GB, a disk error) sends lrzsz's
     cancel sequence (ten CANs), so the other side stops instead of retrying.
   - `zmodem_cancel` aborts a running transfer.
-  - Timeouts reset only on real progress (file data, a file starting or ending), not on any
-    byte. A shell echoing junk back can't keep a dead transfer alive.
+  - The retry deadline is absolute and moves only on real progress (file data, a file
+    starting or ending) or a retry. A shell printing on its own can't keep a dead transfer
+    alive.
+  - A received file whose length differs from the announced size fails the transfer, and
+    is synced before it counts as saved.
+  - A file the other side skips (ZSKIP) is reported as skipped, not sent.
+  - A full output queue doesn't block Cancel, and a line that takes nothing for 60 s is
+    given up. The cancel sequence gets 5 s to go out.
   - Sending streams without pausing for acknowledgements (`set_streaming_window(usize::MAX)`).
     The bounded output channel pushes back instead.
 - **Bytes out:**
@@ -74,7 +86,9 @@ In a local or SSH pane:
   reply reaches the other side and `sz` exits cleanly.
 - **Front end:** `listenForZmodem` (started in `App.tsx`) shows the folder or files picker,
   answers, and shows the SFTP transfer toast with Cancel, then success or the error. A picker
-  closed without a choice declines the transfer with no toast.
+  closed without a choice declines the transfer with no toast. While the app is locked, no
+  picker opens and offers are declined; a choice made in a picker that was open when the
+  app locked is dropped. With no announced size, the toast shows bytes without a share.
 
 ## Plan
 
