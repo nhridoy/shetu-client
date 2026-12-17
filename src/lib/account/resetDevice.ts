@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { load } from "@tauri-apps/plugin-store";
+import { forgetCommandHistory } from "@/lib/terminal/commandHistory";
 import { useSettingsStore } from "@/stores/settings/settingsStore";
 import { useShortcutStore } from "@/stores/shortcuts/shortcutStore";
 import { useThemeStore } from "@/stores/themeStore";
@@ -20,7 +21,12 @@ export async function resetDevice(
   await step("sign out", async () => {
     failures.push(...((await teardown()) ?? []));
   });
-  for (const file of ["settings.json", "team-cache.json"]) {
+  await step("command history", () => forgetCommandHistory());
+  for (const file of [
+    "settings.json",
+    "team-cache.json",
+    "command-history.json",
+  ]) {
     await step(file, async () => {
       const s = await load(file, { autoSave: false });
       await s.clear();

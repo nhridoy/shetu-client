@@ -111,6 +111,19 @@ export const SETTINGS_INDEX: IndexEntry[] = [
   e("terminal", "highlightRules", "Keywords", "highlight regex pattern"),
   e(
     "terminal",
+    "autosuggestEnabled",
+    "Suggest commands as you type",
+    "autocomplete autosuggest completion suggestions history snippets",
+  ),
+  e(
+    "terminal",
+    "suggestInstalledCommands",
+    "Suggest every installed program",
+    "installed programs commands path binaries all",
+  ),
+  e("terminal", "commandHistory", "Command history", "clear forget commands"),
+  e(
+    "terminal",
     "recordTerminalOutput",
     "Record terminal output",
     "session recording",

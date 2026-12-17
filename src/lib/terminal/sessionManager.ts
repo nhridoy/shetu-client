@@ -20,7 +20,10 @@ import { useThemeStore } from "@/stores/themeStore";
 import { ConnectCancelled, connectSavedTerminal } from "./agentForwarding";
 import { loadFonts, ringBell, xtermOptions } from "./appearance";
 import { resolveTerminalTheme } from "./colorSchemes";
+import { historyKey, onHistoryChange, recordCommand } from "./commandHistory";
 import { attachHighlighter, type Highlighter } from "./highlight";
+import { createInstalledCommands } from "./installedCommands";
+import { createPathSuggestions, type DirEntry } from "./pathSuggestions";
 import {
   dropPendingCredentials,
   forgetSession,
@@ -38,7 +41,15 @@ import {
   finishHistoryAttempt,
   markHistoryConnected,
 } from "./sessionHistory";
+import {
+  attachShellIntegration,
+  type ShellIntegration,
+} from "./shellIntegration";
+import { onSnippetsChange } from "./snippetSuggestions";
+import { suggest } from "./suggestions";
+import { attachSuggestMenu, type SuggestMenu } from "./suggestMenu";
 import { handleTerminalKey } from "./terminalKeys";
+import { TERMINAL_REPLY } from "./terminalReply";
 
 export interface SessionParams {
   paneId: string;
@@ -78,6 +89,8 @@ export interface Session {
   closed: boolean;
   /** Keyword colors; null while highlighting is switched off. */
   highlighter: Highlighter | null;
+  shell: ShellIntegration;
+  suggestMenu: SuggestMenu | null;
 }
 
 const sessions = new Map<string, Session>();
@@ -107,8 +120,11 @@ function createSession(params: SessionParams): Session {
   xterm.loadAddon(new WebLinksAddon());
   const searchAddon = new SearchAddon();
   xterm.loadAddon(searchAddon);
+  // A shown suggestion takes → first; every other key goes the usual way.
   xterm.attachCustomKeyEventHandler((e) =>
-    handleTerminalKey(e, xterm, navigator.platform.includes("Mac")),
+    session.suggestMenu?.handleKey(e)
+      ? false
+      : handleTerminalKey(e, xterm, navigator.platform.includes("Mac")),
   );
 
   const session: Session = {
@@ -127,9 +143,24 @@ function createSession(params: SessionParams): Session {
     historyAttemptId: null,
     closed: false,
     highlighter: null,
+    shell: attachShellIntegration(xterm, {
+      // Suggestions off means nothing is kept either.
+      onCommand: (command) => {
+        if (useSettingsStore.getState().settings.autosuggestEnabled)
+          recordCommand(historyKey(params), command);
+      },
+      // Serial and Telnet are mostly device consoles, whose pagers wait for keys mid-output.
+      // Asked each time: a saved host's kind is filled in after the session is made.
+      readTyped: () =>
+        params.connectionType !== "serial" &&
+        params.connectionType !== "telnet",
+    }),
+    suggestMenu: null,
   };
   if (useSettingsStore.getState().settings.highlightEnabled)
     startHighlighting(session);
+  if (useSettingsStore.getState().settings.autosuggestEnabled)
+    startSuggestMenu(session);
 
   return session;
 }
@@ -612,13 +643,6 @@ export function detachSession(session: Session, reactEl: HTMLElement) {
 
 export const getSession = (paneId: string) => sessions.get(paneId);
 
-/**
- * Replies xterm writes on its own (device attributes, cursor/status reports, focus and
- * mouse reports, OSC/DCS answers): they describe this pane, so they never broadcast.
- */
-const TERMINAL_REPLY =
-  // biome-ignore lint/suspicious/noControlCharactersInRegex: matching escape sequences
-  /^\x1b(?:\[[?>]?[\d;]*[cRnyIO$]|\[M[\s\S]{3}|\[<[\d;]+[Mm]|\]\d|P[\d>])/;
 const BRACKETED_PASTE = "\x1b[200~";
 
 /** Input typed in a pane: to its own shell, and to the tab's other panes while it broadcasts. */
@@ -632,6 +656,7 @@ export async function sendBreak(session: Session): Promise<void> {
 
 export function sendInput(session: Session, data: string): void {
   session.send(data);
+  // Replies describe this pane, so they never broadcast.
   if (!session.fanOut || TERMINAL_REPLY.test(data)) return;
   const tab = useTerminalStore
     .getState()
@@ -652,7 +677,9 @@ export function sendInput(session: Session, data: string): void {
       skipped++;
       continue;
     }
-    target.send(multiLinePaste ? safePaste : data);
+    const sent = multiLinePaste ? safePaste : data;
+    target.send(sent);
+    target.suggestMenu?.sent(sent);
   }
   // A typed key that ends the line is the safe point for waiting panes to join.
   if (!bracketed && !rawPaste && /[\r\n]$/.test(data))
@@ -807,6 +834,83 @@ function startHighlighting(session: Session) {
   });
 }
 
+function startSuggestMenu(session: Session) {
+  const paths = createPathSuggestions({
+    list: async (cwd, dir) => {
+      const { invoke } = await import("@tauri-apps/api/core");
+      return invoke<DirEntry[]>("shell_list_dir", {
+        sessionId: session.params.paneId,
+        cwd,
+        dir,
+      });
+    },
+    cwd: session.shell.cwd,
+    // A local shell's folder comes from the shell process itself.
+    needsCwd: session.params.connectionType !== "local",
+  });
+  const installed = createInstalledCommands(
+    async () => {
+      const { invoke } = await import("@tauri-apps/api/core");
+      return invoke<string[]>("shell_list_commands", {
+        sessionId: session.params.paneId,
+      });
+    },
+    // An SSH listing reads whole bin folders over the pane's own link: rarely.
+    session.params.connectionType === "local" ? undefined : 600_000,
+  );
+  session.suggestMenu = attachSuggestMenu(session.xterm, {
+    container: session.container,
+    input: session.shell.input,
+    suggest: (prefix) => {
+      const kind = session.params.connectionType;
+      const shell = kind !== "serial" && kind !== "telnet";
+      const rows = shell ? paths.matches(prefix) : [];
+      const all = useSettingsStore.getState().settings.suggestInstalledCommands;
+      const names =
+        all && shell && !prefix.includes(" ") ? installed.names() : [];
+      return suggest(historyKey(session.params), prefix, rows, names);
+    },
+    send: (text) => sendInput(session, text),
+    onSubmit: paths.reset,
+    onSourcesChange: (cb) => {
+      const stopHistory = onHistoryChange(cb);
+      const stopSnippets = onSnippetsChange(cb);
+      const stopPaths = paths.onChange(cb);
+      const stopInstalled = installed.onChange(cb);
+      return () => {
+        stopHistory();
+        stopSnippets();
+        stopPaths();
+        stopInstalled();
+      };
+    },
+  });
+}
+
+/** The pane whose terminal has keyboard focus (focus can move without making it active). */
+export function focusedPaneId(): string | null {
+  const focused = document.activeElement;
+  if (!focused) return null;
+  for (const [id, s] of sessions) if (s.container.contains(focused)) return id;
+  return null;
+}
+
+/** Scrolls a pane to its previous (-1) or next (1) command. */
+export function jumpToCommand(paneId: string, direction: -1 | 1): void {
+  const session = sessions.get(paneId);
+  if (!session || session.shell.jump(direction)) return;
+  toast("No commands in this pane yet", { id: "shell-marks" });
+}
+
+useSettingsStore.subscribe(({ settings: s }, { settings: p }) => {
+  if (s.autosuggestEnabled === p.autosuggestEnabled) return;
+  for (const session of sessions.values()) {
+    session.suggestMenu?.dispose();
+    session.suggestMenu = null;
+    if (s.autosuggestEnabled && !session.closed) startSuggestMenu(session);
+  }
+});
+
 let highlightTimer: ReturnType<typeof setTimeout> | undefined;
 
 useSettingsStore.subscribe(({ settings: s }, { settings: p }) => {
@@ -835,6 +939,9 @@ export async function destroySession(paneId: string) {
     // No colors, timers or notices for a pane that's going away.
     closing.highlighter?.dispose();
     closing.highlighter = null;
+    closing.suggestMenu?.dispose();
+    closing.suggestMenu = null;
+    closing.shell.dispose();
   }
   forgetSession(paneId);
   // Forward definitions remain saved, but their listeners belong to this pane.

@@ -3,6 +3,9 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const calls = vi.hoisted(() => [] as string[]);
 const fail = vi.hoisted(() => ({ invoke: false }));
+vi.mock("@/lib/terminal/commandHistory", () => ({
+  forgetCommandHistory: () => calls.push("forget:command-history"),
+}));
 vi.mock("@tauri-apps/plugin-store", () => ({
   load: vi.fn(async (file: string) => ({
     get: async () => undefined,
@@ -41,10 +44,14 @@ describe("resetDevice", () => {
     const failures = await resetDevice(teardown);
     const i = (s: string) => calls.indexOf(s);
     expect(calls[0]).toBe("teardown");
+    expect(calls[1]).toBe("forget:command-history");
     expect(i("save:settings.json")).toBeGreaterThan(0);
     expect(i("save:team-cache.json")).toBeGreaterThan(i("save:settings.json"));
-    expect(i("invoke:reset_device_files")).toBeGreaterThan(
+    expect(i("save:command-history.json")).toBeGreaterThan(
       i("save:team-cache.json"),
+    );
+    expect(i("invoke:reset_device_files")).toBeGreaterThan(
+      i("save:command-history.json"),
     );
     expect(localStorage.getItem("x")).toBeNull();
     expect(failures).toEqual(["known_hosts"]);

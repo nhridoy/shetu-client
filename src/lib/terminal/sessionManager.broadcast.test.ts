@@ -35,6 +35,8 @@ vi.mock("@xterm/addon-fit", () => ({
 }));
 vi.mock("@xterm/addon-web-links", () => ({ WebLinksAddon: class {} }));
 vi.mock("@xterm/addon-search", () => ({ SearchAddon: class {} }));
+vi.mock("./shellIntegration");
+vi.mock("./suggestMenu");
 vi.mock("sonner", () => ({ toast: { warning: m.warning } }));
 vi.mock("./agentForwarding", () => ({ connectSavedTerminal: m.connectSaved }));
 vi.mock("./sessionHistory", () => ({
@@ -128,6 +130,15 @@ describe("broadcast fan-out", () => {
       done: () => Promise.all([destroySession(a), destroySession(b)]),
     };
   }
+
+  it("tells each receiving pane's suggestions what was sent", async () => {
+    const { sa, sb, done } = await broadcastingPair();
+    const sent = vi.fn();
+    sb.suggestMenu = { handleKey: () => false, dispose() {}, sent };
+    sendInput(sa, "cd src\r");
+    expect(sent).toHaveBeenCalledWith("cd src\r");
+    await done();
+  });
 
   it("a pane that connects mid-line joins at the next line", async () => {
     const { sa, sb, done } = await broadcastingPair();

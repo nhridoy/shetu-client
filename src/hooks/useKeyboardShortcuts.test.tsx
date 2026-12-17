@@ -51,6 +51,8 @@ function setup() {
     onSplitHorizontal: vi.fn(),
     onSplitVertical: vi.fn(),
     onCommandPalette: vi.fn(),
+    onPrevCommand: vi.fn(),
+    onNextCommand: vi.fn(),
   };
   const root = createRoot(document.createElement("div"));
   act(() => root.render(<Probe handlers={handlers} />));
@@ -95,6 +97,20 @@ describe("useKeyboardShortcuts", () => {
     press({ key: "Tab", code: "Tab", ctrlKey: true });
     expect(handlers.onNextTab).toHaveBeenCalledTimes(1);
     expect(handlers.onPrevTab).not.toHaveBeenCalled();
+  });
+
+  it("ctrl_shift_arrows_jump_between_commands", () => {
+    const { handlers, press } = setup();
+    press({ key: "ArrowUp", code: "ArrowUp", ctrlKey: true, shiftKey: true });
+    press({
+      key: "ArrowDown",
+      code: "ArrowDown",
+      ctrlKey: true,
+      shiftKey: true,
+    });
+    press({ key: "ArrowUp", code: "ArrowUp", ctrlKey: true });
+    expect(handlers.onPrevCommand).toHaveBeenCalledTimes(1);
+    expect(handlers.onNextCommand).toHaveBeenCalledTimes(1);
   });
 
   it("new_tab_is_ctrl_shift_t", () => {

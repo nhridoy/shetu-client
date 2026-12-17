@@ -50,6 +50,8 @@ vi.mock("@xterm/xterm", () => ({
 vi.mock("@xterm/addon-fit", () => ({ FitAddon: class {} }));
 vi.mock("@xterm/addon-web-links", () => ({ WebLinksAddon: class {} }));
 vi.mock("@xterm/addon-search", () => ({ SearchAddon: class {} }));
+vi.mock("./shellIntegration");
+vi.mock("./suggestMenu");
 
 import { useSettingsStore } from "@/stores/settings/settingsStore";
 import type { HighlightRule } from "./highlight";

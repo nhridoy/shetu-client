@@ -49,6 +49,8 @@ vi.mock("@xterm/addon-fit", () => ({
 }));
 vi.mock("@xterm/addon-web-links", () => ({ WebLinksAddon: class {} }));
 vi.mock("@xterm/addon-search", () => ({ SearchAddon: class {} }));
+vi.mock("./shellIntegration");
+vi.mock("./suggestMenu");
 
 import { invoke } from "@tauri-apps/api/core";
 import { useSettingsStore } from "@/stores/settings/settingsStore";

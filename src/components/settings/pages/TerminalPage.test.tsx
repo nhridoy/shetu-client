@@ -7,6 +7,9 @@ vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn(async () => {}) }));
 vi.mock("@tauri-apps/plugin-store", () => ({
   load: async () => ({ set: async () => {}, save: async () => {} }),
 }));
+vi.mock("@tauri-apps/api/event", () => ({
+  listen: vi.fn(() => Promise.resolve(() => {})),
+}));
 
 import { useSettingsStore } from "@/stores/settings/settingsStore";
 import TerminalPage from "./TerminalPage";

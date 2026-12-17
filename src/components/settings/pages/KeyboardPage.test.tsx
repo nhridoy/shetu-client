@@ -82,7 +82,7 @@ describe("KeyboardPage", () => {
     const { container } = setup();
     for (const h of ["App-wide", "Terminal", "File browser", "Editor"])
       expect(container.textContent).toContain(h);
-    expect(container.querySelectorAll("[data-shortcut]")).toHaveLength(31);
+    expect(container.querySelectorAll("[data-shortcut]")).toHaveLength(33);
   });
 
   it("records_a_new_binding", async () => {

@@ -13,7 +13,11 @@ import {
   runInAllTabs,
   setTerminalSnippetPicker,
 } from "@/lib/terminal/paletteCommand";
-import { insertIntoPane } from "@/lib/terminal/sessionManager";
+import {
+  focusedPaneId,
+  insertIntoPane,
+  jumpToCommand,
+} from "@/lib/terminal/sessionManager";
 import { dispatchAppAction } from "@/lib/window/menuActions";
 import { useSnippetStore } from "@/stores/snippets/snippetStore";
 import { askSnippetVariables } from "@/stores/snippets/snippetVariablesStore";
@@ -34,6 +38,17 @@ function findLeaf(node: PaneNode, id: string): LeafNode | undefined {
 
 interface TerminalViewProps {
   onSetActiveView?: (view: string) => void;
+}
+
+function jumpInActivePane(direction: -1 | 1) {
+  const { tabs, activeTabId } = useTerminalStore.getState();
+  const tab = tabs.find((t) => t.id === activeTabId);
+  if (!tab) return;
+  // Focus can stay in a tab left behind by a tab-switch shortcut; only trust it inside this tab.
+  const focused = focusedPaneId();
+  const paneId =
+    focused && findLeaf(tab.root, focused) ? focused : tab.activePaneId;
+  if (paneId) jumpToCommand(paneId, direction);
 }
 
 export default function TerminalView({ onSetActiveView }: TerminalViewProps) {
@@ -170,6 +185,8 @@ export default function TerminalView({ onSetActiveView }: TerminalViewProps) {
       const id = useTerminalStore.getState().activeTabId;
       if (id) toggleTabBroadcast(id);
     },
+    onPrevCommand: () => jumpInActivePane(-1),
+    onNextCommand: () => jumpInActivePane(1),
   });
 
   if (!activeTab) return null;

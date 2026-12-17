@@ -145,7 +145,7 @@ pub async fn close_session(session: SftpSession) {
     }
 }
 
-async fn open_sftp_from_handle(
+pub(crate) async fn open_sftp_from_handle(
     handle: &russh::client::Handle<crate::ssh::SshHandler>,
 ) -> Result<RusshSftp, String> {
     let channel = handle

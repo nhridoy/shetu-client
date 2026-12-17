@@ -57,6 +57,9 @@ export interface AppSettings {
   customSchemes: ColorScheme[];
   /** Color matches of highlightRules in terminal output. */
   highlightEnabled: boolean;
+  autosuggestEnabled: boolean;
+  /** Also offer every program installed where the shell runs, not just common commands. */
+  suggestInstalledCommands: boolean;
   highlightRules: HighlightRule[];
 }
 
@@ -86,6 +89,8 @@ const DEFAULT_SETTINGS: AppSettings = {
   terminalScheme: "",
   customSchemes: [],
   highlightEnabled: false,
+  autosuggestEnabled: true,
+  suggestInstalledCommands: false,
   highlightRules: DEFAULT_HIGHLIGHT_RULES,
 };
 
@@ -237,7 +242,9 @@ function parseValue(key: string, value: unknown): unknown {
     key === "trustNewHosts" ||
     key === "lockOnSystemLock" ||
     key === "sharePresence" ||
-    key === "highlightEnabled"
+    key === "highlightEnabled" ||
+    key === "autosuggestEnabled" ||
+    key === "suggestInstalledCommands"
   ) {
     return typeof value === "boolean" ? value : value === "true";
   }

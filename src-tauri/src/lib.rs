@@ -23,6 +23,7 @@ mod menu_accelerators;
 mod oauth;
 mod offline_auth;
 mod session_history;
+mod shell_paths;
 mod sftp;
 mod ssh;
 mod ssh_agent;
@@ -1900,6 +1901,7 @@ pub fn run() {
         .manage(sync::SyncLocks::default())
         .manage(git::GitLock(std::sync::Arc::new(Mutex::new(()))))
         .manage(stream_session::StreamSessions::default())
+        .manage(shell_paths::ShellSftp::default())
         .manage(LocalSessions {
             sessions: Mutex::new(HashMap::new()),
         })
@@ -2045,6 +2047,8 @@ pub fn run() {
             sftp::sftp_connect_saved,
             sftp::sftp_disconnect,
             sftp::sftp_list,
+            shell_paths::shell_list_dir,
+            shell_paths::shell_list_commands,
             sftp::sftp_stat,
             sftp::sftp_read,
             sftp::sftp_write,

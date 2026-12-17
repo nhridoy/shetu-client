@@ -669,6 +669,8 @@ pub enum SessionCmd {
 pub struct SessionSlot {
     pub cmd_tx: mpsc::Sender<SessionCmd>,
     pub writer_handle: tokio::task::JoinHandle<()>,
+    /// The connection, for extra channels on it (path suggestions' SFTP).
+    pub handle: Arc<russh::client::Handle<SshHandler>>,
 }
 
 /// Waiting host-key prompts per host:port; each waiter keeps the fingerprint it got.
@@ -1379,7 +1381,7 @@ async fn run_connect_session(
                 return;
             }
         };
-        let session = connection.target;
+        let session = Arc::new(connection.target);
         let _jumps = connection.jumps;
 
         emit_progress(&app_handle, &session_id, "starting_shell");
@@ -1450,7 +1452,7 @@ async fn run_connect_session(
             };
             sessions.insert(
                 session_id.clone(),
-                SessionSlot { cmd_tx: tx, writer_handle },
+                SessionSlot { cmd_tx: tx, writer_handle, handle: Arc::clone(&session) },
             );
         }
         // Remove from inflight now that session is fully established
@@ -1522,6 +1524,8 @@ async fn run_connect_session(
         if let Some(slot) = sessions.lock().ok().and_then(|mut g| g.remove(&session_id)) {
             slot.writer_handle.abort();
         }
+        // Its SFTP channel, or one still opening, would keep the connection open.
+        tauri::Manager::state::<crate::shell_paths::ShellSftp>(&app_handle).close(&session_id);
         if lost {
             emit(&app_handle, "output", CONNECTION_LOST_NOTICE);
         }
