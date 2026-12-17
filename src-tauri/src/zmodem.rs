@@ -6,6 +6,7 @@
 use std::collections::HashMap;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -123,6 +124,21 @@ impl Gate {
 /// `../../.bashrc`), without characters a file system would read as more than a name, and
 /// never over an existing file.
 pub fn create_unique(dir: &Path, raw: &[u8]) -> std::io::Result<(PathBuf, std::fs::File)> {
+    unique_name(dir, raw, |path| {
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(path)
+    })
+}
+
+/// Tries `place` at each candidate path for `raw` in `dir` (see [`create_unique`]) until one
+/// isn't taken.
+fn unique_name<T>(
+    dir: &Path,
+    raw: &[u8],
+    mut place: impl FnMut(&Path) -> std::io::Result<T>,
+) -> std::io::Result<(PathBuf, T)> {
     let name = String::from_utf8_lossy(raw);
     let base = name.rsplit(['/', '\\']).next().unwrap_or_default();
     let base: String = base
@@ -150,12 +166,8 @@ pub fn create_unique(dir: &Path, raw: &[u8]) -> std::io::Result<(PathBuf, std::f
             format!("{stem} ({n}){ext}")
         };
         let path = dir.join(file);
-        match std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&path)
-        {
-            Ok(f) => return Ok((path, f)),
+        match place(&path) {
+            Ok(placed) => return Ok((path, placed)),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(e) => return Err(e),
         }
@@ -183,11 +195,21 @@ pub enum Report {
     },
 }
 
-/// A transfer's connection: bytes from the other side, bytes to it, and the user's Cancel.
+/// A transfer's connection: bytes from the other side, bytes to it, the user's Cancel, and
+/// whether the transfer still holds the terminal's line.
 pub struct Link {
     pub wire_in: UnboundedReceiver<Vec<u8>>,
     pub wire_out: mpsc::Sender<Vec<u8>>,
     pub cancel: Arc<Notify>,
+    pub owns_line: Arc<AtomicBool>,
+}
+
+impl Link {
+    /// Gives the terminal its line back: output shows and typing goes through again.
+    fn release(&mut self) {
+        self.owns_line.store(false, Ordering::Relaxed);
+        self.wire_in.close();
+    }
 }
 
 enum Wake {
@@ -244,18 +266,20 @@ async fn put(link: &Link, bytes: Vec<u8>) -> Result<(), String> {
 }
 
 /// After a failure on this side, tells the other side to stop, or `rz` keeps asking and `sz`
-/// sending. A Cancel the protocol finished already told it, and a closed line can't be told.
+/// sending. A Cancel the protocol finished already told it, and a closed or stalled line
+/// can't be told.
 async fn stop_other_side(link: &Link, error: &str) {
-    if error != CANCELLED && error != CLOSED {
+    if ![CANCELLED, CLOSED, STUCK].contains(&error) {
         let _ =
             tokio::time::timeout(Duration::from_secs(5), link.wire_out.send(CANCEL.to_vec())).await;
     }
 }
 
-/// Where received files go: chosen already, or still being chosen.
+/// Where received files go: chosen already, or still being chosen (with files staged in a
+/// new folder inside the given one meanwhile).
 pub enum Folder {
     Chosen(PathBuf),
-    Asked(oneshot::Receiver<Answer>),
+    Asked(oneshot::Receiver<Answer>, PathBuf),
 }
 
 const CLOSED: &str = "The connection closed";
@@ -305,19 +329,23 @@ pub async fn receive(
 ) -> Result<Vec<String>, String> {
     let (dir, mut asking, staged) = match folder {
         Folder::Chosen(dir) => (dir, None, false),
-        Folder::Asked(answer) => {
-            // The cache folder rather than the temp one: that can be in memory.
-            let dir = dirs::cache_dir()
-                .unwrap_or_else(std::env::temp_dir)
-                .join(format!("shetu-zmodem-{}", uuid::Uuid::new_v4()));
-            std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        Folder::Asked(answer, root) => {
+            let dir = root.join(format!("shetu-zmodem-{}", uuid::Uuid::new_v4()));
             let until = tokio::time::Instant::now() + ANSWER_WAIT;
             (dir, Some((answer, until)), true)
         }
     };
     let mut current = None;
     let mut chosen = None;
-    let got = receive_into(&dir, link, report, &mut current, &mut asking, &mut chosen).await;
+    let ready = if staged {
+        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())
+    } else {
+        Ok(())
+    };
+    let got = match ready {
+        Ok(()) => receive_into(&dir, link, report, &mut current, &mut asking, &mut chosen).await,
+        Err(e) => Err(e),
+    };
     if let Err(e) = &got {
         if let Some((path, file, ..)) = current.take() {
             drop(file);
@@ -326,7 +354,11 @@ pub async fn receive(
         stop_other_side(link, e).await;
     }
     let got = match got {
-        Ok(files) if staged => settle(files, asking, chosen).await,
+        Ok(files) if staged => {
+            // The protocol is over: the terminal needn't wait for the folder.
+            link.release();
+            settle(files, asking, chosen, &link.cancel).await
+        }
         Ok(files) => Ok(files.iter().map(|p| file_name(p)).collect()),
         Err(e) => Err(e),
     };
@@ -341,6 +373,7 @@ async fn settle(
     files: Vec<PathBuf>,
     asking: Asking,
     chosen: Option<PathBuf>,
+    cancel: &Notify,
 ) -> Result<Vec<String>, String> {
     let dir = match (chosen, asking) {
         (Some(dir), _) => Some(dir),
@@ -350,19 +383,58 @@ async fn settle(
     .ok_or(DECLINED)?;
     let mut saved = Vec::new();
     for staged in files {
-        let (path, file) =
-            create_unique(&dir, file_name(&staged).as_bytes()).map_err(|e| e.to_string())?;
-        drop(file);
-        // A rename can't cross file systems: then a copy.
-        if std::fs::rename(&staged, &path).is_err() {
-            if let Err(e) = std::fs::copy(&staged, &path) {
-                let _ = std::fs::remove_file(&path);
-                return Err(e.to_string());
-            }
+        let name = file_name(&staged);
+        // A hard link never replaces what's there. Across file systems, or where links don't
+        // work, the file is copied into the one created for it, so a link swapped in for that
+        // path can't redirect the copy.
+        if let Ok((path, ())) =
+            unique_name(&dir, name.as_bytes(), |p| std::fs::hard_link(&staged, p))
+        {
+            saved.push(file_name(&path));
+            continue;
+        }
+        let (path, dest) = create_unique(&dir, name.as_bytes()).map_err(|e| e.to_string())?;
+        if let Err(e) = copy_into(staged, dest, cancel).await {
+            let _ = std::fs::remove_file(&path);
+            return Err(e);
         }
         saved.push(file_name(&path));
     }
     Ok(saved)
+}
+
+/// Copies a staged file into `dest` and syncs it, off the async workers; Cancel stops it.
+async fn copy_into(
+    staged: PathBuf,
+    mut dest: std::fs::File,
+    cancel: &Notify,
+) -> Result<(), String> {
+    let stop = Arc::new(AtomicBool::new(false));
+    let stopped = Arc::clone(&stop);
+    let copy = tokio::task::spawn_blocking(move || -> std::io::Result<()> {
+        let mut from = std::fs::File::open(staged)?;
+        let mut buf = vec![0; 1 << 20];
+        loop {
+            if stopped.load(Ordering::Relaxed) {
+                return Err(std::io::Error::other(CANCELLED));
+            }
+            let n = from.read(&mut buf)?;
+            if n == 0 {
+                return dest.sync_all();
+            }
+            dest.write_all(&buf[..n])?;
+        }
+    });
+    tokio::pin!(copy);
+    tokio::select! {
+        biased;
+        _ = cancel.notified() => {
+            stop.store(true, Ordering::Relaxed);
+            let _ = copy.await;
+            Err(CANCELLED.into())
+        }
+        done = &mut copy => done.map_err(|e| e.to_string())?.map_err(|e| e.to_string()),
+    }
 }
 
 /// Whether a received file is as long as announced: the protocol only checks its end against
@@ -658,6 +730,7 @@ struct Pending {
     direction: Direction,
     answer: Option<oneshot::Sender<Answer>>,
     cancel: Arc<Notify>,
+    owns_line: Arc<AtomicBool>,
 }
 
 /// Transfers waiting for the user or running, by terminal session id.
@@ -670,7 +743,10 @@ pub struct Transfers {
 impl Transfers {
     /// Whether a transfer has the session's line: typing then goes nowhere.
     pub fn busy(&self, session_id: &str) -> bool {
-        self.active.lock().is_ok_and(|a| a.contains_key(session_id))
+        self.active.lock().is_ok_and(|a| {
+            a.get(session_id)
+                .is_some_and(|p| p.owns_line.load(Ordering::Relaxed))
+        })
     }
 
     /// Hands the user's choice to the session's offered transfer `id`.
@@ -693,10 +769,11 @@ impl Transfers {
     pub fn cancel(&self, session_id: &str, id: u64) {
         if let Ok(mut active) = self.active.lock() {
             if let Some(pending) = active.get_mut(session_id).filter(|p| p.id == id) {
-                match pending.answer.take() {
-                    Some(tx) => drop(tx.send(None)),
-                    None => pending.cancel.notify_one(),
+                if let Some(tx) = pending.answer.take() {
+                    let _ = tx.send(None);
                 }
+                // Also while still unanswered: a receive may be stuck writing meanwhile.
+                pending.cancel.notify_one();
             }
         }
     }
@@ -714,6 +791,7 @@ impl Transfers {
         let (feed, wire_in) = mpsc::unbounded_channel();
         let (answer_tx, answer_rx) = oneshot::channel();
         let cancel = Arc::new(Notify::new());
+        let owns_line = Arc::new(AtomicBool::new(true));
         let id = 1 + self
             .last_id
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -725,6 +803,7 @@ impl Transfers {
                     direction,
                     answer: Some(answer_tx),
                     cancel: Arc::clone(&cancel),
+                    owns_line: Arc::clone(&owns_line),
                 },
             );
         }
@@ -740,12 +819,21 @@ impl Transfers {
                 wire_in,
                 wire_out,
                 cancel,
+                owns_line,
             };
             let mut tell = |r: Report| say(serde_json::to_value(r).unwrap_or_default());
             let outcome = match direction {
-                Direction::Receive => receive(Folder::Asked(answer_rx), &mut link, &mut tell)
-                    .await
-                    .map(|files| (files, Vec::new())),
+                // The cache folder rather than the temp one: that can be in memory.
+                Direction::Receive => receive(
+                    Folder::Asked(
+                        answer_rx,
+                        dirs::cache_dir().unwrap_or_else(std::env::temp_dir),
+                    ),
+                    &mut link,
+                    &mut tell,
+                )
+                .await
+                .map(|files| (files, Vec::new())),
                 Direction::Send => match choose(&mut link, answer_rx).await {
                     Ok(paths) => send(&paths, &mut link, &mut tell).await,
                     Err(e) => {
@@ -1054,6 +1142,7 @@ mod tests {
                 wire_in,
                 wire_out,
                 cancel: Arc::new(Notify::new()),
+                owns_line: Arc::new(AtomicBool::new(true)),
             },
             to_us,
             from_us,
@@ -1225,9 +1314,13 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(50)).await;
             let _ = answer.send(Some(vec![folder]));
         });
-        let saved = receive(Folder::Asked(asked), &mut link, &mut |_| {})
-            .await
-            .unwrap();
+        let saved = receive(
+            Folder::Asked(asked, std::env::temp_dir()),
+            &mut link,
+            &mut |_| {},
+        )
+        .await
+        .unwrap();
         drop(link);
         assert!(remote.await.unwrap());
         assert_eq!(saved, vec!["a.txt"]);
@@ -1323,7 +1416,12 @@ mod tests {
             tokio::time::sleep(Duration::from_secs(70)).await;
             let _ = answer.send(Some(vec![folder]));
         });
-        let saved = receive(Folder::Asked(asked), &mut link, &mut |_| {}).await;
+        let saved = receive(
+            Folder::Asked(asked, std::env::temp_dir()),
+            &mut link,
+            &mut |_| {},
+        )
+        .await;
         assert_eq!(saved, Ok(vec!["a.bin".to_string()]));
         assert_eq!(std::fs::read(dir.join("a.bin")).unwrap(), data(300_000));
         assert!(sz.wait().await.unwrap().success());
@@ -1340,10 +1438,14 @@ mod tests {
             from_us,
         ));
         let (answer, asked) = oneshot::channel();
-        let receiving =
-            tokio::spawn(
-                async move { receive(Folder::Asked(asked), &mut link, &mut |_| {}).await },
-            );
+        let receiving = tokio::spawn(async move {
+            receive(
+                Folder::Asked(asked, std::env::temp_dir()),
+                &mut link,
+                &mut |_| {},
+            )
+            .await
+        });
         // Stock `sz` gives up about a minute after offering a file nobody takes.
         let clean = tokio::time::timeout(Duration::from_secs(5), remote)
             .await
@@ -1389,6 +1491,97 @@ mod tests {
         assert_eq!(whole(path, 7, None), Ok(()));
     }
 
+    #[tokio::test]
+    async fn a_receive_that_cant_stage_tells_the_other_side_to_stop() {
+        let dir = temp_dir();
+        let blocked = dir.join("a-file");
+        std::fs::write(&blocked, b"").unwrap();
+        let (mut link, _to_us, mut from_us) = link();
+        let (_answer, asked) = oneshot::channel();
+        let got = receive(Folder::Asked(asked, blocked), &mut link, &mut |_| {}).await;
+        assert!(got.is_err());
+        let told = tokio::time::timeout(Duration::from_secs(1), from_us.recv()).await;
+        assert_eq!(told, Ok(Some(CANCEL.to_vec())));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_finished_receive_gives_the_line_back_while_the_folder_is_chosen() {
+        let dir = temp_dir();
+        let transfers = Arc::new(Transfers::default());
+        let (said_tx, mut said) = mpsc::unbounded_channel();
+        let (feed, from_us) = start_with_events(&transfers, Direction::Receive, &said_tx);
+        let (to_us, mut wire) = mpsc::unbounded_channel::<Vec<u8>>();
+        let gate_side = feed.clone();
+        tokio::spawn(async move {
+            while let Some(b) = wire.recv().await {
+                if feed.send(b).is_err() {
+                    break;
+                }
+            }
+        });
+        let remote = tokio::spawn(remote_sz(vec![("a.txt", b"hi".to_vec())], to_us, from_us));
+        let id = said.recv().await.unwrap()["transfer"].as_u64().unwrap();
+        assert!(remote.await.unwrap());
+        // `sz` is done: the shell's prompt and typing go through while the folder is chosen.
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while transfers.busy("s1") || !gate_side.is_closed() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the transfer kept the line");
+        transfers.answer("s1", id, Some(vec![dir.clone()])).unwrap();
+        loop {
+            let v = said.recv().await.unwrap();
+            if v["kind"] != "progress" {
+                assert_eq!(v["kind"], "done", "{v}");
+                break;
+            }
+        }
+        assert_eq!(std::fs::read(dir.join("a.txt")).unwrap(), b"hi");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_staged_file_copies_into_its_own_file_and_can_be_cancelled() {
+        let dir = temp_dir();
+        std::fs::write(dir.join("staged"), data(3 << 20)).unwrap();
+        let (path, dest) = create_unique(&dir, b"a.bin").unwrap();
+        let cancel = Notify::new();
+        copy_into(dir.join("staged"), dest, &cancel).await.unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), data(3 << 20));
+        let (_, dest) = create_unique(&dir, b"b.bin").unwrap();
+        cancel.notify_one();
+        assert_eq!(
+            copy_into(dir.join("staged"), dest, &cancel).await,
+            Err(CANCELLED.into())
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn cancel_while_the_folder_is_chosen_stops_a_stalled_receive() {
+        let transfers = Arc::new(Transfers::default());
+        let (said_tx, mut said) = mpsc::unbounded_channel();
+        let (wire_out, _from_us) = mpsc::channel(8);
+        for _ in 0..8 {
+            wire_out.send(vec![0]).await.unwrap();
+        }
+        let feed = transfers.start("s1", Direction::Receive, wire_out, move |v| {
+            let _ = said_tx.send(v);
+        });
+        feed.send(SZ_START.to_vec()).unwrap();
+        let id = said.recv().await.unwrap()["transfer"].as_u64().unwrap();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        transfers.cancel("s1", id);
+        let failed = tokio::time::timeout(Duration::from_secs(3), said.recv())
+            .await
+            .expect("Cancel waited for the stalled line")
+            .unwrap();
+        assert_eq!(failed["error"], STUCK);
+    }
+
     #[test]
     fn a_folder_answer_must_be_one_folder() {
         let transfers = Arc::new(Transfers::default());
@@ -1399,6 +1592,7 @@ mod tests {
                 direction: Direction::Receive,
                 answer: Some(oneshot::channel().0),
                 cancel: Arc::new(Notify::new()),
+                owns_line: Arc::new(AtomicBool::new(true)),
             },
         );
         assert!(transfers
@@ -1418,6 +1612,7 @@ mod tests {
                 direction: Direction::Send,
                 answer: Some(oneshot::channel().0),
                 cancel: Arc::new(Notify::new()),
+                owns_line: Arc::new(AtomicBool::new(true)),
             },
         );
         assert_eq!(transfers.answer("s1", 2, None), Err(ENDED.into()));

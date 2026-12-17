@@ -50,9 +50,13 @@ In a local or SSH pane:
   offer can't answer a later one. A task ending only clears its own registry entry.
   - **Receive:** the receiver answers `sz` at once and takes its files straight away, into a
     staging folder under the user's cache folder. Real `sz` (lrzsz 0.12.21rc) gives up about
-    60 s after offering a file nobody takes. Once `zmodem_answer` brings a folder (up to
-    2 minutes), the files move there, by rename or by copy across file systems. Declining
-    aborts the session, or drops the staged files if it already ended.
+    60 s after offering a file nobody takes. When the session ends first, the terminal gets
+    its line back at once (output shows, typing goes through) while the folder is chosen.
+    Once `zmodem_answer` brings a folder (up to 2 minutes), each file is hard-linked in under
+    a free name, which never replaces anything. Where links fail (another file system, FAT),
+    it is copied into the file created exclusively for it, off the async workers, in chunks
+    Cancel can stop, and synced. Declining aborts the session, or drops the staged files if
+    it already ended. A staging folder that can't be created sends the cancel sequence.
   - **Send:** it waits up to 2 minutes for the files. What `rz` sends meanwhile is dropped,
     so it can't pile up, and the sender starts with a ZRQINIT so `rz` repeats its ZRINIT. A
     connection closing during the wait ends the transfer.
