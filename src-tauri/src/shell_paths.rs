@@ -256,6 +256,8 @@ pub async fn shell_list_commands(
 #[derive(Default)]
 pub struct ShellSftp {
     sessions: Mutex<SftpCache<russh_sftp::client::SftpSession>>,
+    /// Channel opens still running, by terminal session id; each holds the connection.
+    opening: Mutex<HashMap<String, Vec<tokio::task::AbortHandle>>>,
 }
 
 type SftpCache<T> = HashMap<String, (usize, Arc<T>)>;
@@ -295,6 +297,26 @@ impl ShellSftp {
     pub fn forget(&self, session_id: &str) {
         if let Ok(mut map) = self.sessions.lock() {
             map.remove(session_id);
+        }
+    }
+
+    /// For a closed pane: also stops its channel opens, which would otherwise hold the
+    /// connection until the server answers.
+    pub fn close(&self, session_id: &str) {
+        self.forget(session_id);
+        if let Ok(mut opening) = self.opening.lock() {
+            for task in opening.remove(session_id).into_iter().flatten() {
+                task.abort();
+            }
+        }
+    }
+
+    /// Notes a channel open for `session_id`, so closing the pane can stop it.
+    fn track(&self, session_id: &str, task: tokio::task::AbortHandle) {
+        if let Ok(mut opening) = self.opening.lock() {
+            let tasks = opening.entry(session_id.to_string()).or_default();
+            tasks.retain(|t| !t.is_finished());
+            tasks.push(task);
         }
     }
 }
@@ -387,37 +409,55 @@ async fn terminal_sftp(
     ) {
         return Ok(sftp);
     }
+    let owner = app.clone();
+    let id = session_id.to_string();
     let app = app.clone();
     let session_id = session_id.to_string();
     // Its own task: a caller's deadline mustn't drop a channel the server is about to confirm,
     // which would then stay open, unused, on the terminal's connection. A late one is kept.
-    detached(async move {
-        let sftp = Arc::new(crate::sftp::open_sftp_from_handle(&handle).await?);
-        drop(handle);
-        let cache = app.state::<ShellSftp>();
-        let ssh = app.state::<crate::ssh::SshSessions>();
-        // Checked and stored under the sessions lock: the session's cleanup removes its slot
-        // before forgetting its SFTP session, so one can't slip in after that.
-        let slots = ssh.sessions.lock().map_err(|e| e.to_string())?;
-        let now = slots
-            .get(&session_id)
-            .map(|slot| Arc::as_ptr(&slot.handle) as usize);
-        let mut map = cache.sessions.lock().map_err(|e| e.to_string())?;
-        if !keep(&mut map, &session_id, now, on, Arc::clone(&sftp)) {
-            return Err("Not connected".into());
-        }
-        Ok(sftp)
-    })
+    detached(
+        async move {
+            let sftp = Arc::new(crate::sftp::open_sftp_from_handle(&handle).await?);
+            drop(handle);
+            let cache = app.state::<ShellSftp>();
+            let ssh = app.state::<crate::ssh::SshSessions>();
+            // Checked and stored under the sessions lock: the session's cleanup removes its slot
+            // before forgetting its SFTP session, so one can't slip in after that.
+            let slots = ssh.sessions.lock().map_err(|e| e.to_string())?;
+            let now = slots
+                .get(&session_id)
+                .map(|slot| Arc::as_ptr(&slot.handle) as usize);
+            let mut map = cache.sessions.lock().map_err(|e| e.to_string())?;
+            if !keep(&mut map, &session_id, now, on, Arc::clone(&sftp)) {
+                return Err("Not connected".into());
+            }
+            Ok(sftp)
+        },
+        |task| {
+            owner.state::<ShellSftp>().track(&id, task.clone());
+            // The pane closed before that: its cleanup has already run, so stop here.
+            let gone = owner
+                .state::<crate::ssh::SshSessions>()
+                .sessions
+                .lock()
+                .map_or(true, |slots| !slots.contains_key(&id));
+            if gone {
+                task.abort();
+            }
+        },
+    )
     .await
 }
 
 /// Runs `work` in its own task, so it finishes even when the caller stops waiting.
 async fn detached<T: Send + 'static>(
     work: impl std::future::Future<Output = Result<T, String>> + Send + 'static,
+    started: impl FnOnce(tokio::task::AbortHandle),
 ) -> Result<T, String> {
     // Capped: a server that never confirms the channel mustn't keep the connection alive.
-    tokio::spawn(tokio::time::timeout(OPEN_CAP, work))
-        .await
+    let task = tokio::spawn(tokio::time::timeout(OPEN_CAP, work));
+    started(task.abort_handle());
+    task.await
         .map_err(|e| e.to_string())?
         .map_err(|_| "Opening SFTP timed out".to_string())?
 }
@@ -674,11 +714,14 @@ mod tests {
         let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let flag = Arc::clone(&done);
         let got = within_deadline(
-            detached(async move {
-                tokio::time::sleep(LIST_TIMEOUT * 2).await;
-                flag.store(true, std::sync::atomic::Ordering::SeqCst);
-                Ok(())
-            }),
+            detached(
+                async move {
+                    tokio::time::sleep(LIST_TIMEOUT * 2).await;
+                    flag.store(true, std::sync::atomic::Ordering::SeqCst);
+                    Ok(())
+                },
+                |_| {},
+            ),
             || {},
         )
         .await;
@@ -747,9 +790,28 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn closing_a_pane_stops_its_pending_open() {
+        let shell = Arc::new(ShellSftp::default());
+        let s = Arc::clone(&shell);
+        let start = tokio::time::Instant::now();
+        let open = tokio::spawn(async move {
+            detached::<()>(std::future::pending(), |task| s.track("s1", task)).await
+        });
+        tokio::task::yield_now().await;
+        // Another pane's open, and a listing's deadline (`forget`), leave it running.
+        shell.close("s2");
+        shell.forget("s1");
+        tokio::task::yield_now().await;
+        assert!(!open.is_finished());
+        shell.close("s1");
+        assert!(open.await.unwrap().is_err());
+        assert_eq!(start.elapsed(), std::time::Duration::ZERO);
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn detached_work_gives_up_after_a_minute() {
         let start = tokio::time::Instant::now();
-        let got: Result<(), String> = detached(std::future::pending()).await;
+        let got: Result<(), String> = detached(std::future::pending(), |_| {}).await;
         assert!(got.is_err());
         assert_eq!(start.elapsed(), OPEN_CAP);
     }

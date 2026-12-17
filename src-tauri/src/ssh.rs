@@ -1524,8 +1524,8 @@ async fn run_connect_session(
         if let Some(slot) = sessions.lock().ok().and_then(|mut g| g.remove(&session_id)) {
             slot.writer_handle.abort();
         }
-        // Its SFTP channel would keep the connection open.
-        tauri::Manager::state::<crate::shell_paths::ShellSftp>(&app_handle).forget(&session_id);
+        // Its SFTP channel, or one still opening, would keep the connection open.
+        tauri::Manager::state::<crate::shell_paths::ShellSftp>(&app_handle).close(&session_id);
         if lost {
             emit(&app_handle, "output", CONNECTION_LOST_NOTICE);
         }
