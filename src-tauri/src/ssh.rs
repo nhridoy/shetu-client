@@ -1421,6 +1421,7 @@ async fn run_connect_session(
         let (tx, rx) = mpsc::channel::<SessionCmd>(32);
         let (close_tx, close_rx) = oneshot::channel::<bool>();
         let startup_tx = tx.clone();
+        let zmodem_tx = tx.clone();
         let writer_handle = tokio::spawn(async move {
             let mut close_tx = Some(close_tx);
             let mut rx = rx;
@@ -1479,6 +1480,8 @@ async fn run_connect_session(
         drop(startup_tx);
 
         let mut pending: Vec<u8> = Vec::new();
+        // `sz` / `rz` run on the server: their bytes go to a file transfer, not the screen.
+        let mut zmodem = crate::zmodem::Gate::default();
         let mut close_rx = close_rx;
         let mut lost = false;
         loop {
@@ -1487,10 +1490,13 @@ async fn run_connect_session(
                     let Some(msg) = msg else { lost = true; break };
                     match msg {
                         russh::ChannelMsg::Data { data } => {
+                            let data = zmodem.route(&data[..], |direction| {
+                                crate::zmodem::start_ssh(&app_handle, &session_id, direction, zmodem_tx.clone())
+                            });
                             if data.is_empty() {
                                 continue;
                             }
-                            pending.extend_from_slice(&data);
+                            pending.extend_from_slice(data);
                             match std::str::from_utf8(&pending) {
                                 Ok(s) => {
                                     emit(&app_handle, "output", s);
@@ -1541,7 +1547,12 @@ pub async fn send_input(
     session_id: String,
     data: String,
     state: tauri::State<'_, SshSessions>,
+    transfers: tauri::State<'_, Arc<crate::zmodem::Transfers>>,
 ) -> Result<(), String> {
+    // A file transfer has the line: a key typed now would corrupt it.
+    if transfers.busy(&session_id) {
+        return Ok(());
+    }
     let tx = state
         .sessions
         .lock()

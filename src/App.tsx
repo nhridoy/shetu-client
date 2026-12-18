@@ -20,6 +20,7 @@ import TeamManager from "@/components/teams/managers/TeamManager";
 import UpdateNotification from "@/components/update/UpdateNotification";
 import { notifyIfPreviousCrash } from "@/lib/logging/logging";
 import { watchMacMenu } from "@/lib/shortcuts/macMenu";
+import { listenForZmodem } from "@/lib/terminal/zmodem";
 import LoginPage from "@/pages/auth/LoginPage";
 import RecoveryPage from "@/pages/auth/RecoveryPage";
 import RecoveryRevealModal from "@/pages/auth/RecoveryRevealModal";
@@ -81,6 +82,12 @@ function App() {
 
   useEffect(() => {
     void notifyIfPreviousCrash();
+  }, []);
+
+  // `sz` / `rz` run in a terminal: ask where files go and show the transfer.
+  useEffect(() => {
+    const stop = listenForZmodem();
+    return () => void stop.then((unlisten) => unlisten());
   }, []);
 
   // The transfer queue lives in Rust; mirror it (and offer Resume all) once unlocked.

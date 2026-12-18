@@ -24,6 +24,7 @@ mod oauth;
 mod offline_auth;
 mod session_history;
 mod shell_paths;
+mod zmodem;
 mod sftp;
 mod ssh;
 mod ssh_agent;
@@ -1119,9 +1120,10 @@ async fn connect_local(
     // Running it on the Tokio executor would stall a worker thread.
     let sid_read = session_id.clone();
     let handle_read = app_handle.clone();
-    let reader_arc_clone = {
+    let (reader_arc_clone, pty_writer) = {
         let sessions = state.sessions.lock().map_err(|_| "Lock failed")?;
-        sessions.get(&session_id).map(|s| Arc::clone(&s.reader))
+        let session = sessions.get(&session_id);
+        (session.map(|s| Arc::clone(&s.reader)), session.map(|s| Arc::clone(&s.writer)))
     };
     let _ = thread::Builder::new()
         .name(format!("pty-read-{sid_read}"))
@@ -1130,6 +1132,8 @@ async fn connect_local(
                 return;
             };
             let mut buf = [0u8; 4096];
+            // `sz` / `rz` run in the shell: their bytes go to a file transfer, not the screen.
+            let mut zmodem = zmodem::Gate::default();
             loop {
                 let n = match reader_arc.lock() {
                     Ok(mut r) => r.read(&mut buf),
@@ -1144,7 +1148,13 @@ async fn connect_local(
                         break;
                     }
                     Ok(n) => {
-                        let data = String::from_utf8_lossy(&buf[..n]).to_string();
+                        let shown = match &pty_writer {
+                            Some(pty) => zmodem.route(&buf[..n], |direction| {
+                                zmodem::start_local(&handle_read, &sid_read, direction, Arc::clone(pty))
+                            }),
+                            None => &buf[..n],
+                        };
+                        let data = String::from_utf8_lossy(shown).to_string();
                         if !data.is_empty() {
                             let _ = handle_read.emit(
                                 "ssh-output",
@@ -1165,7 +1175,12 @@ async fn send_input_local(
     session_id: String,
     data: String,
     state: tauri::State<'_, LocalSessions>,
+    transfers: tauri::State<'_, Arc<zmodem::Transfers>>,
 ) -> Result<(), String> {
+    // A file transfer has the line: a key typed now would corrupt it.
+    if transfers.busy(&session_id) {
+        return Ok(());
+    }
     let sessions = state.sessions.lock().map_err(|_| "Lock failed")?;
     if let Some(pty) = sessions.get(&session_id) {
         if let Ok(mut w) = pty.writer.lock() {
@@ -1902,6 +1917,7 @@ pub fn run() {
         .manage(git::GitLock(std::sync::Arc::new(Mutex::new(()))))
         .manage(stream_session::StreamSessions::default())
         .manage(shell_paths::ShellSftp::default())
+        .manage(std::sync::Arc::new(zmodem::Transfers::default()))
         .manage(LocalSessions {
             sessions: Mutex::new(HashMap::new()),
         })
@@ -2049,6 +2065,8 @@ pub fn run() {
             sftp::sftp_list,
             shell_paths::shell_list_dir,
             shell_paths::shell_list_commands,
+            zmodem::zmodem_answer,
+            zmodem::zmodem_cancel,
             sftp::sftp_stat,
             sftp::sftp_read,
             sftp::sftp_write,
