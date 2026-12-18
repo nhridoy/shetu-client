@@ -47,7 +47,9 @@ In a local or SSH pane:
 - **`Transfers::start`** registers the transfer under a new id and emits a `zmodem` event
   (`offer`, with the direction and the id). Every later event carries the id, and
   `zmodem_answer` / `zmodem_cancel` must name it, so a picker left open from an earlier
-  offer can't answer a later one. A task ending only clears its own registry entry.
+  offer can't answer a later one. The registry is keyed by that id, so a terminal can hold a
+  transfer on its line and earlier ones whose files still wait for a folder; a task ending
+  only clears its own entry.
   - **Receive:** the receiver answers `sz` at once and takes its files straight away, into a
     staging folder under the user's cache folder. Real `sz` (lrzsz 0.12.21rc) gives up about
     60 s after offering a file nobody takes. When the session ends first, the terminal gets

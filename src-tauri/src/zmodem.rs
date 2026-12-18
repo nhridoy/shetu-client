@@ -738,18 +738,19 @@ async fn choose(
 pub type Answer = Option<Vec<PathBuf>>;
 
 struct Pending {
-    /// Tells this transfer from a later one in the same terminal.
-    id: u64,
+    /// The terminal it runs in.
+    session_id: String,
     direction: Direction,
     answer: Option<oneshot::Sender<Answer>>,
     cancel: Arc<Notify>,
     owns_line: Arc<AtomicBool>,
 }
 
-/// Transfers waiting for the user or running, by terminal session id.
+/// Transfers waiting for the user or running, by id. A terminal can have several: one
+/// holding its line, and earlier ones whose files wait for a folder.
 #[derive(Default)]
 pub struct Transfers {
-    active: Mutex<HashMap<String, Pending>>,
+    active: Mutex<HashMap<u64, Pending>>,
     last_id: std::sync::atomic::AtomicU64,
 }
 
@@ -757,8 +758,8 @@ impl Transfers {
     /// Whether a transfer has the session's line: typing then goes nowhere.
     pub fn busy(&self, session_id: &str) -> bool {
         self.active.lock().is_ok_and(|a| {
-            a.get(session_id)
-                .is_some_and(|p| p.owns_line.load(Ordering::Relaxed))
+            a.values()
+                .any(|p| p.session_id == session_id && p.owns_line.load(Ordering::Relaxed))
         })
     }
 
@@ -766,8 +767,8 @@ impl Transfers {
     pub fn answer(&self, session_id: &str, id: u64, paths: Answer) -> Result<(), String> {
         let mut active = self.active.lock().map_err(|e| e.to_string())?;
         let pending = active
-            .get_mut(session_id)
-            .filter(|p| p.id == id)
+            .get_mut(&id)
+            .filter(|p| p.session_id == session_id)
             .ok_or(ENDED)?;
         if let (Direction::Receive, Some(paths)) = (pending.direction, &paths) {
             if paths.len() != 1 {
@@ -781,7 +782,7 @@ impl Transfers {
     /// Stops the session's transfer `id`, or turns it down while it waits for an answer.
     pub fn cancel(&self, session_id: &str, id: u64) {
         if let Ok(mut active) = self.active.lock() {
-            if let Some(pending) = active.get_mut(session_id).filter(|p| p.id == id) {
+            if let Some(pending) = active.get_mut(&id).filter(|p| p.session_id == session_id) {
                 if let Some(tx) = pending.answer.take() {
                     let _ = tx.send(None);
                 }
@@ -810,9 +811,9 @@ impl Transfers {
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         if let Ok(mut active) = self.active.lock() {
             active.insert(
-                session_id.to_string(),
+                id,
                 Pending {
-                    id,
+                    session_id: session_id.to_string(),
                     direction,
                     answer: Some(answer_tx),
                     cancel: Arc::clone(&cancel),
@@ -826,7 +827,6 @@ impl Transfers {
         };
         say(serde_json::json!({ "kind": "offer", "direction": direction }));
         let transfers = Arc::clone(self);
-        let session_id = session_id.to_string();
         tauri::async_runtime::spawn(async move {
             let mut link = Link {
                 wire_in,
@@ -856,10 +856,7 @@ impl Transfers {
                 },
             };
             if let Ok(mut active) = transfers.active.lock() {
-                // A later transfer in this terminal may have taken the slot.
-                if active.get(&session_id).is_some_and(|p| p.id == id) {
-                    active.remove(&session_id);
-                }
+                active.remove(&id);
             }
             tell(match outcome {
                 Ok((files, skipped)) => Report::Done { files, skipped },
@@ -1633,13 +1630,58 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    #[tokio::test]
+    async fn a_new_transfer_leaves_an_earlier_ones_files_waiting_for_their_folder() {
+        let dir = temp_dir();
+        let transfers = Arc::new(Transfers::default());
+        let (said_tx, mut said) = mpsc::unbounded_channel();
+        let (feed, from_us) = start_with_events(&transfers, Direction::Receive, &said_tx);
+        let (to_us, mut wire) = mpsc::unbounded_channel::<Vec<u8>>();
+        tokio::spawn(async move {
+            while let Some(b) = wire.recv().await {
+                if feed.send(b).is_err() {
+                    break;
+                }
+            }
+        });
+        let remote = tokio::spawn(remote_sz(
+            vec![("a.txt", b"first".to_vec())],
+            to_us,
+            from_us,
+        ));
+        let first = said.recv().await.unwrap()["transfer"].as_u64().unwrap();
+        assert!(remote.await.unwrap());
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while transfers.busy("s1") {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        // The shell runs `sz` again before the first folder is chosen.
+        let (_second_feed, _second_out) =
+            start_with_events(&transfers, Direction::Receive, &said_tx);
+        transfers
+            .answer("s1", first, Some(vec![dir.clone()]))
+            .unwrap();
+        loop {
+            let v = said.recv().await.unwrap();
+            if v["transfer"].as_u64() == Some(first) && v["kind"] != "progress" {
+                assert_eq!(v["kind"], "done", "{v}");
+                break;
+            }
+        }
+        assert_eq!(std::fs::read(dir.join("a.txt")).unwrap(), b"first");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     #[test]
     fn a_folder_answer_must_be_one_folder() {
         let transfers = Arc::new(Transfers::default());
         transfers.active.lock().unwrap().insert(
-            "s1".into(),
+            1,
             Pending {
-                id: 1,
+                session_id: "s1".into(),
                 direction: Direction::Receive,
                 answer: Some(oneshot::channel().0),
                 cancel: Arc::new(Notify::new()),
@@ -1657,9 +1699,9 @@ mod tests {
         let transfers = Transfers::default();
         // Its task is gone: the answer has nowhere to go.
         transfers.active.lock().unwrap().insert(
-            "s1".into(),
+            1,
             Pending {
-                id: 1,
+                session_id: "s1".into(),
                 direction: Direction::Send,
                 answer: Some(oneshot::channel().0),
                 cancel: Arc::new(Notify::new()),
@@ -1743,7 +1785,7 @@ mod tests {
         let _new = start_with_events(&transfers, Direction::Send, &said_tx);
         let old = said.recv().await.unwrap()["transfer"].as_u64().unwrap();
         let new = said.recv().await.unwrap()["transfer"].as_u64().unwrap();
-        // Its answer went with the slot the newer transfer took.
+        transfers.answer("s1", old, None).unwrap();
         let failed = said.recv().await.unwrap();
         assert_eq!(
             (failed["kind"].as_str(), failed["transfer"].as_u64()),
