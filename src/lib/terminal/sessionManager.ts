@@ -96,6 +96,16 @@ export interface Session {
 
 const sessions = new Map<string, Session>();
 
+/** Whether the WebView lets us compile WebAssembly (CSP `'wasm-unsafe-eval'`). */
+function canCompileWasm(): boolean {
+  try {
+    new WebAssembly.Module(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0]));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function createSession(params: SessionParams): Session {
   const container = document.createElement("div");
   container.style.width = "100%";
@@ -121,14 +131,17 @@ function createSession(params: SessionParams): Session {
   xterm.loadAddon(new WebLinksAddon());
   // Sixel and iTerm inline images (`img2sixel`, `imgcat`), capped per pane: 128 MB by default.
   // Storage only evicts older images, so one image (4 bytes a pixel) must fit in 32 MB alone.
-  xterm.loadAddon(
-    new ImageAddon({
-      sixelSupport: true,
-      iipSupport: true,
-      storageLimit: 32,
-      pixelLimit: 8_000_000,
-    }),
-  );
+  // Both decoders are WebAssembly; where the WebView refuses it, an iTerm image would throw
+  // inside xterm's parser, so the pane goes without images (and keeps xterm's DA answer).
+  if (canCompileWasm())
+    xterm.loadAddon(
+      new ImageAddon({
+        sixelSupport: true,
+        iipSupport: true,
+        storageLimit: 32,
+        pixelLimit: 8_000_000,
+      }),
+    );
   const searchAddon = new SearchAddon();
   xterm.loadAddon(searchAddon);
   // A shown suggestion takes → first; every other key goes the usual way.

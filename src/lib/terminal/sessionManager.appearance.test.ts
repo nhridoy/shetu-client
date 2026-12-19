@@ -185,6 +185,25 @@ describe("terminal appearance", () => {
     expect((pixelLimit * 4) / 1e6).toBeLessThanOrEqual(storageLimit);
   });
 
+  it("leaves images off where the WebView can't compile WebAssembly", async () => {
+    const { ImageAddon } = await import("@xterm/addon-image");
+    m.addons.length = 0;
+    const compile = vi.spyOn(WebAssembly, "Module").mockImplementation(() => {
+      throw new WebAssembly.CompileError("refused by CSP");
+    });
+    try {
+      getOrCreateSession({
+        paneId: "no-wasm",
+        tabId: "t",
+        hostId: "h",
+        hostName: "x",
+      });
+    } finally {
+      compile.mockRestore();
+    }
+    expect(m.addons.some((a) => a instanceof ImageAddon)).toBe(false);
+  });
+
   it("rings the bell the settings ask for", () => {
     setSettings({ bellStyle: "visual" });
     const session = getOrCreateSession({

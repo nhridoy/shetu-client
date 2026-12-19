@@ -46,7 +46,15 @@ Every terminal pane (local, SSH, Telnet, serial) draws Sixel images and iTerm in
 - Memory a hostile server can force, per pane: at most 32 MB of stored images, plus up to 32 MB
   briefly while one Sixel decodes, plus up to 20 MB of iTerm image data. Sizes are checked
   before decoding.
-- A WebView that refuses `'wasm-unsafe-eval'` (an old WebKitGTK; the exact minimum version is unchecked) can't compile the
-  decoders: neither Sixel nor iTerm images show then; text is unaffected.
-- Tests: a session test checks the add-on's options; a config test pins the CSP keyword and
-  checks there's no `'unsafe-eval'`.
+- A WebView that refuses `'wasm-unsafe-eval'` (an old WebKitGTK, or Safari 15 and older on
+  macOS; the exact minimum versions are unchecked) can't compile the decoders. The iTerm
+  decoder compiles synchronously inside the parser, so its failure would throw there on every
+  retry and stop the pane's output. `createSession` therefore compiles an empty 8-byte module
+  first and loads the add-on only if that works. Otherwise the pane has no images and keeps
+  xterm's own device-attributes answer, so programs don't offer images.
+- Known gap: after a font change the add-on keeps a rescaled copy next to each drawn image and
+  doesn't evict while rescaling, so a pane can go past 32 MB until its next image arrives
+  (which evicts by the full count). Only the user can change the font (10–24 px), so at most
+  2.4× per side. Fixing it would mean patching the add-on.
+- Tests: a session test checks the add-on's options and that it isn't loaded when WebAssembly
+  can't compile; a config test pins the CSP keyword and checks there's no `'unsafe-eval'`.
