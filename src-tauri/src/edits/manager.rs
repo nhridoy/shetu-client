@@ -992,6 +992,11 @@ mod tests {
                 }
             })
         };
+        // A busy machine can start the writer late; until it has written once the file
+        // really is settled.
+        while std::fs::metadata(&path).unwrap().len() == 1 {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
         assert_eq!(settled_stat(&p, Duration::from_millis(20), 3).await, None);
         stop.store(true, std::sync::atomic::Ordering::Relaxed);
         writer.join().unwrap();
