@@ -176,6 +176,13 @@ describe("terminal appearance", () => {
       iipSupport: true,
       storageLimit: 32,
     });
+    // Storage only evicts older images, so one image must fit in the 32 MB on its own
+    // (the add-on counts 4 bytes a pixel and 1 MB as 10^6 bytes).
+    const { pixelLimit, storageLimit } = (images?.options ?? {}) as {
+      pixelLimit: number;
+      storageLimit: number;
+    };
+    expect((pixelLimit * 4) / 1e6).toBeLessThanOrEqual(storageLimit);
   });
 
   it("rings the bell the settings ask for", () => {

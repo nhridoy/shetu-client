@@ -271,6 +271,15 @@ describe("broadcast fan-out", () => {
     await done();
   });
 
+  it("a raw paste that starts like a reply still goes to every pane", async () => {
+    const { sa, sb, done } = await broadcastingPair();
+    sendInput(sa, "\x1b[4;480;640tuptime\r");
+    sendInput(sa, "\x1b[M !!date\r");
+    expect(sb.send).toHaveBeenCalledWith("\x1b[4;480;640tuptime\r");
+    expect(sb.send).toHaveBeenCalledWith("\x1b[M !!date\r");
+    await done();
+  });
+
   it("a multi-line paste skips panes without bracketed paste", async () => {
     const { sa, sb, done } = await broadcastingPair();
     const paste = "\x1b[200~echo a\recho b\x1b[201~";

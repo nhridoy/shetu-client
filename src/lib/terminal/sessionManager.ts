@@ -120,8 +120,14 @@ function createSession(params: SessionParams): Session {
   );
   xterm.loadAddon(new WebLinksAddon());
   // Sixel and iTerm inline images (`img2sixel`, `imgcat`), capped per pane: 128 MB by default.
+  // Storage only evicts older images, so one image (4 bytes a pixel) must fit in 32 MB alone.
   xterm.loadAddon(
-    new ImageAddon({ sixelSupport: true, iipSupport: true, storageLimit: 32 }),
+    new ImageAddon({
+      sixelSupport: true,
+      iipSupport: true,
+      storageLimit: 32,
+      pixelLimit: 8_000_000,
+    }),
   );
   const searchAddon = new SearchAddon();
   xterm.loadAddon(searchAddon);
